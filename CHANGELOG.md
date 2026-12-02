@@ -28,11 +28,38 @@ Verification levels used below:
   - `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`)
   - `BasicTextField(value, onValueChange)` (SearchScreen)
 - **Held back on purpose:** Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
+- **Eyeball 1.3.0 on the TV.** Not eyeballed yet:
+  - Play from Up Next, Detail and a library grid: the artwork must be on screen at once (no black), with the title and a spinner after ~0.5 s, then dissolve into the film at the first frame; try an HDR/4K remux (the dissolve should wait out the HDR switch)
+  - Play with the title's art not yet loaded (first launch, or straight from Search): black until the art arrives
+  - Back and HOME while loading and mid-dissolve; a playback error (message over the artwork)
+  - next-episode switch (auto and the Next Episode pill): artwork fades over the last frame, dissolves at the new first frame
+  - Settings → Playback → Play Transition set to "Cut to Black": must behave exactly as 1.2.x
+  - Skip Intro/Credits pill (text over the white plate looks lighter mid-fade), track panel (↑), buffering spinner
+  - new rows/tiles fading in (pin an app, search results, a sort change in the library grid)
 - **Known small gaps:**
-  - The player's spinner, Skip/Next pill and track panel, and `animateItem` card fades still use default compositing. These are small areas.
+  - `animateItem`'s fade-*out* (removed tiles, replaced search results) still renders into an offscreen buffer: Compose 1.13 gives no compositing control for it, and nothing else keeps a removed item on screen. Fade-ins are buffer-free.
+  - The artwork cover is drawn as two plain draws (art, scrim), so mid-dissolve the scrim fades with the art instead of staying under it. Visible only for the 0.7 s of the dissolve.
+  - The artwork is instant only when Backdrop already showed it (the cover reuses its decoded bitmap, last 3 kept). Otherwise it is loaded from Coil, and the screen is black until then.
   - Library-grid watched marks refresh lazily: the visible window is patched after a data change.
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
+
+## [1.3.0] - 2026-12-02
+
+### Added
+- **Play transition "Artwork Dissolve"** (default), with a "Play Transition" setting in Settings → Playback ("Artwork Dissolve" / "Cut to Black"; `Prefs.playDissolve`).
+  - From the Play press until the first frame, the title's artwork (its backdrop, an episode's show backdrop) and scrim fill the screen, with the title logo or name and, after 0.5 s, a calm spinner. No black frame in between.
+  - At the first rendered frame, once frames are steady (the TV's HDR switch stalls them), the artwork dissolves into the video: a 700 ms `Glide` fade of a layer drawn above the PlayerView. The video layer never moves or fades. After that the cover is not composed.
+  - The controls (title, scrubber) wait for the dissolve and then show for their usual moment.
+  - Next episode (auto-advance, the pill, Media Next) gets the same: the artwork fades in over the last frame, then dissolves at the new episode's first frame.
+  - "Cut to Black" is the old behaviour unchanged (instant cut, black, fade up).
+
+### Changed
+- **Small fades no longer render into offscreen buffers** (ModulateAlpha, same timings and curves): the player's buffering spinner, Skip Intro/Credits/Next Episode pill and track panel (new `FadeVisibility`), and the fade-in of Up Next, Apps, library-grid and search-result items (new `rememberAddedKeys` + `fadeInIfAdded`; `animateItem` keeps placement and fade-out). Mid-fade, overlapping content shows through itself (e.g. the pill's text over its white plate looks slightly lighter) instead of fading as one picture.
+- `fadeWithoutBuffer` moved from MainActivity.kt to ui/Motion.kt; AGENTS.md rules updated.
+- App version `versionName 1.3.0` / `versionCode 5`.
+
+Verification: built (`assembleDebug` and `assembleRelease` pass). Commit: e9b7304.
 
 ## [1.2.1] - 2026-12-02
 
