@@ -67,7 +67,7 @@ Verification levels used below:
   (`-` = not reported; logged 3 s after playing at the latest.)
 - App version `versionName 1.3.1` / `versionCode 6`.
 
-Verification: built. Commit: 683d449.
+Verification: built, installed (launch, no crash; fixes awaiting eyeball). Commit: 683d449.
 
 ## [1.3.0] - 2026-12-02
 
