@@ -32,10 +32,6 @@ fun rememberTilt(focused: Boolean): Tilt {
     return remember { Tilt(sweep.asState()) }
 }
 
-/** Kept for call sites; no idle motion any more (it read as jitter on TV panels). */
-@Suppress("UNUSED_PARAMETER")
-fun Modifier.tilt(t: Tilt, degrees: Float = 0f): Modifier = this
-
 fun Modifier.sheen(t: Tilt): Modifier = drawWithCache {
     // One band-shaped brush per tile size; the sweep only translates it and scales its alpha,
     // so the 900 ms glide allocates nothing per frame.

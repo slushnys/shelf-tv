@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.shelf.tv.apps.AppsRepo
@@ -19,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -804,6 +806,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     init {
         loadApps()
         restoreSnapshot()
+        // Focus resting on a movie/episode warms the metadata the player would wait for.
+        viewModelScope.launch {
+            snapshotFlow { spotlight }.collectLatest { s -> delay(500); if (s != null) prefetchPlayable(s) }
+        }
         connect()
     }
 
