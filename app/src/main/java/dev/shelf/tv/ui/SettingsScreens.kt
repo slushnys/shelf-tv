@@ -48,7 +48,7 @@ fun LoginScreen(vm: ShelfViewModel) {
         onDispose { vm.stopLinking() }
     }
     val state = vm.plexState
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Connect Plex", color = Tok.Text, fontSize = 40.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
@@ -96,7 +96,7 @@ fun LoginScreen(vm: ShelfViewModel) {
 @Composable
 fun SettingsScreen(vm: ShelfViewModel) {
     val mem = vm.focus
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f))) {
+    Box(Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 220.dp),
             contentPadding = PaddingValues(top = 70.dp, bottom = 60.dp),
@@ -263,7 +263,7 @@ private fun SettingRow(
 @Composable
 fun ManageAppsScreen(vm: ShelfViewModel) {
     val mem = vm.focus
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f))) {
+    Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(4),
             modifier = Modifier.fillMaxSize(),

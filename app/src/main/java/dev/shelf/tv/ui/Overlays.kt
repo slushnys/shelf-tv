@@ -2,10 +2,8 @@
 
 package dev.shelf.tv.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -20,14 +18,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
@@ -40,9 +44,30 @@ import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
 import kotlinx.coroutines.delay
 
+/**
+ * Detail rises out of Home's header (and sinks back into it): both layers draw the same title at
+ * the same spot, so the title must stay opaque and still while Detail's other text and Home's
+ * header text never show together. [fromHome] is fixed when Detail is composed; [leaving] is
+ * true while Detail is being handed back to Home.
+ */
+class HeroHandoff(val fromHome: Boolean, val leaving: () -> Boolean)
+
+val LocalHeroHandoff = staticCompositionLocalOf<HeroHandoff?> { null }
+
+/** Hosts the hold-OK menu so it can fade in and out; it keeps its item while it fades away. */
+@Composable
+fun ContextMenuHost(vm: ShelfViewModel) {
+    val open = vm.menuFor
+    var last by remember { mutableStateOf(open) }
+    if (open != null && open !== last) last = open
+    val p by animateFloatAsState(if (open != null) 1f else 0f, tween(if (open != null) 180 else 120), label = "menu")
+    val item = last
+    if (item != null && (open != null || p > 0f)) ContextMenu(vm, item) { p }
+}
+
 /** Hold-OK menu: a small floating card of actions; focus is trapped inside it. */
 @Composable
-fun ContextMenu(vm: ShelfViewModel, item: PlexItem) {
+fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f }) {
     val actions = remember(item.ratingKey, item.viewOffset, item.viewCount) { vm.menuActions(item) }
     val first = remember { FocusRequester() }
     LaunchedEffect(item.ratingKey) { delay(30); runCatching { first.requestFocus() } }
@@ -50,48 +75,53 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem) {
     val returnTo = remember { vm.focus.lastKey() }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { vm.focus.pending = returnTo ?: FocusMemory.DEFAULT } }
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        // Dim is a plain alpha-modulated fill: no full-screen offscreen buffer while it fades.
+        Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 0.6f * progress()) },
         contentAlignment = Alignment.Center,
     ) {
-        AnimatedVisibility(visible = true, enter = fadeIn() + scaleIn(initialScale = 0.94f), exit = fadeOut()) {
-            Column(
-                Modifier
-                    .width(420.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xF02C2C2E))
-                    .padding(18.dp)
-                    .focusProperties { exit = { FocusRequester.Cancel } }
-                    .focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    item.headline,
-                    color = Tok.Text,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 8.dp, top = 4.dp),
-                )
-                item.episodeLabel?.let {
-                    Text("$it  ·  ${item.title}", color = Tok.Text2, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp))
+        Column(
+            Modifier
+                .graphicsLayer {
+                    val p = progress()
+                    alpha = p
+                    scaleX = 0.94f + 0.06f * p; scaleY = scaleX
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
                 }
-                Spacer(Modifier.height(8.dp))
-                actions.forEachIndexed { i, a ->
-                    Surface(
-                        onClick = a.run,
-                        modifier = Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier),
-                        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-                        colors = ClickableSurfaceDefaults.colors(
-                            containerColor = Color.Transparent,
-                            contentColor = Tok.Text,
-                            focusedContainerColor = Color.White,
-                            focusedContentColor = Color.Black,
-                        ),
-                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f, pressedScale = 0.96f),
-                    ) {
-                        Text(a.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-                    }
+                .width(420.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xF02C2C2E))
+                .padding(18.dp)
+                .focusProperties { exit = { FocusRequester.Cancel } }
+                .focusGroup(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                item.headline,
+                color = Tok.Text,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 8.dp, top = 4.dp),
+            )
+            item.episodeLabel?.let {
+                Text("$it  ·  ${item.title}", color = Tok.Text2, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            actions.forEachIndexed { i, a ->
+                Surface(
+                    onClick = a.run,
+                    modifier = Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier),
+                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+                    colors = ClickableSurfaceDefaults.colors(
+                        containerColor = Color.Transparent,
+                        contentColor = Tok.Text,
+                        focusedContainerColor = Color.White,
+                        focusedContentColor = Color.Black,
+                    ),
+                    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f, pressedScale = 0.96f),
+                ) {
+                    Text(a.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                 }
             }
         }
