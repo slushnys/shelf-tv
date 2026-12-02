@@ -172,13 +172,8 @@ class PlexClient(private val clientId: String) {
     suspend fun children(server: PlexServer, ratingKey: String): List<PlexItem> =
         container(server, "/library/metadata/$ratingKey/children").metadata
 
-    fun imageUrl(server: PlexServer, path: String?, width: Int, height: Int, png: Boolean = false): String? {
-        if (path.isNullOrBlank()) return null
-        if (path.startsWith("http")) return path
-        return server.baseUrl + "/photo/:/transcode?width=$width&height=$height&minSize=1&upscale=1" +
-            (if (png) "&format=png" else "") +
-            "&url=" + Uri.encode(path) + "&X-Plex-Token=" + server.token
-    }
+    fun imageUrl(server: PlexServer, path: String?, width: Int, height: Int, png: Boolean = false): String? =
+        plexImageUrl(server, path, width, height, png)
 
     /** Full metadata incl. media parts/streams and intro/credit markers, for playback. */
     suspend fun playable(server: PlexServer, ratingKey: String): PlexItem? =
@@ -295,3 +290,12 @@ class PlexClient(private val clientId: String) {
 }
 
 class PlexHttpException(val code: Int, url: String) : IOException("HTTP $code for ${url.substringBefore('?')}")
+
+/** Plex photo-transcoder URL for [path] at [width]x[height]; absolute URLs pass through. Shared with the screensaver, which has no client. */
+fun plexImageUrl(server: PlexServer, path: String?, width: Int, height: Int, png: Boolean = false): String? {
+    if (path.isNullOrBlank()) return null
+    if (path.startsWith("http")) return path
+    return server.baseUrl + "/photo/:/transcode?width=$width&height=$height&minSize=1&upscale=1" +
+        (if (png) "&format=png" else "") +
+        "&url=" + Uri.encode(path) + "&X-Plex-Token=" + server.token
+}

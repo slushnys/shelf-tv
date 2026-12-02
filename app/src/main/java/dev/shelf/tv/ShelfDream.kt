@@ -5,7 +5,6 @@ import android.animation.ObjectAnimator
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.service.dreams.DreamService
@@ -18,7 +17,7 @@ import android.widget.TextView
 import coil.load
 import dev.shelf.tv.data.HomeCache
 import dev.shelf.tv.plex.PlexItem
-import dev.shelf.tv.plex.PlexServer
+import dev.shelf.tv.plex.plexImageUrl
 import dev.shelf.tv.ui.clockText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,16 +94,8 @@ class ShelfDream : DreamService() {
             .distinctBy { it.titleOwnerKey }
         return items.mapNotNull { item ->
             val art = item.art ?: item.grandparentArt ?: return@mapNotNull null
-            imageUrl(server, art)?.let { it to item.headline }
+            plexImageUrl(server, art, 1920, 1080)?.let { it to item.headline }
         }.shuffled()
-    }
-
-    /** Same URL PlexClient.imageUrl builds (1920×1080), without constructing a client for it. */
-    private fun imageUrl(server: PlexServer, path: String): String? {
-        if (path.isBlank()) return null
-        if (path.startsWith("http")) return path
-        return server.baseUrl + "/photo/:/transcode?width=1920&height=1080&minSize=1&upscale=1" +
-            "&url=" + Uri.encode(path) + "&X-Plex-Token=" + server.token
     }
 
     private val tick = object : Runnable {

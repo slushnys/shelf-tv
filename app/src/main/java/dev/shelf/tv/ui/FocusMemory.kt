@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
@@ -69,6 +70,13 @@ class FocusMemory {
 /** Which screen the tiles below belong to (provided per layer by the root). */
 val LocalFocusScope = androidx.compose.runtime.staticCompositionLocalOf { Screen.Home.toString() }
 
+/**
+ * Whether tiles below may take focus right now. Provided per tab by the root: the tab fading out
+ * answers false, so none of its tiles (whatever focus group they sit in) can be the target of a move.
+ * A lambda so flipping it recomposes nothing: it is read when a focus search happens.
+ */
+val LocalTilesFocusable = androidx.compose.runtime.staticCompositionLocalOf<() -> Boolean> { { true } }
+
 @Composable
 fun Modifier.remembersFocus(key: String, memory: FocusMemory, isDefault: Boolean = false): Modifier {
     val requester = remember { FocusRequester() }
@@ -76,6 +84,7 @@ fun Modifier.remembersFocus(key: String, memory: FocusMemory, isDefault: Boolean
     // The screen this tile belongs to; a tile on a layer that's animating away must not
     // answer focus requests meant for the screen underneath.
     val owner = LocalFocusScope.current
+    val focusable = LocalTilesFocusable.current
     val default by rememberUpdatedState(isDefault)
     // Non-null only while this tile is the one asked to take focus. Derived, so a pending change
     // recomposes just the tile it concerns instead of every tile on the screen.
@@ -104,6 +113,8 @@ fun Modifier.remembersFocus(key: String, memory: FocusMemory, isDefault: Boolean
         }
     }
     return this
+        // Only ever sets false: an enclosing canFocus = true would override a tile that is disabled itself.
+        .focusProperties { if (!focusable()) canFocus = false }
         .focusRequester(requester)
         .onFocusChanged { hasFocus[0] = it.isFocused; if (it.isFocused) memory.focused(key) }
         .onPreviewKeyEvent { e ->

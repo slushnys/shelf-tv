@@ -1,5 +1,6 @@
 package dev.shelf.tv.apps
 
+import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -9,8 +10,11 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.view.View
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
@@ -91,7 +95,15 @@ class AppsRepo(private val context: Context) {
     private fun query(category: String): List<ResolveInfo> =
         pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
 
-    fun launch(app: TvApp) = start(app.launchIntent)
+    /** [from] is the tile's rect in window coordinates: the app then scales up out of it. */
+    fun launch(app: TvApp, window: View? = null, from: Rect? = null) {
+        val options = if (window != null && from != null && !from.isEmpty) {
+            ActivityOptions.makeScaleUpAnimation(
+                window.rootView, from.left.toInt(), from.top.toInt(), from.width.toInt(), from.height.toInt(),
+            ).toBundle()
+        } else null
+        start(app.launchIntent, options)
+    }
 
     fun openSettings() = start(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
@@ -140,8 +152,8 @@ class AppsRepo(private val context: Context) {
         return i != null && start(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    private fun start(intent: Intent): Boolean = try {
-        context.startActivity(intent); true
+    private fun start(intent: Intent, options: Bundle? = null): Boolean = try {
+        context.startActivity(intent, options); true
     } catch (e: ActivityNotFoundException) {
         Log.w("Shelf", "launch failed: $intent", e); false
     } catch (e: SecurityException) {

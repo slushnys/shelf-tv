@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -88,6 +89,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -752,7 +757,8 @@ fun AppTile(
     moving: Boolean = false,
     checked: Boolean? = null,
     alwaysShowLabel: Boolean = false,
-    onClick: () -> Unit,
+    /** Gets the tile's rect in window coordinates (null if it is not placed), worked out only now, at click time. */
+    onClick: (Rect?) -> Unit,
     onLongClick: (() -> Unit)? = null,
     onMove: ((Int) -> Unit)? = null,
     onMoveDone: (() -> Unit)? = null,
@@ -765,13 +771,18 @@ fun AppTile(
         val t = rememberInfiniteTransition(label = "wiggle")
         t.animateFloat(-1.4f, 1.4f, infiniteRepeatable(tween(130), RepeatMode.Reverse), label = "rot")
     } else null
+    // Only the reference is kept per placement; the rect is computed on click.
+    val placed = remember { arrayOfNulls<LayoutCoordinates>(1) }
     Column(Modifier.width(200.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Card(
-            onClick = { if (!moving) onClick() },
+            onClick = {
+                if (!moving) onClick(placed[0]?.takeIf { it.isAttached }?.let { Rect(it.positionInWindow(), it.size.toSize()) })
+            },
             onLongClick = onLongClick,
             modifier = modifier
                 .width(200.dp)
                 .height(112.dp)
+                .onPlaced { placed[0] = it }
                 .then(if (wiggle != null) Modifier.graphicsLayer { rotationZ = wiggle.value } else Modifier)
                 .onFocusChanged { focused = it.isFocused }
                 .onPreviewKeyEvent { e ->

@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -342,6 +343,7 @@ fun HomeTab(vm: ShelfViewModel) {
     var moving by remember { mutableStateOf<String?>(null) }
     val mem = vm.focus
     val context = LocalContext.current
+    val view = LocalView.current
     val density = LocalDensity.current
     val prefetch = remember { ImagePrefetcher(context) }
 
@@ -449,7 +451,7 @@ fun HomeTab(vm: ShelfViewModel) {
                             isDefault = vm.contentSettled && vm.continueWatching.isEmpty() && app == vm.pinned.first(),
                         ),
                         moving = moving == app.packageName,
-                        onClick = { vm.apps.launch(app) },
+                        onClick = { from -> vm.apps.launch(app, view, from) },
                         onLongClick = { moving = app.packageName },
                         onMove = { d -> vm.movePin(app.packageName, d) },
                         onMoveDone = { moving = null },

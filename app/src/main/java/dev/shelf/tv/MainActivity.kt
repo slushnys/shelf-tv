@@ -41,6 +41,7 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.focusGroup
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
@@ -263,7 +264,12 @@ private fun Root(vm: ShelfViewModel) {
                             scope.launch {
                                 androidx.compose.runtime.withFrameNanos { }
                                 androidx.compose.runtime.withFrameNanos { }
-                                focusManager.moveFocus(FocusDirection.Down)
+                                // The outgoing tab can't take focus, so a move that fails just means the new tab's
+                                // tiles aren't composed yet: retry for a few frames while the user hasn't moved on.
+                                var tries = 0
+                                while (!focusManager.moveFocus(FocusDirection.Down) && ++tries < 8 &&
+                                    vm.screen == Screen.Home && shownTab == vm.tab
+                                ) androidx.compose.runtime.withFrameNanos { }
                             }
                             true
                         } else { lastMove[0] = now; false }
@@ -311,18 +317,22 @@ private fun Root(vm: ShelfViewModel) {
                                 transitionSpec = { tween(if (targetState == EnterExitState.Visible) 200 else 120) },
                                 label = "tabFade",
                             ) { if (it == EnterExitState.Visible) 1f else 0f }
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer { fadeWithoutBuffer(fade.value) }
-                                    // The tab on its way out must not catch focus moves into the content.
-                                    .focusProperties { canFocus = transition.targetState != EnterExitState.PostExit }
-                            ) {
-                                holder.SaveableStateProvider("home$tab") {
-                                    when (tab) {
-                                        1 -> LibraryTab(vm, "movie")
-                                        2 -> LibraryTab(vm, "show")
-                                        else -> HomeTab(vm)
+                            // The tab on its way out must not catch focus moves into the content. A focusProperties
+                            // on this Box would stop at the rows' own focus groups, so every tile reads it instead.
+                            val tilesFocusable = remember(transition) { { transition.targetState != EnterExitState.PostExit } }
+                            CompositionLocalProvider(dev.shelf.tv.ui.LocalTilesFocusable provides tilesFocusable) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { fadeWithoutBuffer(fade.value) }
+                                        .focusProperties { canFocus = tilesFocusable() }
+                                ) {
+                                    holder.SaveableStateProvider("home$tab") {
+                                        when (tab) {
+                                            1 -> LibraryTab(vm, "movie")
+                                            2 -> LibraryTab(vm, "show")
+                                            else -> HomeTab(vm)
+                                        }
                                     }
                                 }
                             }
