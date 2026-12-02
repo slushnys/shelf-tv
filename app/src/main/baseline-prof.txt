@@ -1,0 +1,6 @@
+# Baseline Profile for the app package: AGP compiles this into assets/dexopt/baseline.prof
+# (release builds), so startup code - including the kotlinx-serialization serializers for the
+# Plex models and the home snapshot - is AOT-compiled at install instead of interpreted/JIT.
+# H = hot, S = startup, P = post-startup; wildcards cover the whole app package.
+HSPLdev/shelf/tv/**;->**(**)**
+Ldev/shelf/tv/**;

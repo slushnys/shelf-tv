@@ -2,6 +2,8 @@ package dev.shelf.tv.plex
 
 import android.net.Uri
 import android.os.Build
+import dev.shelf.tv.net.Http
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -20,14 +22,17 @@ import java.util.concurrent.TimeUnit
 
 class PlexClient(private val clientId: String) {
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+    // Derived from the app-wide client: one connection pool and TLS session cache.
+    private val http = Http.client
 
     private val probeHttp = http.newBuilder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(3, TimeUnit.SECONDS)
+        .build()
+
+    private val wsHttp = http.newBuilder()
+        .readTimeout(0, TimeUnit.SECONDS)
+        .pingInterval(30, TimeUnit.SECONDS)
         .build()
 
     val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
@@ -43,24 +48,38 @@ class PlexClient(private val clientId: String) {
         if (token != null) header("X-Plex-Token", token)
     }
 
-    private suspend fun get(url: String, token: String?, client: OkHttpClient = http): String =
-        withContext(Dispatchers.IO) {
-            val req = Request.Builder().url(url).plexHeaders(token).get().build()
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) throw PlexHttpException(res.code, url)
-                res.body?.string() ?: ""
-            }
+    /**
+     * Blocking OkHttp call on the IO pool that is cancelled together with the calling coroutine
+     * (a plain execute() would keep running after its caller was cancelled).
+     */
+    private suspend fun <T> OkHttpClient.run(req: Request, read: (okhttp3.Response) -> T): T = coroutineScope {
+        val call = newCall(req)
+        val work = async(Dispatchers.IO) { call.execute().use(read) }
+        try {
+            work.await()
+        } catch (e: CancellationException) {
+            call.cancel()
+            throw e
         }
+    }
+
+    private suspend fun get(url: String, token: String?, client: OkHttpClient = http): String {
+        val req = Request.Builder().url(url).plexHeaders(token).get().build()
+        return client.run(req) { res ->
+            if (!res.isSuccessful) throw PlexHttpException(res.code, url)
+            res.body?.string() ?: ""
+        }
+    }
 
     // ---------- plex.tv account ----------
 
-    suspend fun createPin(): PlexPin = withContext(Dispatchers.IO) {
+    suspend fun createPin(): PlexPin {
         val req = Request.Builder()
             .url("https://plex.tv/api/v2/pins?strong=false")
             .plexHeaders(null)
             .post(ByteArray(0).toRequestBody())
             .build()
-        http.newCall(req).execute().use { res ->
+        return http.run(req) { res ->
             if (!res.isSuccessful) throw PlexHttpException(res.code, "pins")
             json.decodeFromString(PlexPin.serializer(), res.body!!.string())
         }
@@ -81,9 +100,28 @@ class PlexClient(private val clientId: String) {
                 val ordered = res.connections.sortedWith(
                     compareBy<PlexConnection> { it.relay }.thenByDescending { it.local }
                 )
-                val reachable = ordered.map { c ->
-                    async { runCatching { get("${c.uri}/identity", token, probeHttp); c }.getOrNull() }
-                }.awaitAll().firstOrNull { it != null }
+                // Probe everything at once but take the best-ranked answer as soon as every
+                // better-ranked probe has failed; the slower ones are cancelled.
+                val reachable = coroutineScope {
+                    val probes = ordered.map { c ->
+                        async {
+                            try {
+                                get("${c.uri}/identity", token, probeHttp); c
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                null
+                            }
+                        }
+                    }
+                    var best: PlexConnection? = null
+                    for (p in probes) {
+                        best = p.await()
+                        if (best != null) break
+                    }
+                    probes.forEach { it.cancel() }
+                    best
+                }
                 reachable?.let { PlexServer(res.clientIdentifier, res.name, it.uri.trimEnd('/'), token) }
             }
         }.awaitAll().filterNotNull()
@@ -163,11 +201,11 @@ class PlexClient(private val clientId: String) {
         return hubs.flatMap { it.metadata }.filter { it.isMovie || it.isShow || it.isEpisode }
     }
 
-    private suspend fun send(server: PlexServer, method: String, path: String) = withContext(Dispatchers.IO) {
+    private suspend fun send(server: PlexServer, method: String, path: String) {
         val req = Request.Builder().url(server.baseUrl + path).plexHeaders(server.token)
             .method(method, if (method == "GET") null else ByteArray(0).toRequestBody())
             .build()
-        http.newCall(req).execute().use { res -> if (!res.isSuccessful) throw PlexHttpException(res.code, path) }
+        http.run(req) { res -> if (!res.isSuccessful) throw PlexHttpException(res.code, path) }
     }
 
     suspend fun markWatched(server: PlexServer, ratingKey: String) =
@@ -203,14 +241,18 @@ class PlexClient(private val clientId: String) {
             "&X-Plex-Token=" + server.token
 
     /** Plex's pre-generated scrub thumbnails (BIF), if the server made them for this part. */
-    suspend fun scrubIndex(server: PlexServer, part: PlexPart): BifIndex? = withContext(Dispatchers.IO) {
-        if (part.indexes.isNullOrBlank()) return@withContext null
+    suspend fun scrubIndex(server: PlexServer, part: PlexPart): BifIndex? {
+        if (part.indexes.isNullOrBlank()) return null
         val req = Request.Builder()
             .url(server.baseUrl + "/library/parts/${part.id}/indexes/sd?interval=10000")
             .plexHeaders(server.token).get().build()
-        runCatching {
-            http.newCall(req).execute().use { res -> if (res.isSuccessful) res.body?.bytes()?.let { BifIndex.parse(it) } else null }
-        }.getOrNull()
+        return try {
+            http.run(req) { res -> if (res.isSuccessful) res.body?.bytes()?.let { BifIndex.parse(it) } else null }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /** Saves the chosen audio / subtitle stream on the server so every device (and the next episode) uses it. */
@@ -233,7 +275,6 @@ class PlexClient(private val clientId: String) {
     fun notifications(server: PlexServer, onEvent: (type: String, raw: String) -> Unit, onClosed: () -> Unit): okhttp3.WebSocket {
         val wsUrl = server.baseUrl.replaceFirst("http", "ws") + "/:/websockets/notifications?X-Plex-Token=" + server.token
         val req = Request.Builder().url(wsUrl).plexHeaders(server.token).build()
-        val wsHttp = http.newBuilder().readTimeout(0, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS).build()
         return wsHttp.newWebSocket(req, object : okhttp3.WebSocketListener() {
             override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
                 val type = Regex("\"type\"\\s*:\\s*\"([a-zA-Z]+)\"").find(text)?.groupValues?.get(1) ?: return

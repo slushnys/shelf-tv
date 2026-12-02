@@ -25,6 +25,9 @@ class HomeCache(context: Context) {
     private val file = File(context.filesDir, "home.json")
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
+    fun exists(): Boolean = file.exists()
+
+    /** Reads and decodes the file: call off the main thread. */
     fun load(): HomeSnapshot? = runCatching {
         if (file.exists()) json.decodeFromString(HomeSnapshot.serializer(), file.readText()) else null
     }.onFailure { Log.w("Shelf", "cache read", it) }.getOrNull()
