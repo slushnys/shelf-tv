@@ -28,7 +28,7 @@ Verification levels used below:
   - `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`)
   - `BasicTextField(value, onValueChange)` (SearchScreen)
 - **Held back on purpose:** Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
-- **Eyeball 1.5.0 on the TV** (built; install pending):
+- **Eyeball 1.5.0 on the TV** (Home preload hit and the start trace confirmed by the TV log, see the 1.5.0 verification line):
   - rest ~1 s on an Up Next card, press OK: `preload start` then `start kind=play … preload=hit:home preloadReady=yes` (`adb logcat -s ShelfPlayer`); hold a direction across a row: no `preload start`
   - rest on a Recently Added movie, OK: page opens, `preload=hit:title` on Play with no second `preload start`; a Recently Added episode whose show page plays a different episode: the Home preload is replaced
   - leave Home for Settings/Search/a page that does not adopt, HOME, screensaver: `preload dropped`
@@ -81,7 +81,7 @@ Verification levels used below:
 - Start timing log: `preload=hit:home|hit:title|miss|off` (was `hit`); `hit:home` = a Home tile's preload was played directly, `hit:title` = a title page's (adopted ones included). `preloadReady=yes|no` follows any hit.
 - App version `versionName 1.5.0` / `versionCode 9`.
 
-Verification: built; install pending. Commits: 4b7abb4 (Cut to Black default), 35acbea (Home preload, start trace).
+Verification: built, installed, checked on the TV over adb. Resting on the Up Next card started `preload start key=2617`, ready 1.6 s later. OK then logged `preload=hit:home preloadReady=yes ready=287 firstFrame=1637`. The starttrace: Dolby Vision decoder (dvhe.08.06, 4K, PQ) initialised in 57 ms, at 349 ms; DTS-HD passthrough plus tunneled audio track at 285 ms; first frame 1637 ms; audio playout 1759 ms. So about 1.3 s of the start is the TV between decoder init and first frame (Dolby Vision mode switch, tunneled pipeline), not the app. Commits: 4b7abb4 (Cut to Black default), 35acbea (Home preload, start trace).
 
 ## [1.4.1] - 2026-12-02
 
