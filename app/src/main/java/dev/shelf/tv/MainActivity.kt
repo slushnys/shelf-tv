@@ -33,11 +33,11 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.focusGroup
 import androidx.compose.runtime.getValue
@@ -54,8 +54,19 @@ import dev.shelf.tv.ui.Screen
 import dev.shelf.tv.ui.SettingsScreen
 import dev.shelf.tv.ui.SearchScreen
 import dev.shelf.tv.ui.PlayerScreen
-import dev.shelf.tv.ui.ContextMenu
+import dev.shelf.tv.ui.ContextMenuHost
+import dev.shelf.tv.ui.HeroHandoff
+import dev.shelf.tv.ui.LocalHeroHandoff
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.platform.LocalFocusManager
+import android.os.SystemClock
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.key
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -132,10 +143,74 @@ private fun MainActivity.debugHook(intent: Intent?) {
     vm.debugConnect(url, intent.getStringExtra("debug_token") ?: "debug")
 }
 
+/** How a full-screen layer enters/leaves, derived from the screens on either side of the swap. */
+private enum class Layer {
+    /** The movie already folded into its card: nothing to animate. */
+    Cut,
+    /** To or from the player. */
+    Player,
+    /** Detail <-> Home header: the title is the same on both layers, so the layer never fades. */
+    Page,
+    /** Any other screen: fade + scale. */
+    Push,
+}
+
+private fun layerOf(from: Screen?, to: Screen?, folded: Boolean): Layer = when {
+    from is Screen.Player && to == null && folded -> Layer.Cut
+    from is Screen.Player || to is Screen.Player -> Layer.Player
+    (to is Screen.Detail && from == null) || (from is Screen.Detail && to == null) -> Layer.Page
+    else -> Layer.Push
+}
+
+/** Mid-fade: ModulateAlpha (no full-screen offscreen buffer). At 0 or 1: a plain layer, which the GPU skips / draws as is. */
+private fun GraphicsLayerScope.fadeWithoutBuffer(a: Float) {
+    alpha = a
+    compositingStrategy = if (a > 0f && a < 1f) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
+}
+
+/** Backdrop and ambient trailer: the only place that reads vm.spotlight, so Root doesn't recompose per focus move. */
+@Composable
+private fun SpotlightBackdrop(vm: ShelfViewModel, screen: Screen, underPlayer: Boolean) {
+    val spot = vm.spotlight
+    // Muted trailer after the spotlight rests on a title for a few seconds.
+    val trailerAllowed = screen == Screen.Home || screen is Screen.Detail
+    LaunchedEffect(spot?.titleOwnerKey, trailerAllowed, vm.menuFor) {
+        vm.ambientTrailer = null
+        if (spot == null || !trailerAllowed || vm.menuFor != null || !vm.prefs.backgroundTrailers) return@LaunchedEffect
+        delay(if (screen is Screen.Detail) 3500 else 6000)
+        vm.ambientTrailer = vm.trailerUrl(spot)
+    }
+    // Home and its backdrop stay composed and recorded under the player at alpha 0 (the GPU
+    // skips alpha-0 layers), so Back from a movie has nothing to build or record.
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (underPlayer) 0f else 1f }) {
+        // The screens no longer paint their own black fill: each dim is the backdrop's 0.3 combined
+        // with the old fill alpha, 1 - (1 - 0.3)(1 - a), baked into the one scrim bitmap.
+        val dim = when (screen) {
+            Screen.Home, is Screen.Detail, is Screen.Player -> 0f
+            Screen.Search -> 0.685f
+            Screen.Login -> 0.72f
+            Screen.Settings -> 0.79f
+            Screen.ManageApps -> 0.825f
+        }
+        Backdrop(
+            vm.image(spot?.backdrop, 1920, 1080), dim,
+            trailer = if (trailerAllowed) vm.ambientTrailer else null,
+            tintUrl = vm.image(spot?.backdrop, 64, 36),
+        )
+    }
+}
+
+private val DPad = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
+
+/** Held D-pad: at most one move per this many ms, so queued repeats can't run on after release. */
+private const val REPEAT_GAP_MS = 90L
+
 @Composable
 private fun Root(vm: ShelfViewModel) {
     val holder = rememberSaveableStateHolder()
     val screen = vm.screen
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         vm.loadApps()
@@ -156,44 +231,52 @@ private fun Root(vm: ShelfViewModel) {
         if (vm.introPlaying && vm.contentSettled) { delay(1600); vm.introPlaying = false }
     }
 
+    // The pills select a tab as soon as they take focus; the content follows once focus has rested
+    // there, so moving across tabs doesn't build each one on the way. Back and the HOME button
+    // (homeReset) land on Home at once.
+    var shownTab by androidx.compose.runtime.remember { mutableIntStateOf(vm.tab) }
+    LaunchedEffect(vm.tab) { if (shownTab != vm.tab) { delay(200); shownTab = vm.tab } }
+    LaunchedEffect(vm.homeReset) { shownTab = vm.tab }
+
     // A launcher never exits on Back: close overlays, pop screens, then fall back to the Home tab.
     BackHandler {
         when {
             vm.menuFor != null -> vm.menuFor = null
-            !vm.back() && vm.tab != 0 -> vm.tab = 0
+            !vm.back() && vm.tab != 0 -> { vm.tab = 0; shownTab = 0 }
         }
     }
 
-    // Muted trailer after the spotlight rests on a title for a few seconds.
-    val spot = vm.spotlight
-    val trailerAllowed = screen == Screen.Home || screen is Screen.Detail
-    LaunchedEffect(spot?.titleOwnerKey, trailerAllowed, vm.menuFor) {
-        vm.ambientTrailer = null
-        if (spot == null || !trailerAllowed || vm.menuFor != null || !vm.prefs.backgroundTrailers) return@LaunchedEffect
-        delay(if (screen is Screen.Detail) 3500 else 6000)
-        vm.ambientTrailer = vm.trailerUrl(spot)
-    }
-
+    val lastMove = androidx.compose.runtime.remember { longArrayOf(0L) }
     Box(
         Modifier
             .fillMaxSize()
             // window background is already black; a second full-screen fill costs GPU time on TV
             .onPreviewKeyEvent { e ->
-                if (e.type == KeyEventType.KeyDown && e.key == Key.Search && screen !is Screen.Player && screen != Screen.Search) {
-                    vm.push(Screen.Search); true
-                } else false
+                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val cur = vm.screen
+                when {
+                    e.key == Key.Search && cur !is Screen.Player && cur != Screen.Search -> { vm.push(Screen.Search); true }
+                    e.key in DPad -> {
+                        val now = SystemClock.uptimeMillis()
+                        if (cur !is Screen.Player && e.nativeKeyEvent.repeatCount > 0 && now - lastMove[0] < REPEAT_GAP_MS) true
+                        else if (e.key == Key.DirectionDown && cur == Screen.Home && shownTab != vm.tab) {
+                            // Down from a pill that was just selected: swap the content in first,
+                            // then move into it (the old content is about to go).
+                            shownTab = vm.tab
+                            scope.launch {
+                                androidx.compose.runtime.withFrameNanos { }
+                                androidx.compose.runtime.withFrameNanos { }
+                                focusManager.moveFocus(FocusDirection.Down)
+                            }
+                            true
+                        } else { lastMove[0] = now; false }
+                    }
+                    else -> false
+                }
             }
     ) {
-        // Home and its backdrop stay composed and recorded under the player at alpha 0 (the GPU
-        // skips alpha-0 layers), so Back from a movie has nothing to build or record.
+        SpotlightBackdrop(vm, screen, underPlayer = screen is Screen.Player && !vm.playerExiting)
         val underPlayer = screen is Screen.Player && !vm.playerExiting
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (underPlayer) 0f else 1f }) {
-            val dim = when (screen) {
-                Screen.Home, is Screen.Detail, is Screen.Player -> 0f
-                else -> 0.3f
-            }
-            Backdrop(vm.image(spot?.backdrop, 1920, 1080), dim, trailer = if (trailerAllowed) vm.ambientTrailer else null)
-        }
         // Home stays alive underneath everything except the player: opening a title is a layer
         // that rises over it (Apple TV style) and Back simply lowers that layer again.
         val homeVisible = screen == Screen.Home
@@ -207,14 +290,10 @@ private fun Root(vm: ShelfViewModel) {
             Column(
                 Modifier
                     .fillMaxSize()
-                    // ModulateAlpha: fade without a full-screen offscreen buffer (fill-rate bound GPU).
                     .graphicsLayer {
                         val a = if (underPlayer) 0f else if (vm.playerExiting) 1f else homeAlpha
-                        alpha = a; scaleX = homeScale * vm.homeZoom; scaleY = homeScale * vm.homeZoom
-                        // Mid-fade: ModulateAlpha (no full-screen offscreen buffer). At 0: a plain
-                        // layer alpha, which the GPU skips entirely.
-                        compositingStrategy = if (a == 0f) androidx.compose.ui.graphics.CompositingStrategy.Auto
-                        else androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                        scaleX = homeScale * vm.homeZoom; scaleY = homeScale * vm.homeZoom
+                        fadeWithoutBuffer(a)
                     }
                     // Evaluated when focus moves, so it always reflects the current top layer.
                     .focusProperties { enter = { if (vm.screen == Screen.Home) FocusRequester.Default else FocusRequester.Cancel } }
@@ -225,45 +304,94 @@ private fun Root(vm: ShelfViewModel) {
                 androidx.compose.runtime.CompositionLocalProvider(dev.shelf.tv.ui.LocalFocusScope provides Screen.Home.toString()) {
                     HomeTopBar(vm)
                     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                        holder.SaveableStateProvider("home${vm.tab}") {
-                            when (vm.tab) {
-                                1 -> LibraryTab(vm, "movie")
-                                2 -> LibraryTab(vm, "show")
-                                else -> HomeTab(vm)
+                        AnimatedContent(
+                            targetState = shownTab,
+                            modifier = Modifier.fillMaxSize(),
+                            transitionSpec = { (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).using(null) },
+                            label = "tabs",
+                        ) { tab ->
+                            val fade = transition.animateFloat(
+                                transitionSpec = { tween(if (targetState == EnterExitState.Visible) 200 else 120) },
+                                label = "tabFade",
+                            ) { if (it == EnterExitState.Visible) 1f else 0f }
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { fadeWithoutBuffer(fade.value) }
+                                    // The tab on its way out must not catch focus moves into the content.
+                                    .focusProperties { canFocus = transition.targetState != EnterExitState.PostExit }
+                            ) {
+                                holder.SaveableStateProvider("home$tab") {
+                                    when (tab) {
+                                        1 -> LibraryTab(vm, "movie")
+                                        2 -> LibraryTab(vm, "show")
+                                        else -> HomeTab(vm)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        AnimatedContent(
-            targetState = if (homeVisible) null else screen,
+        val layers = updateTransition(if (homeVisible) null else screen, label = "layers")
+        layers.AnimatedContent(
             // Full size always: otherwise an empty target shrinks the layer (and a video
             // surface inside it, which ignores fades) towards the top-left corner.
             modifier = Modifier.fillMaxSize(),
             contentKey = { it?.toString() },
-            transitionSpec = {
-                val toPlayer = targetState is Screen.Player || initialState is Screen.Player
-                val pageInPlace = (targetState is Screen.Detail && initialState == null) || (initialState is Screen.Detail && targetState == null)
-                // The movie already folded into its card: the card is underneath, just let go.
-                if (initialState is Screen.Player && targetState == null && vm.playerFolded) (EnterTransition.None togetherWith ExitTransition.None).using(null)
-                else if (toPlayer) (fadeIn(tween(300)) togetherWith fadeOut(tween(200))).using(null)
-                // A title's page grows out of the Home header: same title spot, rows swap for details.
-                else if (pageInPlace) (fadeIn(tween(240)) togetherWith fadeOut(tween(200))).using(null)
-                else ((fadeIn(tween(340, delayMillis = 60)) + scaleIn(tween(560, easing = Glide), initialScale = 1.06f)) togetherWith
-                    (fadeOut(tween(220)) + scaleOut(tween(420, easing = Glide), targetScale = 1.04f))).using(null)
-            },
-            label = "layers",
+            // The motion lives in the layer itself (below) so every fade can be a ModulateAlpha one.
+            transitionSpec = { (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).using(null) },
         ) { s ->
             if (s == null) { Box(Modifier.fillMaxSize()); return@AnimatedContent }
+            val layer = { layerOf(layers.segment.initialState, layers.segment.targetState, vm.playerFolded) }
+            val presence = transition.animateFloat(
+                transitionSpec = {
+                    val entering = targetState == EnterExitState.Visible
+                    when (layer()) {
+                        Layer.Cut -> snap()
+                        Layer.Player -> tween(if (entering) 300 else 200)
+                        // Never visible as a fade; on the way out it just keeps the layer (and its title)
+                        // on top until Home has finished fading in beneath it.
+                        Layer.Page -> if (entering) snap() else tween(380)
+                        Layer.Push -> if (entering) tween(340, delayMillis = 60) else tween(220)
+                    }
+                },
+                label = "layerAlpha",
+            ) { if (it == EnterExitState.Visible) 1f else 0f }
+            val zoom = transition.animateFloat(
+                transitionSpec = { tween(if (targetState == EnterExitState.Visible) 560 else 420, easing = Glide) },
+                label = "layerZoom",
+            ) {
+                if (layer() != Layer.Push) 1f
+                else when (it) {
+                    EnterExitState.PreEnter -> 1.06f
+                    EnterExitState.Visible -> 1f
+                    EnterExitState.PostExit -> 1.04f
+                }
+            }
+            val handoff = androidx.compose.runtime.remember {
+                HeroHandoff(
+                    fromHome = layers.segment.initialState == null,
+                    leaving = { layers.targetState == null && transition.targetState == EnterExitState.PostExit },
+                )
+            }
             Box(
                 Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        val l = layer()
+                        scaleX = zoom.value; scaleY = zoom.value
+                        fadeWithoutBuffer(if (l == Layer.Cut || l == Layer.Page) 1f else presence.value)
+                    }
                     // Only the layer on top traps focus; a layer animating away must let it go home.
                     .focusProperties { exit = { if (vm.screen.toString() == s.toString()) FocusRequester.Cancel else FocusRequester.Default } }
                     .focusGroup()
             ) {
-                androidx.compose.runtime.CompositionLocalProvider(dev.shelf.tv.ui.LocalFocusScope provides s.toString()) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    dev.shelf.tv.ui.LocalFocusScope provides s.toString(),
+                    LocalHeroHandoff provides handoff,
+                ) {
                 holder.SaveableStateProvider(s.toString()) {
                     when (s) {
                         Screen.Home -> Unit
@@ -278,7 +406,7 @@ private fun Root(vm: ShelfViewModel) {
                 }
             }
         }
-        vm.menuFor?.let { ContextMenu(vm, it) }
+        ContextMenuHost(vm)
         FocusFallback(vm.focus)
     }
 }

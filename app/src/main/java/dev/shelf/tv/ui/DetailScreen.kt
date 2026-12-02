@@ -55,10 +55,17 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     var item by remember(ratingKey) { mutableStateOf(vm.seedFor(ratingKey)) }
     // Everything below the title/rating rises in, staggered, as the page "grows" out of Home.
     val reveal = remember(ratingKey) { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(ratingKey) { delay(90); reveal.animateTo(1f, androidx.compose.animation.core.tween(900, easing = Glide)) }
+    // Over Home's header the title is shared and stays put; the rest waits until Home's header
+    // text has faded out (Home layer fade-out is 260 ms) so two texts never overlap.
+    val handoff = LocalHeroHandoff.current
+    LaunchedEffect(ratingKey) {
+        delay(if (handoff?.fromHome == true) 260 else 90)
+        reveal.animateTo(1f, androidx.compose.animation.core.tween(900, easing = Glide))
+    }
     fun Modifier.rise(i: Int) = this.graphicsLayer {
         val t = (reveal.value * 1.8f - i * 0.16f).coerceIn(0f, 1f)
-        alpha = t
+        // Handing back to Home: everything but the title gives way at once to Home's own header.
+        alpha = if (handoff?.leaving?.invoke() == true) 0f else t
         translationY = (1f - t) * 24.dp.toPx()
     }
     var seasons by remember(ratingKey) { mutableStateOf<List<PlexItem>>(emptyList()) }
@@ -117,7 +124,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
             Column(Modifier.padding(start = Tok.Edge, top = TOP_BAR_HEIGHT + HERO_TOP, end = Tok.Edge).width(640.dp)) {
                 TitleArt(it.title, vm.logo(it), 44.sp, logoHeight = 104.dp)
                 Spacer(Modifier.height(8.dp))
-                MetaRow(vm.imdb(it), metaLine(it))
+                Box(Modifier.rise(0)) { MetaRow(vm.imdb(it), metaLine(it)) }
                 val badges = (if (it.isShow) next?.qualityBadges() else it.qualityBadges()).orEmpty()
                 if (badges.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))

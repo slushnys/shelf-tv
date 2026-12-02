@@ -48,7 +48,12 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/** Whether a speech recogniser exists; it can't change while the app runs. */
+private var speechAvailable: Boolean? = null
 
 @Composable
 fun SearchScreen(vm: ShelfViewModel) {
@@ -58,8 +63,16 @@ fun SearchScreen(vm: ShelfViewModel) {
     var fieldFocused by remember { mutableStateOf(false) }
     val mem = vm.focus
 
-    val canSpeak = remember {
-        ctx.packageManager.queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0).isNotEmpty()
+    // Resolved off the main thread (it can take tens of ms). Until known, neither the field nor
+    // the mic claims default focus, so focus doesn't jump between them when the answer arrives.
+    var canSpeak by remember { mutableStateOf(speechAvailable) }
+    LaunchedEffect(Unit) {
+        if (canSpeak != null) return@LaunchedEffect
+        canSpeak = withContext(Dispatchers.IO) {
+            runCatching {
+                ctx.packageManager.queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0).isNotEmpty()
+            }.getOrDefault(false)
+        }.also { speechAvailable = it }
     }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { query = it }
@@ -71,7 +84,7 @@ fun SearchScreen(vm: ShelfViewModel) {
         results = loadOrNull { vm.search(query.trim()) } ?: emptyList()
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))) {
+    Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(6),
             modifier = Modifier.fillMaxSize(),
@@ -103,12 +116,12 @@ fun SearchScreen(vm: ShelfViewModel) {
                                 keyboardActions = KeyboardActions(onSearch = { }),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .remembersFocus("search-field", mem, isDefault = !canSpeak)
+                                    .remembersFocus("search-field", mem, isDefault = canSpeak == false)
                                     .onFocusChanged { fieldFocused = it.isFocused },
                             )
                         }
                     }
-                    if (canSpeak) {
+                    if (canSpeak == true) {
                         ActionButton("Speak", Modifier.remembersFocus("search-mic", mem, isDefault = true), primary = true) {
                             voice.launch(
                                 Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -134,7 +147,7 @@ fun SearchScreen(vm: ShelfViewModel) {
                 )
             }
             items(results ?: emptyList(), key = { "q" + it.ratingKey }) { item ->
-                Box {
+                Box(Modifier.animateItem()) {
                     PosterCard(
                         item = item,
                         imageUrl = vm.image(item.poster, 300, 450),
