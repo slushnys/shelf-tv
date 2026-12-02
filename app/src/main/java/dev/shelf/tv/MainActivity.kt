@@ -215,8 +215,9 @@ private fun Root(vm: ShelfViewModel) {
 
     // Power-on / wake: replay the rows' rise-in when the TV comes back after a while.
     val stoppedAt = androidx.compose.runtime.remember { longArrayOf(0L) }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { stoppedAt[0] = System.currentTimeMillis() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { stoppedAt[0] = System.currentTimeMillis(); vm.onForeground(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        vm.onForeground(true)
         if (stoppedAt[0] != 0L && System.currentTimeMillis() - stoppedAt[0] > 60_000 && vm.screen == Screen.Home) {
             vm.introKey++
             vm.introPlaying = true

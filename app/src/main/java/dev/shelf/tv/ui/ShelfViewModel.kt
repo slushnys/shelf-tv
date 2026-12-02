@@ -16,6 +16,7 @@ import dev.shelf.tv.plex.PlexClient
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexSection
 import dev.shelf.tv.plex.PlexServer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -170,6 +171,42 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val hit = playableCache.remove(ratingKey)
         if (hit != null && hit.fresh()) hit.result.await()?.let { return it }
         return plex.playable(s, ratingKey)
+    }
+
+    // ---------------- playback engine and title-page preload ----------------
+    @Volatile private var engine: PlayEngine? = null
+
+    /** The player factory and preloader, built on first use (and again when Tunneled Playback changes, which its parts depend on). */
+    @Synchronized
+    fun playEngine(): PlayEngine {
+        engine?.takeIf { it.tunneling == prefs.tunneling }?.let { return it }
+        engine?.release()
+        return PlayEngine(getApplication(), prefs, prefs.tunneling).also { engine = it }
+    }
+
+    /** False between the Activity's stop and start (screensaver, standby, another app): a title page preloads nothing then. */
+    var foreground by mutableStateOf(true); private set
+
+    fun onForeground(on: Boolean) {
+        foreground = on
+        if (!on) engine?.drop()
+    }
+
+    /**
+     * Preloads what Play on [target] (the movie, or the episode a show's Play picks) would start, for the title page
+     * [owner]. Direct play only. Returns quietly when it can't: Play then simply starts the normal way.
+     */
+    suspend fun preloadPlay(owner: String, target: PlexItem) {
+        if (!prefs.preloadOnTitlePage || prefs.playWithPlexApp || !foreground) return
+        val s = server ?: return
+        // Same metadata (not consumed) and same start the player will use: it takes the prefetch afterwards.
+        prefetchPlayable(target)
+        val item = playableCache[target.ratingKey]?.takeIf { it.fresh() }?.result?.await() ?: return
+        val part = item.media.firstOrNull()?.parts?.firstOrNull() ?: return
+        val mediaItem = directMediaItem(plex, s, part)
+        val e = withContext(Dispatchers.Default) { playEngine() } // the first build probes the codecs: not on the page's main thread
+        if (screen != Screen.Detail(owner) || !foreground) return // left the page meanwhile
+        e.preload(owner, item, mediaItem, item.viewOffset ?: 0L)
     }
 
     /** Rows rise in one after another at power-on / wake; bumped to replay. */
@@ -760,6 +797,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         socket?.cancel()
+        engine?.release()
         super.onCleared()
     }
 
@@ -819,6 +857,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         // Focus resting on a movie/episode warms the metadata the player would wait for.
         viewModelScope.launch {
             snapshotFlow { spotlight }.collectLatest { s -> delay(500); if (s != null) prefetchPlayable(s) }
+        }
+        // A preload lives only while its title page is the top screen (or the player it hands over to).
+        viewModelScope.launch {
+            snapshotFlow { screen }.collect { s -> if (s !is Screen.Player) engine?.drop(keepFor = (s as? Screen.Detail)?.ratingKey) }
         }
         connect()
     }

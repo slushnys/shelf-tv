@@ -140,6 +140,15 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     }
     // Warm what Play will wait for: the metadata of the title it starts (the show's spotlight isn't playable).
     LaunchedEffect(next?.ratingKey, vm.dataVersion) { next?.let { n -> vm.prefetchPlayable(n) } }
+    // And its stream: while this page is the top screen, the first seconds of what Play starts are loaded.
+    // The pause lets the page open (and a flick through pages pass) before any work starts; the VM drops the
+    // preload when the page is left, and a changed resume offset (dataVersion) restarts it.
+    val onTop = vm.screen == Screen.Detail(ratingKey)
+    LaunchedEffect(onTop, vm.foreground, next?.ratingKey, vm.dataVersion) {
+        if (!onTop || !vm.foreground || next == null) return@LaunchedEffect
+        delay(700)
+        vm.preloadPlay(ratingKey, next)
+    }
 
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides CalmScroll) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {

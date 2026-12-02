@@ -24,6 +24,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/HomeScreen.kt` | hero, Home rows, library grids |
 | `ui/DetailScreen.kt` | title page |
 | `ui/PlayerScreen.kt` | player UI and logic |
+| `ui/PlayEngine.kt` | builds every player and preloads the stream a title page's Play would start (one `DefaultPreloadManager` shared with the player); direct-play MediaItem and track-choice helpers; the data source factories |
 | `ui/Components.kt` | Backdrop, TrailerVideo, cards, AppTile, TopBar, Clock |
 | `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile) |
 | `ui/Scrolling.kt` | BringIntoView springs, `Glide` easing |
@@ -43,6 +44,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - Fade big layers with `CompositingStrategy.ModulateAlpha`. Default compositing allocates a full-screen offscreen buffer while 0 < alpha < 1.
 - No per-frame allocations or `onGloballyPositioned` in hot paths such as cards and rows. Read fast-changing state in the draw or layout phase, not in composition.
 - A SurfaceView (player, trailer) ignores Compose alpha. To fade video, draw something above it and fade that instead.
+- The title-page preload (`PlayEngine`) touches no decoder and no audio output: network, container parse and sample buffer only, a few seconds past the start. Only the one player may hold hardware (a trailer may be playing, and the movie player uses tunneling and passthrough audio).
 - Never call `ExoPlayer.release()` on an interaction path: it blocks the main thread for up to 500 ms. Call `stop()` now and release later.
 - Never set `canFocus = true` from an outer `focusProperties`. The outermost value wins and turns focus groups (rows) into targets. Only ever set `false`.
 - Image decode, JSON decode and PackageManager queries stay off the main thread.

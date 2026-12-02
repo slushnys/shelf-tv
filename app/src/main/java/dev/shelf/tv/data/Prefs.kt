@@ -54,6 +54,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("play_dissolve", true)
         set(v) = sp.edit().putBoolean("play_dissolve", v).apply()
 
+    /** Buffer the first seconds of the title Play would start while its title page is open, so Play starts faster. */
+    var preloadOnTitlePage: Boolean
+        get() = sp.getBoolean("preload_title_page", true)
+        set(v) = sp.edit().putBoolean("preload_title_page", v).apply()
+
     /** Small network/buffer readout in the player. */
     var playbackStats: Boolean
         get() = sp.getBoolean("playback_stats", true)

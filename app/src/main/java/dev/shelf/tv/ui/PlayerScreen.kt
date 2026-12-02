@@ -79,7 +79,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -87,8 +86,6 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import dev.shelf.tv.net.Http
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.qualityBadges
 import androidx.compose.ui.graphics.asImageBitmap
@@ -132,6 +129,9 @@ private class CoverState(item: PlexItem?, covered: Boolean) {
 private class StartTiming(var t0: Long, var kind: String) {
     var gen = 0
     var prefetched = false
+    /** off = setting off (or a next-episode switch), hit = the title page's preload was handed over, miss = none to hand over. */
+    var preload = "off"
+    var preloadReady = false
     var meta = -1L; var prepare = -1L; var ready = -1L; var firstFrame = -1L; var playing = -1L
     var logged = false
 
@@ -139,7 +139,7 @@ private class StartTiming(var t0: Long, var kind: String) {
 
     fun reset(kind: String) {
         t0 = android.os.SystemClock.elapsedRealtime(); this.kind = kind; gen++
-        prefetched = false; meta = -1; prepare = -1; ready = -1; firstFrame = -1; playing = -1; logged = false
+        prefetched = false; preload = "off"; preloadReady = false; meta = -1; prepare = -1; ready = -1; firstFrame = -1; playing = -1; logged = false
     }
     fun onMeta(fromPrefetch: Boolean) { prefetched = fromPrefetch; meta = now() }
     fun onPrepare() { if (prepare < 0) prepare = now() }
@@ -157,7 +157,8 @@ private class StartTiming(var t0: Long, var kind: String) {
             TAG,
             "start kind=$kind key=$ratingKey meta=${ms(meta)} prepare=${ms(prepare)} ready=${ms(ready)} " +
                 "firstFrame=${ms(firstFrame)} playing=${ms(playing)} mode=${if (transcoding) "transcode" else "direct"} " +
-                "bitrate=${bitrateKbps ?: "-"}kbps prefetch=${if (prefetched) "hit" else "miss"}",
+                "bitrate=${bitrateKbps ?: "-"}kbps prefetch=${if (prefetched) "hit" else "miss"} " +
+                "preload=$preload${if (preload == "hit") " preloadReady=${if (preloadReady) "yes" else "no"}" else ""}",
         )
     }
 }
@@ -183,14 +184,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var stoppedKey by remember { mutableStateOf<String?>(null) }
     val homeRequestsSeen = remember { vm.playerHomeRequests }
 
-    val rate = remember { RateMeter() }
+    val engine = remember { vm.playEngine() }
+    val rate = engine.rate
     // Counted from the Play press when there was one (the press is consumed here), else from this composition.
     val timing = remember {
         val pressed = vm.playPressedAt.also { vm.playPressedAt = 0L }
         val sinceMs = android.os.SystemClock.elapsedRealtime() - pressed
         StartTiming(if (pressed > 0L && sinceMs < 10_000L) pressed else android.os.SystemClock.elapsedRealtime(), "play")
     }
-    val player = remember { createPlayer(ctx, vm, rate) }
+    val player = remember { engine.createPlayer() }
 
     // "Play Transition" setting: the artwork cover (see CoverState); off = the old cut to black.
     val dissolve = remember { vm.prefs.playDissolve }
@@ -215,6 +217,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (loaded == null) error = "Couldn't load this title."
     }
 
+    /** The title page's preloaded source this player took, if any. */
+    var preloaded by remember { mutableStateOf<androidx.media3.exoplayer.source.MediaSource?>(null) }
+
     DisposableEffect(player) {
         onDispose {
             restoreDisplayMode(activity)
@@ -223,7 +228,10 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             // stop() hands codec/buffer teardown to the playback thread; release() (which blocks
             // the main thread up to 500 ms) runs a moment later, after the screen has settled.
             player.stop()
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ player.release() }, 1500)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                player.release()
+                preloaded?.let { src -> engine.finish(src) } // only now: its player is gone
+            }, 1500)
             if (cur != null && stoppedKey != cur.ratingKey) vm.reportStopped(cur, at, d)
         }
     }
@@ -246,58 +254,40 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     fun mediaItemFor(direct: Boolean, startMs: Long): MediaItem {
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
-        val subs = part?.streams.orEmpty().filter { s -> s.streamType == 3 && s.key != null }.mapNotNull { s ->
-            val mime = when (s.codec?.lowercase()) {
-                "srt", "subrip" -> MimeTypes.APPLICATION_SUBRIP
-                "ass", "ssa" -> MimeTypes.TEXT_SSA
-                "vtt", "webvtt" -> MimeTypes.TEXT_VTT
-                else -> null
-            } ?: return@mapNotNull null
-            val url = vm.plex.subtitleUrl(server, s) ?: return@mapNotNull null
-            MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(url))
-                .setMimeType(mime)
-                .setLanguage(s.languageCode ?: s.language)
-                .setLabel(s.displayTitle)
-                .setSelectionFlags(if (s.forced) C.SELECTION_FLAG_FORCED else 0)
-                .build()
-        }
         return if (direct && part != null) {
-            MediaItem.Builder().setUri(vm.plex.directPlayUrl(server, part)).setSubtitleConfigurations(subs).build()
+            directMediaItem(vm.plex, server, part)
         } else {
             baseOffset = startMs / 1000 * 1000 // the transcoder starts on whole seconds
             MediaItem.Builder()
                 .setUri(vm.plex.transcodeUrl(server, it, startMs, session))
                 .setMimeType(MimeTypes.APPLICATION_M3U8)
-                .setSubtitleConfigurations(subs)
+                .setSubtitleConfigurations(subtitleConfigs(vm.plex, server, part))
                 .build()
         }
     }
 
     LaunchedEffect(player, epKey) {
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
-        val selectedAudio = part?.streams?.firstOrNull { s -> s.streamType == 2 && s.selected }
-        val selectedSub = part?.streams?.firstOrNull { s -> s.streamType == 3 && s.selected }
-        val saved = vm.prefs.trackChoice(it.titleOwnerKey)
-        val audioLang = saved?.first ?: selectedAudio?.languageCode
-        val subLang = when {
-            saved != null -> saved.second?.takeIf { l -> l != "off" }
-            else -> selectedSub?.languageCode
-        }
-        val subsOn = if (saved != null) saved.second != "off" && saved.second != null else selectedSub != null
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .clearOverrides() // a track picked in the previous episode must not carry over
-            .setPreferredAudioLanguage(audioLang)
-            .setPreferredTextLanguage(subLang)
-            .setSelectUndeterminedTextLanguage(subsOn)
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subsOn)
-            .build()
+        player.trackSelectionParameters = trackParamsFor(player.trackSelectionParameters, vm.prefs, it)
         // Switch the panel to the film's frame rate before the first frame (24p without judder).
         if (vm.prefs.matchFrameRate) {
             part?.streams?.firstOrNull { s -> s.streamType == 1 }?.frameRate?.let { fps -> matchDisplayToFrameRate(activity, fps.toFloat()) }
         }
         val start = if (fromStart && epKey == ratingKey) 0L else (it.viewOffset ?: 0L)
         baseOffset = 0L // direct play positions are absolute; a transcode sets its own in mediaItemFor
-        player.setMediaItem(mediaItemFor(direct = part != null, startMs = start), if (part != null) start else 0L)
+        val item = mediaItemFor(direct = part != null, startMs = start)
+        // The first title only (a next-episode switch has no preload): the title page's preload, if it is exactly this.
+        val handover = if (vm.prefs.preloadOnTitlePage && epKey == ratingKey && part != null) engine.take(item, start) else null
+        if (handover != null) {
+            preloaded = handover.source
+            player.setMediaSource(handover.source, start)
+        } else {
+            player.setMediaItem(item, if (part != null) start else 0L)
+        }
+        if (timing.kind == "play" && vm.prefs.preloadOnTitlePage) {
+            timing.preload = if (handover != null) "hit" else "miss"
+            timing.preloadReady = handover?.ready == true
+        }
         transcoding = part == null
         player.prepare()
         timing.onPrepare()
@@ -958,50 +948,6 @@ private fun PlayCover(vm: ShelfViewModel, cover: CoverState) {
     }
 }
 
-/** The player: heavy to build, so everything that doesn't depend on the title is fixed here. */
-private fun createPlayer(ctx: android.content.Context, vm: ShelfViewModel, rate: RateMeter): ExoPlayer {
-    // No decoder-extension module is in the build: EXTENSION_RENDERER_MODE_ON would only probe for them by reflection.
-    val renderers = DefaultRenderersFactory(ctx)
-        .setEnableDecoderFallback(true)
-        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
-    // 4K remuxes peak at 60-80 Mbps; Exo's default byte cap (~140 MB) holds only ~13 s of that,
-    // so a Wi-Fi hiccup drains it. Buffer by bytes as much as the heap safely allows.
-    val heap = Runtime.getRuntime().maxMemory()
-    val targetBytes = (heap * 0.55).toLong().coerceIn(96L shl 20, 340L shl 20).toInt()
-    val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-        // Start at 1 s (Media3's own default): 2.5 s of a 60-80 Mbps remux is 20-25 MB, seconds of waiting
-        // before the first picture. 5 s after a stall: shorter thresholds just re-stall a moment later on a slow link.
-        .setBufferDurationsMs(30_000, 180_000, 1_000, 5_000)
-        .setTargetBufferBytes(targetBytes)
-        .setPrioritizeTimeOverSizeThresholds(false)
-        .build()
-    val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(ctx).apply {
-        // Tunneled playback hands frames straight to the TV's video pipeline: the panel
-        // paces 23.976p itself (no 3:2 judder from the UI's 60 Hz clock) and CPU/GPU stay free.
-        parameters = buildUponParameters().setTunnelingEnabled(vm.prefs.tunneling).build()
-    }
-    return ExoPlayer.Builder(ctx, renderers)
-        .setMediaSourceFactory(
-            androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-                // Direct-play files come through several parallel range requests (much
-                // faster on lossy Wi-Fi); everything else (HLS, subtitles) uses the default.
-                PlexDataSourceFactory(ctx, rate)
-            )
-        )
-        .setTrackSelector(selector)
-        .setLoadControl(loadControl)
-        .setSeekBackIncrementMs(10_000)
-        .setSeekForwardIncrementMs(10_000)
-        .setAudioAttributes(
-            androidx.media3.common.AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            /* handleAudioFocus = */ true,
-        )
-        .build()
-}
-
 @Composable
 private fun TrackHeader(title: String, top: androidx.compose.ui.unit.Dp = 2.dp) {
     Text(
@@ -1329,56 +1275,4 @@ private fun restoreDisplayMode(activity: android.app.Activity?) {
     if (activity.window.attributes.preferredDisplayModeId != 0) {
         activity.window.attributes = activity.window.attributes.apply { preferredDisplayModeId = 0 }
     }
-}
-
-
-/** Counts bytes actually received from the network by the player. */
-private class RateMeter : androidx.media3.datasource.TransferListener {
-    val bytes = java.util.concurrent.atomic.AtomicLong()
-    override fun onTransferInitializing(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
-    override fun onTransferStart(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
-    override fun onBytesTransferred(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
-        if (isNetwork) bytes.addAndGet(bytesTransferred.toLong())
-    }
-    override fun onTransferEnd(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
-}
-
-
-/** Parallel ranged reads for Plex direct-play files, OkHttp for everything else (HLS, subtitles). */
-private class PlexDataSourceFactory(
-    ctx: android.content.Context,
-    private val rate: RateMeter,
-) : androidx.media3.datasource.DataSource.Factory {
-    // Derived from the shared client: same connection pool, so keep-alive and TLS sessions carry over.
-    private val client = Http.client.newBuilder()
-        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-        .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 16; maxRequestsPerHost = 8 })
-        .build()
-    private val default = androidx.media3.datasource.DefaultDataSource.Factory(ctx, OkHttpDataSource.Factory(client)).setTransferListener(rate)
-    private val parallel = dev.shelf.tv.plex.ParallelHttpDataSource.Factory(client, rate)
-
-    override fun createDataSource(): androidx.media3.datasource.DataSource = SwitchingSource(default.createDataSource(), parallel.createDataSource())
-}
-
-/** Picks the parallel reader only for "/library/parts/" file URLs (direct play). */
-private class SwitchingSource(
-    private val fallback: androidx.media3.datasource.DataSource,
-    private val parallel: androidx.media3.datasource.DataSource,
-) : androidx.media3.datasource.DataSource {
-    private var active: androidx.media3.datasource.DataSource? = null
-    override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
-        fallback.addTransferListener(transferListener); parallel.addTransferListener(transferListener)
-    }
-    override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-        val s = dataSpec.uri.scheme
-        val useParallel = (s == "http" || s == "https") && dataSpec.uri.path?.contains("/library/parts/") == true
-        val src = if (useParallel) parallel else fallback
-        active = src
-        return src.open(dataSpec)
-    }
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = active!!.read(buffer, offset, length)
-    override fun getUri(): android.net.Uri? = active?.uri
-    override fun getResponseHeaders(): Map<String, List<String>> = active?.responseHeaders ?: emptyMap()
-    override fun close() { active?.close(); active = null }
 }
