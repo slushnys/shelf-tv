@@ -53,6 +53,7 @@ Verification levels used below:
   - The controls (title, scrubber) wait for the dissolve and then show for their usual moment.
   - Next episode (auto-advance, the pill, Media Next) gets the same: the artwork fades in over the last frame, then dissolves at the new episode's first frame.
   - "Cut to Black" is the old behaviour unchanged (instant cut, black, fade up).
+  - Safety net: if the decoder never reports a first frame (possible with tunneling), the dissolve starts once playback has run for 1.5 s, so the artwork can't cover a playing movie.
 
 ### Changed
 - **Small fades no longer render into offscreen buffers** (ModulateAlpha, same timings and curves): the player's buffering spinner, Skip Intro/Credits/Next Episode pill and track panel (new `FadeVisibility`), and the fade-in of Up Next, Apps, library-grid and search-result items (new `rememberAddedKeys` + `fadeInIfAdded`; `animateItem` keeps placement and fade-out). Mid-fade, overlapping content shows through itself (e.g. the pill's text over its white plate looks slightly lighter) instead of fading as one picture.

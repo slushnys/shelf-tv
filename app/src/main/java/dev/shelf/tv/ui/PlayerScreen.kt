@@ -470,8 +470,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     // First frame under the artwork: dissolve it away once frames are steady.
     if (dissolve) DisposableEffect(player) {
-        val l = object : Player.Listener {
-            override fun onRenderedFirstFrame() {
+        fun startDissolve() {
                 if (!cover.armed || exiting) return
                 cover.armed = false
                 scope.launch {
@@ -492,6 +491,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     cover.alpha.animateTo(0f, tween(700, easing = Glide))
                     cover.gone = true
                 }
+        }
+        val l = object : Player.Listener {
+            override fun onRenderedFirstFrame() = startDissolve()
+            // Safety net: a tunneled decoder may never report a rendered frame. Once playback has really
+            // run for a moment, dissolve anyway, so the artwork can never cover a playing movie.
+            override fun onIsPlayingChanged(playing: Boolean) {
+                if (playing && cover.armed) scope.launch { delay(1500); if (player.isPlaying) startDissolve() }
             }
         }
         player.addListener(l)
