@@ -11,6 +11,7 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
+- **Eyeball 1.5.2 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on an Up Next card: menu only, nothing plays until a fresh OK; hold OK on a show-page episode: D-pad stays in the menu, Back returns to the episode.
 - **Eyeball 1.1–1.2 on the TV.** Nothing below has been eyeballed yet. Checklist:
   - hold the D-pad on a row; switch tabs and press Down right away; go Home → Detail → Back (the title must not dim or move)
   - background trailer fade-in; context menu (hold OK)
@@ -63,6 +64,18 @@ Verification levels used below:
   - Library-grid watched marks refresh lazily: the visible window is patched after a data change.
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
+
+## [1.5.2] - 2026-12-03
+
+### Fixed
+- Player: Back in the track panel left no focused node, so every key was dead until a second Back left the player. Focus is now re-requested on the player root until it holds it.
+- Context menu (Home, Search, Detail): the release of the hold-OK that opened the menu clicked its first item (Play/Resume). OK repeats and the release are now ignored until a fresh OK press.
+- Context menu on a show page did not take focus, so D-pad moved the page behind it. The menu now keeps requesting focus while open.
+
+### Changed
+- `versionName 1.5.2` / `versionCode 11`.
+
+Verification: built, installed on the TV. Root causes of the player and show-page bugs are inferred from code, not reproduced. Commit: 80ee2b6.
 
 ## [1.5.1] - 2026-12-02
 
