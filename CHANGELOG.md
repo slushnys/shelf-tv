@@ -28,6 +28,12 @@ Verification levels used below:
   - `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`)
   - `BasicTextField(value, onValueChange)` (SearchScreen)
 - **Held back on purpose:** Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
+- **Eyeball 1.3.1 on the TV.** Not installed or eyeballed yet:
+  - screensaver (or standby) over a paused movie, then wake: seek, play and Back must work at once; same with the track panel open; same on Detail and Home (a tile must be focused)
+  - Down: shows the controls, a second Down hides them; not while paused, scrubbing, or with the panel open
+  - time to first picture on a 4K remux: `adb logcat -s ShelfPlayer | grep "start kind="`; compare `ready` and `firstFrame` with the old 4-5 s, and `prefetch=hit` when playing from Detail
+  - dissolve: no visible early pop at the first frame on an HDR title (steady-frame wait is now at most 500 ms); watch for a re-stall at the 1 s start threshold on a slow link
+  - the focus restore is not proven on the TV: if keys still die after a wake, `adb logcat | grep -i "no window has focus"` and check whether the window focus regain arrives at all
 - **Eyeball 1.3.0 on the TV.** Not eyeballed yet:
   - Play from Up Next, Detail and a library grid: the artwork must be on screen at once (no black), with the title and a spinner after ~0.5 s, then dissolve into the film at the first frame; try an HDR/4K remux (the dissolve should wait out the HDR switch)
   - Play with the title's art not yet loaded (first launch, or straight from Search): black until the art arrives
@@ -38,11 +44,30 @@ Verification levels used below:
   - new rows/tiles fading in (pin an app, search results, a sort change in the library grid)
 - **Known small gaps:**
   - `animateItem`'s fade-*out* (removed tiles, replaced search results) still renders into an offscreen buffer: Compose 1.13 gives no compositing control for it, and nothing else keeps a removed item on screen. Fade-ins are buffer-free.
-  - The artwork cover is drawn as two plain draws (art, scrim), so mid-dissolve the scrim fades with the art instead of staying under it. Visible only for the 0.7 s of the dissolve.
+  - The artwork cover is drawn as two plain draws (art, scrim), so mid-dissolve the scrim fades with the art instead of staying under it. Visible only for the 0.45 s of the dissolve.
   - The artwork is instant only when Backdrop already showed it (the cover reuses its decoded bitmap, last 3 kept). Otherwise it is loaded from Coil, and the screen is black until then.
   - Library-grid watched marks refresh lazily: the visible window is patched after a data change.
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
+
+## [1.3.1] - 2026-12-02
+
+### Fixed
+- **Keys dead after a screensaver, standby or another app.** Cause: focus was requested once, at first composition; when the window regained focus Compose's own pick landed nowhere (Home underneath refuses entry), so no key reached the player.
+  - Fix: on window-focus regain the player asks for the track panel (if open) or its root, and `Root` restores the remembered tile (`vm.focus.restore()`) on other screens. Only while nothing there is focused, once per regain. The background stop/re-prepare is unchanged.
+
+### Changed
+- **Down toggles the player's bottom controls**: shows them, or hides them while they are up (not while paused/buffering, scrubbing, the track panel is open, or exiting/switching). A held Down does not flicker them.
+- **Faster start.**
+  - Cause of the 4-5 s: the player waited for `bufferForPlaybackMs = 2500` (20-25 MB of a 60-80 Mbps remux) before the first picture; the decoder itself is ready in 0.4-1.2 s. Now 1000 (Media3's default); the 5000 after a rebuffer stays.
+  - The Detail page prefetches its Play target's metadata (the `next` episode, or the movie): before, only a resting spotlight did, and on Detail that is the show.
+  - Artwork Dissolve: steady-frame wait capped at 500 ms (was 900) and satisfied by two steady frames (was three); fade 450 ms (was 700), same `Glide` easing. The 1.5 s no-first-frame safety net is unchanged.
+- **Start timing log**, one `Log.i` line per playback start, tag `ShelfPlayer` (next-episode switches count from the switch):
+  `start kind=play|switch key=<ratingKey> meta=<ms> prepare=<ms> ready=<ms> firstFrame=<ms> playing=<ms> mode=direct|transcode bitrate=<kbps>kbps prefetch=hit|miss`
+  (`-` = not reported; logged 3 s after playing at the latest.)
+- App version `versionName 1.3.1` / `versionCode 6`.
+
+Verification: built. Commit: 683d449.
 
 ## [1.3.0] - 2026-12-02
 
