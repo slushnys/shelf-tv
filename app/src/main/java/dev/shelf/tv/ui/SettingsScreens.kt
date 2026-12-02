@@ -155,13 +155,13 @@ fun SettingsScreen(vm: ShelfViewModel) {
                 ) { dissolve = !dissolve; vm.prefs.playDissolve = dissolve }
             }
             item {
-                var preload by remember { mutableStateOf(vm.prefs.preloadOnTitlePage) }
+                var preload by remember { mutableStateOf(vm.prefs.preload) }
                 SettingRow(
-                    "Preload on Title Page",
-                    if (preload) "On - Play starts faster: the film's first seconds load while you read its page" else "Off",
+                    "Preload Playback",
+                    if (preload) "On - Play starts faster: the film's first seconds load while you rest on a title or read its page" else "Off",
                     Modifier.remembersFocus("preload", mem),
                     checked = preload,
-                ) { preload = !preload; vm.prefs.preloadOnTitlePage = preload }
+                ) { preload = !preload; vm.prefs.preload = preload }
             }
             item {
                 var trailers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(vm.prefs.backgroundTrailers) }

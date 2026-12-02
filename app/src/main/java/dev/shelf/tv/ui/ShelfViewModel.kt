@@ -173,7 +173,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return plex.playable(s, ratingKey)
     }
 
-    // ---------------- playback engine and title-page preload ----------------
+    // ---------------- playback engine and preload ----------------
     @Volatile private var engine: PlayEngine? = null
 
     /** The player factory and preloader, built on first use (and again when Tunneled Playback changes, which its parts depend on). */
@@ -184,7 +184,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return PlayEngine(getApplication(), prefs, prefs.tunneling).also { engine = it }
     }
 
-    /** False between the Activity's stop and start (screensaver, standby, another app): a title page preloads nothing then. */
+    /** False between the Activity's stop and start (screensaver, standby, another app): nothing preloads then. */
     var foreground by mutableStateOf(true); private set
 
     fun onForeground(on: Boolean) {
@@ -196,16 +196,27 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
      * Preloads what Play on [target] (the movie, or the episode a show's Play picks) would start, for the title page
      * [owner]. Direct play only. Returns quietly when it can't: Play then simply starts the normal way.
      */
-    suspend fun preloadPlay(owner: String, target: PlexItem) {
-        if (!prefs.preloadOnTitlePage || prefs.playWithPlexApp || !foreground) return
+    suspend fun preloadPlay(owner: String, target: PlexItem) = preload(owner, target) { screen == Screen.Detail(owner) }
+
+    /** True while [ratingKey]'s preload is held: a page whose Play target it is adopts it at once (see [preloadPlay]). */
+    fun holdsPreload(ratingKey: String): Boolean = engine?.holds(ratingKey) == true
+
+    /** Same, for the Home tile focus rests on: what OK (or Play, on a page whose target is this item) would start. Shows and seasons have none. */
+    private suspend fun preloadHome(target: PlexItem) {
+        if (!target.isMovie && !target.isEpisode) return
+        preload(HOME_PRELOAD, target) { screen == Screen.Home }
+    }
+
+    private suspend fun preload(owner: String, target: PlexItem, stillWanted: () -> Boolean) {
+        if (!prefs.preload || prefs.playWithPlexApp || !foreground || !stillWanted()) return
         val s = server ?: return
         // Same metadata (not consumed) and same start the player will use: it takes the prefetch afterwards.
         prefetchPlayable(target)
         val item = playableCache[target.ratingKey]?.takeIf { it.fresh() }?.result?.await() ?: return
         val part = item.media.firstOrNull()?.parts?.firstOrNull() ?: return
         val mediaItem = directMediaItem(plex, s, part)
-        val e = withContext(Dispatchers.Default) { playEngine() } // the first build probes the codecs: not on the page's main thread
-        if (screen != Screen.Detail(owner) || !foreground) return // left the page meanwhile
+        val e = withContext(Dispatchers.Default) { playEngine() } // the first build probes the codecs: not on the main thread
+        if (!stillWanted() || !foreground) return // moved on meanwhile
         e.preload(owner, item, mediaItem, item.viewOffset ?: 0L)
     }
 
@@ -858,15 +869,39 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             snapshotFlow { spotlight }.collectLatest { s -> delay(500); if (s != null) prefetchPlayable(s) }
         }
-        // A preload lives only while its title page is the top screen (or the player it hands over to).
+        // Focus resting on a Home tile preloads what OK would start. The dwell restarts on every focus move, so key repeat across a row starts nothing.
         viewModelScope.launch {
-            snapshotFlow { screen }.collect { s -> if (s !is Screen.Player) engine?.drop(keepFor = (s as? Screen.Detail)?.ratingKey) }
+            snapshotFlow { Triple(spotlight, screen == Screen.Home && foreground, dataVersion) }.collectLatest { (s, active, _) ->
+                if (s == null || !active) return@collectLatest
+                delay(HOME_PRELOAD_DWELL_MS)
+                preloadHome(s)
+            }
+        }
+        // A preload lives only while its owner is the top screen (or the player it hands over to): Home for a tile's,
+        // its page for a title page's. A page that opens from a Home tile gets a moment to adopt that tile's preload.
+        viewModelScope.launch {
+            snapshotFlow { screen }.collectLatest { s ->
+                when (s) {
+                    is Screen.Player -> {}
+                    Screen.Home -> engine?.drop(HOME_PRELOAD)
+                    is Screen.Detail -> {
+                        engine?.drop(s.ratingKey, HOME_PRELOAD)
+                        delay(ADOPT_WINDOW_MS)
+                        engine?.drop(s.ratingKey)
+                    }
+                    else -> engine?.drop()
+                }
+            }
         }
         connect()
     }
 
     companion object {
         private const val TAG = "Shelf"
+        /** Resting this long on a Home tile starts its preload. */
+        private const val HOME_PRELOAD_DWELL_MS = 1_000L
+        /** How long a title page may take to decide whether its Play target is the preload it opened over. */
+        private const val ADOPT_WINDOW_MS = 4_000L
         private val NEVER_DEFAULT = setOf(
             "com.amazon.amazonvideo.livingroom",
             "com.google.android.play.games",

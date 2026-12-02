@@ -73,13 +73,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -123,23 +127,94 @@ private class CoverState(item: PlexItem?, covered: Boolean) {
 }
 
 /**
+ * What fills the time between ready and first frame: decoder and audio-track init, audio playout, first frame and the
+ * formats, as times on the elapsedRealtime clock (EventTime.realtimeMs) counted from [StartTiming]'s t0. A few events per
+ * start, no per-frame work. A mark the start did not produce (no audio decoder when audio is passed through, a decoder
+ * the previous episode already had) is "-".
+ */
+private class StartTrace : AnalyticsListener {
+    // Absolute elapsedRealtime of each event (-1 = none); subtracted from t0 in log().
+    private var vdec = ""; private var vdecAt = -1L
+    private var adec = ""; private var adecAt = -1L
+    private var audioTrack = ""; private var trackAt = -1L
+    private var audioStart = -1L; private var firstFrame = -1L
+    private var video = "-"; private var audio = "-"
+    var logged = false
+    /** A line is already due (3 s after playing): one pending log per start. */
+    var scheduled = false
+
+    fun reset() {
+        vdec = ""; vdecAt = -1; adec = ""; adecAt = -1; audioTrack = ""; trackAt = -1
+        audioStart = -1; firstFrame = -1; video = "-"; audio = "-"
+        logged = false; scheduled = false
+    }
+
+    override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+        vdec = "$decoderName+${initializationDurationMs}ms"; vdecAt = eventTime.realtimeMs
+    }
+    override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+        adec = "$decoderName+${initializationDurationMs}ms"; adecAt = eventTime.realtimeMs
+    }
+    override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
+        trackAt = eventTime.realtimeMs
+        audioTrack = "${audioTrackConfig.sampleRate}Hz enc=${audioTrackConfig.encoding} " +
+            "passthrough=${if (androidx.media3.common.util.Util.isEncodingLinearPcm(audioTrackConfig.encoding)) "no" else "yes"} " +
+            "tunneling=${if (audioTrackConfig.tunneling) "yes" else "no"}"
+    }
+    override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+        if (audioStart < 0) audioStart = eventTime.realtimeMs
+    }
+    override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
+        if (firstFrame < 0) firstFrame = eventTime.realtimeMs
+    }
+    override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?) {
+        val hdr = when (format.colorInfo?.colorTransfer) {
+            C.COLOR_TRANSFER_ST2084 -> "pq"
+            C.COLOR_TRANSFER_HLG -> "hlg"
+            null, Format.NO_VALUE -> "-"
+            else -> "sdr"
+        }
+        video = "${format.sampleMimeType} codecs=${format.codecs ?: "-"} ${format.width}x${format.height} hdr=$hdr"
+    }
+    override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?) {
+        audio = "${format.sampleMimeType}"
+    }
+
+    /** One line: times in ms from [t0], `name+<init ms>` for a decoder. */
+    fun log(t0: Long, kind: String, ratingKey: String) {
+        if (logged) return
+        logged = true
+        fun at(v: Long) = if (v >= 0) (v - t0).toString() else "-"
+        Log.i(
+            TAG,
+            "starttrace kind=$kind key=$ratingKey vdec=${vdec.ifEmpty { "-" }}@${at(vdecAt)} adec=${adec.ifEmpty { "-" }}@${at(adecAt)} " +
+                "audioTrack=${audioTrack.ifEmpty { "-" }}@${at(trackAt)} audioPlayout=${at(audioStart)} firstFrame=${at(firstFrame)} " +
+                "video=$video audio=$audio",
+        )
+    }
+}
+
+/**
  * One line per playback start (the first title, and each next-episode switch), counted from the Play press
  * (or the switch). Marks only count once prepare() has run, and only the first time per start.
  */
 private class StartTiming(var t0: Long, var kind: String) {
     var gen = 0
     var prefetched = false
-    /** off = setting off (or a next-episode switch), hit = the title page's preload was handed over, miss = none to hand over. */
+    /** off = setting off (or a next-episode switch), hit:home = a Home tile's preload was handed over, hit:title = a title page's (adopted ones included), miss = none to hand over. */
     var preload = "off"
     var preloadReady = false
     var meta = -1L; var prepare = -1L; var ready = -1L; var firstFrame = -1L; var playing = -1L
     var logged = false
+    /** Where the time goes (decoders, audio track): its own line, see [StartTrace]. */
+    val trace = StartTrace()
 
     private fun now() = android.os.SystemClock.elapsedRealtime() - t0
 
     fun reset(kind: String) {
         t0 = android.os.SystemClock.elapsedRealtime(); this.kind = kind; gen++
         prefetched = false; preload = "off"; preloadReady = false; meta = -1; prepare = -1; ready = -1; firstFrame = -1; playing = -1; logged = false
+        trace.reset()
     }
     fun onMeta(fromPrefetch: Boolean) { prefetched = fromPrefetch; meta = now() }
     fun onPrepare() { if (prepare < 0) prepare = now() }
@@ -158,7 +233,7 @@ private class StartTiming(var t0: Long, var kind: String) {
             "start kind=$kind key=$ratingKey meta=${ms(meta)} prepare=${ms(prepare)} ready=${ms(ready)} " +
                 "firstFrame=${ms(firstFrame)} playing=${ms(playing)} mode=${if (transcoding) "transcode" else "direct"} " +
                 "bitrate=${bitrateKbps ?: "-"}kbps prefetch=${if (prefetched) "hit" else "miss"} " +
-                "preload=$preload${if (preload == "hit") " preloadReady=${if (preloadReady) "yes" else "no"}" else ""}",
+                "preload=$preload${if (preload.startsWith("hit")) " preloadReady=${if (preloadReady) "yes" else "no"}" else ""}",
         )
     }
 }
@@ -217,7 +292,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (loaded == null) error = "Couldn't load this title."
     }
 
-    /** The title page's preloaded source this player took, if any. */
+    /** The preloaded source this player took (a Home tile's or a title page's), if any. */
     var preloaded by remember { mutableStateOf<androidx.media3.exoplayer.source.MediaSource?>(null) }
 
     DisposableEffect(player) {
@@ -276,16 +351,20 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         val start = if (fromStart && epKey == ratingKey) 0L else (it.viewOffset ?: 0L)
         baseOffset = 0L // direct play positions are absolute; a transcode sets its own in mediaItemFor
         val item = mediaItemFor(direct = part != null, startMs = start)
-        // The first title only (a next-episode switch has no preload): the title page's preload, if it is exactly this.
-        val handover = if (vm.prefs.preloadOnTitlePage && epKey == ratingKey && part != null) engine.take(item, start) else null
+        // The first title only (a next-episode switch has no preload): the Home tile's or title page's preload, if it is exactly this.
+        val handover = if (vm.prefs.preload && epKey == ratingKey && part != null) engine.take(item, start) else null
         if (handover != null) {
             preloaded = handover.source
             player.setMediaSource(handover.source, start)
         } else {
             player.setMediaItem(item, if (part != null) start else 0L)
         }
-        if (timing.kind == "play" && vm.prefs.preloadOnTitlePage) {
-            timing.preload = if (handover != null) "hit" else "miss"
+        if (timing.kind == "play" && vm.prefs.preload) {
+            timing.preload = when {
+                handover == null -> "miss"
+                handover.owner == HOME_PRELOAD -> "hit:home"
+                else -> "hit:title"
+            }
             timing.preloadReady = handover?.ready == true
         }
         transcoding = part == null
@@ -302,6 +381,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             override fun onRenderedFirstFrame() { timing.onFirstFrame(); if (timing.playing >= 0) emit() }
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (!playing) return
+                // Everything the trace wants has happened 3 s after the first playing (audio playout can trail it).
+                if (timing.playing < 0 && !timing.trace.scheduled) {
+                    timing.trace.scheduled = true
+                    val gen = timing.gen
+                    scope.launch { delay(3000); if (timing.gen == gen) timing.trace.log(timing.t0, timing.kind, it.ratingKey) }
+                }
                 timing.onPlaying()
                 if (timing.complete) emit() else {
                     // A tunneled decoder may never report a first frame: log what there is.
@@ -311,7 +396,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             }
         }
         player.addListener(l)
-        onDispose { player.removeListener(l) }
+        player.addAnalyticsListener(timing.trace)
+        onDispose { player.removeListener(l); player.removeAnalyticsListener(timing.trace) }
     }
 
     DisposableEffect(player, epKey) {

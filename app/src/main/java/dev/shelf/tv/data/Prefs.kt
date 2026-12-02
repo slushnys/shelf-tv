@@ -58,8 +58,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("play_transition_dissolve", false)
         set(v) = sp.edit().putBoolean("play_transition_dissolve", v).apply()
 
-    /** Buffer the first seconds of the title Play would start while its title page is open, so Play starts faster. */
-    var preloadOnTitlePage: Boolean
+    /**
+     * Buffer the first seconds of what Play would start, while a title page is open or focus rests on a Home tile, so Play
+     * starts faster. The key keeps its 1.4.0 name (the title page's setting), so the stored value carries over.
+     */
+    var preload: Boolean
         get() = sp.getBoolean("preload_title_page", true)
         set(v) = sp.edit().putBoolean("preload_title_page", v).apply()
 

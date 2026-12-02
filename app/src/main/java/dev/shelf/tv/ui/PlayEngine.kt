@@ -27,8 +27,11 @@ import dev.shelf.tv.plex.PlexServer
 
 private const val TAG = "ShelfPlayer"
 
+/** The owner of a preload started by focus resting on a Home tile; a title page's is its ratingKey. */
+internal const val HOME_PRELOAD = "home"
+
 /**
- * How much of the stream a title-page preload loads past its start position, then stops. Play needs 1 s
+ * How much of the stream a preload loads past its start position, then stops. Play needs 1 s
  * (bufferForPlaybackMs); the rest is margin. At 60-80 Mbps this is ~25-30 MB, far below the player's 30 s minimum.
  */
 private const val PRELOAD_MS = 3_000L
@@ -76,11 +79,11 @@ internal fun trackParamsFor(base: TrackSelectionParameters, prefs: Prefs, item: 
         .build()
 }
 
-/** What [PlayEngine.take] hands the player: the preloaded source, and whether the whole target range was loaded yet. */
-class Handover(val source: MediaSource, val ready: Boolean)
+/** What [PlayEngine.take] hands the player: the preloaded source, whether the whole target range was loaded yet, and whose preload it was ([HOME_PRELOAD] or a title page). */
+class Handover(val source: MediaSource, val ready: Boolean, val owner: String)
 
 /**
- * Builds every player, and preloads the stream a title page's Play would start.
+ * Builds every player, and preloads the stream Play would start for a title page or a focused Home tile.
  *
  * A preload only hands its buffer over if the preloader and the player share their parts (renderer
  * capabilities, load control, bandwidth meter, media source factory, playback thread), so both come from one
@@ -101,7 +104,7 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
     private val builder: DefaultPreloadManager.Builder
     private val manager: DefaultPreloadManager
 
-    private class Held(var owner: String, val item: MediaItem, val startMs: Long) {
+    private class Held(var owner: String, val ratingKey: String, val item: MediaItem, val startMs: Long) {
         var ready = false
         var failed = false
     }
@@ -165,7 +168,13 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true),
     )
 
-    /** Preloads [mediaItem] (what Play would start for [item]) from [startMs], replacing any other preload. */
+    /** True while a preload of [ratingKey] is held (loading or loaded): a page whose Play target it is can adopt it at once. */
+    fun holds(ratingKey: String): Boolean = held?.let { h -> !h.failed && h.ratingKey == ratingKey } == true
+
+    /**
+     * Preloads [mediaItem] (what Play would start for [item]) from [startMs], replacing any other preload. The very same
+     * item and start already held is kept and just changes owner: that is how a title page adopts a Home tile's preload.
+     */
     fun preload(owner: String, item: PlexItem, mediaItem: MediaItem, startMs: Long) {
         val h = held
         if (h != null && !h.failed && h.item == mediaItem && h.startMs == startMs) { h.owner = owner; return }
@@ -173,16 +182,16 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
         // Select the same audio/subtitle tracks the player will, so the buffer holds the ones it plays.
         preloadSelector?.let { s -> s.setParameters(trackParamsFor(s.parameters, prefs, item)) }
         target = PreloadStatus.specifiedRangeLoaded(startMs, PRELOAD_MS)
-        held = Held(owner, mediaItem, startMs)
+        held = Held(owner, item.ratingKey, mediaItem, startMs)
         manager.add(mediaItem, 0)
         manager.invalidate()
         Log.i(TAG, "preload start key=${item.ratingKey} startMs=$startMs")
     }
 
-    /** Lets go of the preload unless it belongs to the page [keepFor]: its network is cancelled and its buffer freed. */
-    fun drop(keepFor: String? = null) {
+    /** Lets go of the preload unless one of the owners [keepFor] holds it: its network is cancelled and its buffer freed. */
+    fun drop(vararg keepFor: String) {
         val h = held ?: return
-        if (h.owner == keepFor) return
+        if (h.owner in keepFor) return
         held = null
         manager.reset()
         Log.i(TAG, "preload dropped startMs=${h.startMs}")
@@ -198,7 +207,7 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
         val source = if (!h.failed && h.item == mediaItem && h.startMs == startMs) manager.getMediaSource(mediaItem) else null
         if (source == null) { manager.reset(); return null }
         handed = source
-        return Handover(source, h.ready)
+        return Handover(source, h.ready, h.owner)
     }
 
     /**
