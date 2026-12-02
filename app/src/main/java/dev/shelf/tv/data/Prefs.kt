@@ -49,10 +49,14 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("tunneling", true)
         set(v) = sp.edit().putBoolean("tunneling", v).apply()
 
-    /** Play transition: true = the title's artwork dissolves into the film ("Artwork Dissolve"), false = straight to black ("Cut to Black"). */
+    /**
+     * Play transition: true = the title's artwork dissolves into the film ("Artwork Dissolve"), false = straight to black
+     * ("Cut to Black", the default). The key is new since 1.5.0, when the default flipped: a "play_dissolve" stored by
+     * 1.3-1.4 (dissolve was the default, so it is mostly not a choice) is deliberately ignored: every install starts on Cut to Black.
+     */
     var playDissolve: Boolean
-        get() = sp.getBoolean("play_dissolve", true)
-        set(v) = sp.edit().putBoolean("play_dissolve", v).apply()
+        get() = sp.getBoolean("play_transition_dissolve", false)
+        set(v) = sp.edit().putBoolean("play_transition_dissolve", v).apply()
 
     /** Buffer the first seconds of the title Play would start while its title page is open, so Play starts faster. */
     var preloadOnTitlePage: Boolean

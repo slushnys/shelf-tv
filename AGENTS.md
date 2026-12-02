@@ -49,7 +49,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - Never set `canFocus = true` from an outer `focusProperties`. The outermost value wins and turns focus groups (rows) into targets. Only ever set `false`.
 - Image decode, JSON decode and PackageManager queries stay off the main thread.
 - Never use `AnimatedVisibility(fadeIn/fadeOut)` or default `animateItem` fades: use `FadeVisibility` and `fadeInIfAdded` (ui/Motion.kt), which fade with ModulateAlpha. animateItem's fade-out is the one default fade left (nothing else keeps a removed item on screen).
-- Play transition: the default is "Artwork Dissolve" (the title's art covers the video from Play, then dissolves into it at the first steady frame). "Cut to Black" (Settings → Playback) is the old instant cut and must keep behaving exactly as it did.
+- Play transition: the default is "Cut to Black" (the user prefers it: with the dissolve they saw art, a black frame, art again, then the film). "Artwork Dissolve" (Settings → Playback; the title's art covers the video from Play, then dissolves into it at the first steady frame) stays selectable and must keep behaving as it did. `Prefs.playDissolve` uses the key `play_transition_dissolve`, not the 1.3-1.4 `play_dissolve`, so a stored old default is ignored.
 - Motion: calm, Apple-TV-like. Use the `Glide` easing and critically damped springs for scrolling. Keep current timings unless asked.
 
 ## Releasing (version every delivered change)
