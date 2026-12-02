@@ -71,7 +71,7 @@ Verification levels used below:
 ### Changed
 - `createPlayer`, `RateMeter` and the data source factories moved from `PlayerScreen.kt` to `PlayEngine.kt`; one load control and one `RateMeter` now serve every player. App version `versionName 1.4.0` / `versionCode 7`.
 
-Verification: built; install pending. Commit: fa3ee47.
+Verification: built, installed (launch, no crash; preload awaiting eyeball). Commit: fa3ee47.
 
 ## [1.3.1] - 2026-12-02
 
