@@ -64,6 +64,9 @@ Verification levels used below:
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
 
+### Docs
+- README.md, INSTALL_WITH_AI.md (an install prompt for an AI agent) and docs/screenshots/ (nine TV captures). No app change, so no version bump. Not tested: the install steps in INSTALL_WITH_AI.md for Linux, Windows, Wireless debugging and a downloaded APK, and the README's claims about TVs other than the A80J.
+
 ## [1.5.0] - 2026-12-02
 
 ### Added

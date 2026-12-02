@@ -35,7 +35,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `data/` | Prefs, and `HomeCache` (the `home.json` snapshot of Home) |
 
 ## Target device (verified over adb)
-- Sony BRAVIA 4K VH2, Android 12.
+- Sony BRAVIA XR A80J (Google TV), Android 12. It reports the model "BRAVIA 4K VH2". It is the only TV Shelf is tested on.
 - The UI surface is 1920×1080, upscaled; only video is 4K. Art sizes are therefore 1080p-based on purpose.
 - One display mode, 3840×2160 @ 60 Hz, so frame-rate switching is a no-op. With tunneling, the TV paces 24p itself.
 - The GPU is fill-rate bound. The slow SoC also makes main-thread work show up as dropped frames.
