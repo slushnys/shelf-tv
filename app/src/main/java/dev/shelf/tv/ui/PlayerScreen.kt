@@ -22,6 +22,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,6 +36,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +49,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -75,12 +86,18 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import dev.shelf.tv.net.Http
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.qualityBadges
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.util.Locale
 import java.util.UUID
 
@@ -95,70 +112,58 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     val activity = ctx as? android.app.Activity
     val scope = rememberCoroutineScope()
     val server = vm.server
-    var item by remember(ratingKey) { mutableStateOf<PlexItem?>(null) }
-    var error by remember(ratingKey) { mutableStateOf<String?>(null) }
+    // One player and one PlayerView carry everything this screen plays: the title and then its next
+    // episodes (a new media item on the same player, no new screen, decoder or display mode).
+    var loaded by remember { mutableStateOf<PlexItem?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    /** Offset the HLS transcode was started at; Exo positions are relative to it. */
+    var baseOffset by remember { mutableLongStateOf(0L) }
+    /** Between the end of one episode and the start of the next. */
+    var switching by remember { mutableStateOf(false) }
+    /** Episode whose "stopped" is already reported (a manual/auto switch does it early). */
+    var stoppedKey by remember { mutableStateOf<String?>(null) }
+    val homeRequestsSeen = remember { vm.playerHomeRequests }
 
-    LaunchedEffect(ratingKey) {
+    val rate = remember { RateMeter() }
+    val player = remember { createPlayer(ctx, vm, rate) }
+
+    // Absolute position in the title, regardless of transcode offset.
+    fun position(): Long = baseOffset + player.currentPosition.coerceAtLeast(0)
+    fun duration(): Long = loaded?.duration ?: (baseOffset + player.duration.coerceAtLeast(0))
+
+    LaunchedEffect(Unit) {
         if (server == null) { error = "Not connected to Plex"; return@LaunchedEffect }
-        item = runCatching { vm.plex.playable(server, ratingKey) }.getOrNull()
-        if (item == null) error = "Couldn't load this title."
+        loaded = runCatching { vm.playable(ratingKey) }.getOrNull()
+        if (loaded == null) error = "Couldn't load this title."
     }
 
-    val it = item
+    DisposableEffect(player) {
+        onDispose {
+            restoreDisplayMode(activity)
+            val cur = loaded
+            val at = position(); val d = duration()
+            // stop() hands codec/buffer teardown to the playback thread; release() (which blocks
+            // the main thread up to 500 ms) runs a moment later, after the screen has settled.
+            player.stop()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ player.release() }, 1500)
+            if (cur != null && stoppedKey != cur.ratingKey) vm.reportStopped(cur, at, d)
+        }
+    }
+
+    val it = loaded
     if (it == null || server == null) {
+        // HOME before the title loaded: nothing to dissolve, go straight there.
+        LaunchedEffect(vm.playerHomeRequests) { if (vm.playerHomeRequests != homeRequestsSeen) vm.goHomeFresh() }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             Text(error ?: "", color = Tok.Text2, fontSize = 18.sp)
         }
         return
     }
+    val epKey = it.ratingKey // everything per-episode below is keyed by it and resets with it
 
     // ---------- player ----------
-    val session = remember(ratingKey) { UUID.randomUUID().toString() }
-    var transcoding by remember(ratingKey) { mutableStateOf(false) }
-    /** Offset the HLS transcode was started at; Exo positions are relative to it. */
-    var baseOffset by remember(ratingKey) { mutableLongStateOf(0L) }
-
-    val rate = remember(ratingKey) { RateMeter() }
-    val player = remember(ratingKey) {
-        val renderers = DefaultRenderersFactory(ctx)
-            .setEnableDecoderFallback(true)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-        // 4K remuxes peak at 60-80 Mbps; Exo's default byte cap (~140 MB) holds only ~13 s of that,
-        // so a Wi-Fi hiccup drains it. Buffer by bytes as much as the heap safely allows.
-        val heap = Runtime.getRuntime().maxMemory()
-        val targetBytes = (heap * 0.55).toLong().coerceIn(96L shl 20, 340L shl 20).toInt()
-        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            // 5 s after a stall: shorter thresholds just re-stall a moment later on a slow link.
-            .setBufferDurationsMs(30_000, 180_000, 2_500, 5_000)
-            .setTargetBufferBytes(targetBytes)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()
-        val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(ctx).apply {
-            // Tunneled playback hands frames straight to the TV's video pipeline: the panel
-            // paces 23.976p itself (no 3:2 judder from the UI's 60 Hz clock) and CPU/GPU stay free.
-            parameters = buildUponParameters().setTunnelingEnabled(vm.prefs.tunneling).build()
-        }
-        ExoPlayer.Builder(ctx, renderers)
-            .setMediaSourceFactory(
-                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-                    // Direct-play files come through several parallel range requests (much
-                    // faster on lossy Wi-Fi); everything else (HLS, subtitles) uses the default.
-                    PlexDataSourceFactory(ctx, rate)
-                )
-            )
-            .setTrackSelector(selector)
-            .setLoadControl(loadControl)
-            .setSeekBackIncrementMs(10_000)
-            .setSeekForwardIncrementMs(10_000)
-            .setAudioAttributes(
-                androidx.media3.common.AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .build(),
-                /* handleAudioFocus = */ true,
-            )
-            .build()
-    }
+    val session = remember(epKey) { UUID.randomUUID().toString() }
+    var transcoding by remember(epKey) { mutableStateOf(false) }
 
     fun mediaItemFor(direct: Boolean, startMs: Long): MediaItem {
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
@@ -189,11 +194,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
 
-    // Absolute position in the title, regardless of transcode offset.
-    fun position(): Long = baseOffset + player.currentPosition.coerceAtLeast(0)
-    fun duration(): Long = it.duration ?: (baseOffset + player.duration.coerceAtLeast(0))
-
-    LaunchedEffect(player) {
+    LaunchedEffect(player, epKey) {
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
         val selectedAudio = part?.streams?.firstOrNull { s -> s.streamType == 2 && s.selected }
         val selectedSub = part?.streams?.firstOrNull { s -> s.streamType == 3 && s.selected }
@@ -205,6 +206,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
         val subsOn = if (saved != null) saved.second != "off" && saved.second != null else selectedSub != null
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverrides() // a track picked in the previous episode must not carry over
             .setPreferredAudioLanguage(audioLang)
             .setPreferredTextLanguage(subLang)
             .setSelectUndeterminedTextLanguage(subsOn)
@@ -214,14 +216,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (vm.prefs.matchFrameRate) {
             part?.streams?.firstOrNull { s -> s.streamType == 1 }?.frameRate?.let { fps -> matchDisplayToFrameRate(activity, fps.toFloat()) }
         }
-        val start = if (fromStart) 0L else (it.viewOffset ?: 0L)
+        val start = if (fromStart && epKey == ratingKey) 0L else (it.viewOffset ?: 0L)
+        baseOffset = 0L // direct play positions are absolute; a transcode sets its own in mediaItemFor
         player.setMediaItem(mediaItemFor(direct = part != null, startMs = start), if (part != null) start else 0L)
         transcoding = part == null
         player.prepare()
         player.playWhenReady = true
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
                 if (!vm.prefs.matchFrameRate) return
@@ -235,16 +238,16 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     }
 
     // Scrub thumbnails (Plex BIF), loaded in the background.
-    var bif by remember(ratingKey) { mutableStateOf<dev.shelf.tv.plex.BifIndex?>(null) }
-    LaunchedEffect(ratingKey) {
+    var bif by remember(epKey) { mutableStateOf<dev.shelf.tv.plex.BifIndex?>(null) }
+    LaunchedEffect(epKey) {
         val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return@LaunchedEffect
         bif = vm.plex.scrubIndex(server, part)
     }
 
     // Network errors: retry the same stream (a Wi-Fi blip must not downgrade a 4K remux).
     // Anything else: fall back to a server transcode once if the TV can't play the file itself.
-    var netRetries by remember(ratingKey) { mutableStateOf(0) }
-    DisposableEffect(player) {
+    var netRetries by remember(epKey) { mutableStateOf(0) }
+    DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { if (playing) netRetries = 0 }
             override fun onPlayerError(e: PlaybackException) {
@@ -273,12 +276,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     // ---------- progress reporting ----------
     var isPlaying by remember { mutableStateOf(false) }
-    var pos by remember { mutableLongStateOf(0L) }
+    // Read only where it is shown or compared (derived below, the overlay): a tick must not
+    // recompose the screen while the controls are hidden.
+    val pos = remember(epKey) { mutableLongStateOf(0L) }
     var buffering by remember { mutableStateOf(true) }
-    DisposableEffect(player) {
+    DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (switching) return // this episode's "stopped" is already on its way
                 scope.launch {
                     runCatching { vm.plex.timeline(server, it, if (playing) "playing" else "paused", position(), duration()) }
                 }
@@ -288,56 +294,40 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         player.addListener(l)
         onDispose { player.removeListener(l) }
     }
-    LaunchedEffect(player) {
+    LaunchedEffect(player, epKey) {
         var tick = 0
         while (isActive) {
-            pos = position()
-            if (++tick % 20 == 0 && player.isPlaying) {
-                // Fire and forget: a slow server must not freeze the clock / skip-intro checks.
-                val at = pos; val d = duration()
-                scope.launch { runCatching { vm.plex.timeline(server, it, "playing", at, d) } }
+            if (!switching) {
+                pos.longValue = position()
+                if (++tick % 20 == 0 && player.isPlaying) {
+                    // Fire and forget: a slow server must not freeze the clock / skip-intro checks.
+                    val at = pos.longValue; val d = duration()
+                    scope.launch { runCatching { vm.plex.timeline(server, it, "playing", at, d) } }
+                }
             }
             delay(500)
-        }
-    }
-    DisposableEffect(player) {
-        onDispose {
-            restoreDisplayMode(activity)
-            val at = position(); val d = duration()
-            // stop() hands codec/buffer teardown to the playback thread; release() (which blocks
-            // the main thread up to 500 ms) runs a moment later, after the screen has settled.
-            player.stop()
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ player.release() }, 1500)
-            vm.reportStopped(it, at, d)
         }
     }
 
     // ---------- markers / next episode ----------
     val intro = it.markers.firstOrNull { m -> m.type == "intro" }
     val credits = it.markers.firstOrNull { m -> m.type == "credits" }
-    val inIntro = intro != null && pos in intro.startTimeOffset until intro.endTimeOffset - 1000
-    val inCredits = (credits != null && pos >= credits.startTimeOffset) ||
-        (credits == null && duration() > 0 && pos > duration() - 30_000 && it.isEpisode)
-    var nextEpisode by remember(ratingKey) { mutableStateOf<PlexItem?>(null) }
-    LaunchedEffect(ratingKey) { if (it.isEpisode) nextEpisode = vm.nextEpisode(it) }
-    var countdown by remember(ratingKey) { mutableStateOf<Int?>(null) }
-    var dismissedNext by remember(ratingKey) { mutableStateOf(false) }
-    val showNext = inCredits && nextEpisode != null && !dismissedNext
-    LaunchedEffect(showNext) {
-        if (!showNext) { countdown = null; return@LaunchedEffect }
-        for (s in 10 downTo 1) { countdown = s; delay(1000) }
-        nextEpisode?.let { n -> vm.replacePlayer(n) }
+    // Derived: the screen only recomposes when a boundary is crossed, not on every position tick.
+    val inIntro by remember(epKey) {
+        derivedStateOf { val p = pos.longValue; intro != null && p in intro.startTimeOffset until intro.endTimeOffset - 1000 }
     }
-    LaunchedEffect(player) {
-        player.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) {
-                    val n = nextEpisode
-                    if (n != null && !dismissedNext) vm.replacePlayer(n) else vm.back()
-                }
-            }
-        })
+    val inCredits by remember(epKey) {
+        derivedStateOf {
+            val p = pos.longValue
+            (credits != null && p >= credits.startTimeOffset) ||
+                (credits == null && duration() > 0 && p > duration() - 30_000 && it.isEpisode)
+        }
     }
+    var nextEpisode by remember(epKey) { mutableStateOf<PlexItem?>(null) }
+    LaunchedEffect(epKey) { if (it.isEpisode) nextEpisode = vm.nextEpisode(it) }
+    var countdown by remember(epKey) { mutableStateOf<Int?>(null) }
+    var dismissedNext by remember(epKey) { mutableStateOf(false) }
+    val showNext by remember(epKey) { derivedStateOf { inCredits && nextEpisode != null && !dismissedNext } }
 
     // Standby / another app on top: pause (reports "paused" to Plex) instead of playing on unseen.
     // Also stop(): frees the 4K decoder (other apps may need it) and the large video buffer.
@@ -363,24 +353,32 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var lastInput by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var panel by remember { mutableStateOf(false) }
     var panelInput by remember { mutableLongStateOf(0L) }
+    // Booleans derived from the fast-changing state above: a scrub step or a key press must not
+    // recompose the whole screen, only the parts that show it.
+    val scrubbing by remember { derivedStateOf { scrubTarget != null } }
+    val controlsVisible by remember { derivedStateOf { !exiting && !switching && (controls || !isPlaying || scrubbing) } }
     // Back: the movie dissolves to black (a black veil drawn over the paused picture; the video
     // itself never moves - moving the hardware video layer costs 100-200 ms a frame on this TV).
     // On black, the video is parked out of sight and Home's first frames render; then the black
     // lifts and Home settles in with a slight zoom, the title first in Up Next. The decoder only
     // stops after that (on dispose), because the TV's HDR switch slows every frame for ~400 ms.
+    // HOME takes the same way out, ending on Home itself instead of one screen back.
     val dip = remember { androidx.compose.animation.core.Animatable(0f) }
     val reveal = remember { androidx.compose.animation.core.Animatable(0f) }
     var videoParked by remember { mutableStateOf(false) }
-    fun exit() {
+    var homeAfterExit by remember { mutableStateOf(false) }
+    fun exit(home: Boolean = false) {
+        if (home) homeAfterExit = true
         if (exiting) return
         exiting = true
         player.pause()
         controls = false
         panel = false
         scrubTarget = null
-        val toHome = vm.stack.size >= 2 && vm.stack[vm.stack.lastIndex - 1] == Screen.Home
+        val toHome = homeAfterExit || (vm.stack.size >= 2 && vm.stack[vm.stack.lastIndex - 1] == Screen.Home)
         if (toHome) {
             vm.promoteInUpNext(it, position())
+            if (homeAfterExit) { vm.menuFor = null; vm.tab = 0 } // what Home shows underneath is the Home tab
             vm.playerExiting = true // Home draws underneath from now on (hidden by the black)
         }
         scope.launch { try {
@@ -400,36 +398,87 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 reveal.animateTo(1f, tween(480, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { vm.homeZoom = 1.04f - 0.04f * value }
                 vm.playerFolded = true // already showing Home: the layer just goes
             }
-            vm.back()
+            if (homeAfterExit) vm.goHomeFresh() else vm.back()
         } finally {
             // Also when Home/standby interrupts: never leave Home stuck "underneath".
             vm.playerExiting = false
             vm.homeZoom = 1f
         } }
     }
+
+    /** Next episode on this same player: report the one that ended, load the next, start it. */
+    fun switchTo(next: PlexItem) {
+        if (switching || exiting) return
+        switching = true
+        controls = false
+        panel = false
+        scrubTarget = null
+        val at = position(); val d = duration()
+        player.pause()
+        stoppedKey = it.ratingKey
+        vm.reportStopped(it, at, d)
+        scope.launch {
+            val n = runCatching { vm.playable(next.ratingKey) }.getOrNull()
+            if (exiting) return@launch // Back/HOME came first: the player is on its way out
+            switching = false
+            if (n == null) { error = "Couldn't load this title."; return@launch }
+            loaded = n // per-episode state and effects restart from here
+            controls = true
+            lastInput = System.currentTimeMillis()
+        }
+    }
+
+    // Home pressed during playback: leave like Back does.
+    LaunchedEffect(vm.playerHomeRequests) { if (vm.playerHomeRequests != homeRequestsSeen) exit(home = true) }
+
+    // End of the title: the next episode, or out the way Back goes.
+    DisposableEffect(player, epKey) {
+        val l = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) {
+                    val n = nextEpisode
+                    if (n != null && !dismissedNext) switchTo(n) else exit()
+                }
+            }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
+    }
+    LaunchedEffect(epKey, showNext) {
+        if (!showNext) { countdown = null; return@LaunchedEffect }
+        nextEpisode?.let { n -> vm.prefetchPlayable(n) }
+        for (s in 10 downTo 1) { countdown = s; delay(1000) }
+        nextEpisode?.let { n -> switchTo(n) }
+    }
+
     var trackChoices by remember { mutableStateOf<Pair<List<TrackChoice>, List<TrackChoice>>>(emptyList<TrackChoice>() to emptyList()) }
     val rootFocus = remember { FocusRequester() }
     val panelFocus = remember { FocusRequester() }
 
     // Restarts on any input, and when the track panel closes, so the bar never sticks.
-    LaunchedEffect(lastInput, isPlaying, panel, panelInput) {
-        if (panel) return@LaunchedEffect
-        delay(4000)
-        if (isPlaying) controls = false
+    // (A flow, not a keyed effect: reading lastInput in composition would recompose per key press.)
+    LaunchedEffect(Unit) {
+        snapshotFlow { listOf(lastInput, isPlaying, panel, panelInput) }.collectLatest {
+            if (panel) return@collectLatest
+            delay(4000)
+            if (isPlaying) controls = false
+        }
     }
     // The track panel quietly closes after a few seconds without input.
-    LaunchedEffect(panel, panelInput) {
-        if (!panel) return@LaunchedEffect
-        delay(6000)
-        panel = false
+    LaunchedEffect(Unit) {
+        snapshotFlow { panel to panelInput }.collectLatest { (open, _) ->
+            if (!open) return@collectLatest
+            delay(6000)
+            panel = false
+        }
     }
     LaunchedEffect(Unit) { delay(50); runCatching { rootFocus.requestFocus() } }
 
     // ---------- network / buffer readout ----------
     // Only sampled while it's on screen: nothing ticks in the background during the movie.
     var stats by remember { mutableStateOf("") }
-    val statsShown = vm.prefs.playbackStats && !exiting && (controls || !isPlaying || scrubTarget != null)
-    LaunchedEffect(player, statsShown) {
+    val statsShown by remember { derivedStateOf { vm.prefs.playbackStats && !exiting && (controls || !isPlaying || scrubbing) } }
+    LaunchedEffect(player, epKey, statsShown) {
         if (!statsShown) return@LaunchedEffect
         val fileMbps = it.media.firstOrNull()?.bitrate?.let { k -> k / 1000 }
         // Real bytes arriving per second, averaged over the last 4 seconds of actual downloading.
@@ -452,7 +501,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
 
-    LaunchedEffect(panel) {
+    LaunchedEffect(panel, epKey) {
         if (panel) {
             trackChoices = buildTrackChoices(player) {
                 panel = false
@@ -490,16 +539,19 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 player.setMediaItem(mediaItemFor(direct = false, startMs = target), 0L); player.prepare()
             } else player.seekTo(target - baseOffset)
         } else player.seekTo(target)
-        pos = target
+        pos.longValue = target
     }
 
     fun seekTo(targetMs: Long) { seekBy(targetMs - position()) }
 
-    LaunchedEffect(scrubTarget) {
-        val t = scrubTarget ?: return@LaunchedEffect
-        delay(700) // commit once the remote goes quiet
-        seekTo(t)
-        scrubTarget = null
+    // Commit once the remote goes quiet. (A flow, not a keyed effect: no recomposition per scrub step.)
+    LaunchedEffect(player, epKey) {
+        snapshotFlow { scrubTarget }.collectLatest { t ->
+            if (t == null) return@collectLatest
+            delay(700)
+            seekTo(t)
+            scrubTarget = null
+        }
     }
 
     Box(
@@ -542,7 +594,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         when {
                             scrubTarget != null -> { val t: Long = scrubTarget ?: 0L; seekTo(t); scrubTarget = null }
-                            showNext -> nextEpisode?.let { n -> vm.replacePlayer(n) }
+                            showNext -> nextEpisode?.let { n -> switchTo(n) }
                             inIntro -> intro?.let { m -> seekBy(m.endTimeOffset - position()) }
                             inCredits && credits != null && nextEpisode == null -> seekBy(duration() - position())
                             else -> { if (player.isPlaying) player.pause() else player.play() }
@@ -554,7 +606,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.MediaPause -> { player.pause(); controls = true }
                     Key.DirectionLeft, Key.MediaRewind -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, -1)); controls = true }
                     Key.DirectionRight, Key.MediaFastForward -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, 1)); controls = true }
-                    Key.MediaNext -> nextEpisode?.let { n -> vm.replacePlayer(n) }
+                    Key.MediaNext -> nextEpisode?.let { n -> switchTo(n) }
                     Key.DirectionUp -> { if (wasHidden) controls = true else panel = true }
                     Key.DirectionDown -> controls = true
                     Key.Back, Key.Escape -> {
@@ -617,7 +669,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         Box(Modifier.fillMaxSize().drawBehind { val a = if (videoParked) 0f else dip.value; if (a > 0f) drawRect(Color.Black.copy(alpha = a)) })
 
         var showSpinner by remember { mutableStateOf(false) }
-        LaunchedEffect(buffering) { if (buffering) { delay(500); showSpinner = true } else showSpinner = false }
+        LaunchedEffect(buffering, switching) { if (buffering || switching) { delay(500); showSpinner = true } else showSpinner = false }
         AnimatedVisibility(showSpinner, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.Center)) {
             Spinner()
         }
@@ -625,56 +677,36 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             Text(msg, color = Tok.Text, fontSize = 18.sp, modifier = Modifier.align(Alignment.Center))
         }
 
-        // Controls: title top-left, scrubber at the bottom.
-        AnimatedVisibility(!exiting && (controls || !isPlaying || scrubTarget != null), enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize()) {
-                Box(
-                    Modifier.fillMaxWidth().height(200.dp).align(Alignment.TopStart)
-                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
-                )
-                Box(
-                    Modifier.fillMaxWidth().height(220.dp).align(Alignment.BottomStart)
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
-                )
-                Column(Modifier.padding(start = Tok.Edge, top = 40.dp)) {
-                    TitleArt(it.headline, vm.logo(it), 32.sp, logoHeight = 64.dp, maxWidth = 360.dp)
-                    if (it.isEpisode) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(listOfNotNull(it.episodeLabel, it.title).joinToString("   "), color = Tok.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        // Controls: title top-left, scrubber at the bottom. Faded by hand (ModulateAlpha) instead of
+        // AnimatedVisibility: a full-screen fade would otherwise render into an offscreen buffer over
+        // the video on every frame of the fade. Same spring AnimatedVisibility's fades use.
+        val fade = remember { androidx.compose.animation.core.Animatable(if (controlsVisible) 1f else 0f) }
+        var controlsComposed by remember { mutableStateOf(controlsVisible) }
+        LaunchedEffect(controlsVisible) {
+            val spec = androidx.compose.animation.core.spring<Float>(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow)
+            if (controlsVisible) { controlsComposed = true; fade.animateTo(1f, spec) }
+            else { fade.animateTo(0f, spec); controlsComposed = false }
+        }
+        if (controlsComposed) {
+            ControlsOverlay(
+                vm, it, transcoding, pos, { scrubTarget }, { duration() }, bif,
+                status = {
+                    buildString {
+                        if (!isPlaying && !buffering) append("Paused  ·  ")
+                        append("↑ Audio & Subtitles")
+                        if (vm.prefs.playbackStats) {
+                            append("     ")
+                            append(stats)
+                        }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    QualityBadges(it.qualityBadges() + if (transcoding) "Converted by server" else "Original quality")
-                }
-                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = Tok.Edge, vertical = 40.dp)) {
-                    val d = duration().coerceAtLeast(1L)
-                    val shown = scrubTarget ?: pos
-                    ScrubPreview(bif, scrubTarget, d)
-                    ProgressBar(shown.toFloat() / d, Modifier.height(6.dp))
-                    Spacer(Modifier.height(10.dp))
-                    Row(Modifier.fillMaxWidth()) {
-                        Text(clock(shown), color = Tok.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            buildString {
-                                if (!isPlaying && !buffering) append("Paused  ·  ")
-                                append("↑ Audio & Subtitles")
-                                if (vm.prefs.playbackStats) {
-                                    append("     ")
-                                    append(stats)
-                                }
-                            },
-                            color = Tok.Text3, fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text("-" + clock(d - shown), color = Tok.Text2, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
+                },
+                fade = { fade.value },
+            )
         }
 
         // Skip Intro / Skip Credits / Next Episode — OK activates whichever is showing.
         val pill = when {
-            scrubTarget != null -> null
+            scrubbing || switching -> null
             showNext -> "Next Episode" + (countdown?.let { s -> "  ·  $s" } ?: "")
             inIntro -> "Skip Intro"
             inCredits && credits != null && nextEpisode == null -> "Skip Credits"
@@ -719,6 +751,49 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             }
         }
     }
+}
+
+/** The player: heavy to build, so everything that doesn't depend on the title is fixed here. */
+private fun createPlayer(ctx: android.content.Context, vm: ShelfViewModel, rate: RateMeter): ExoPlayer {
+    // No decoder-extension module is in the build: EXTENSION_RENDERER_MODE_ON would only probe for them by reflection.
+    val renderers = DefaultRenderersFactory(ctx)
+        .setEnableDecoderFallback(true)
+        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+    // 4K remuxes peak at 60-80 Mbps; Exo's default byte cap (~140 MB) holds only ~13 s of that,
+    // so a Wi-Fi hiccup drains it. Buffer by bytes as much as the heap safely allows.
+    val heap = Runtime.getRuntime().maxMemory()
+    val targetBytes = (heap * 0.55).toLong().coerceIn(96L shl 20, 340L shl 20).toInt()
+    val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+        // 5 s after a stall: shorter thresholds just re-stall a moment later on a slow link.
+        .setBufferDurationsMs(30_000, 180_000, 2_500, 5_000)
+        .setTargetBufferBytes(targetBytes)
+        .setPrioritizeTimeOverSizeThresholds(false)
+        .build()
+    val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(ctx).apply {
+        // Tunneled playback hands frames straight to the TV's video pipeline: the panel
+        // paces 23.976p itself (no 3:2 judder from the UI's 60 Hz clock) and CPU/GPU stay free.
+        parameters = buildUponParameters().setTunnelingEnabled(vm.prefs.tunneling).build()
+    }
+    return ExoPlayer.Builder(ctx, renderers)
+        .setMediaSourceFactory(
+            androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                // Direct-play files come through several parallel range requests (much
+                // faster on lossy Wi-Fi); everything else (HLS, subtitles) uses the default.
+                PlexDataSourceFactory(ctx, rate)
+            )
+        )
+        .setTrackSelector(selector)
+        .setLoadControl(loadControl)
+        .setSeekBackIncrementMs(10_000)
+        .setSeekForwardIncrementMs(10_000)
+        .setAudioAttributes(
+            androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            /* handleAudioFocus = */ true,
+        )
+        .build()
 }
 
 @Composable
@@ -823,20 +898,149 @@ private fun scrubStep(repeat: Int, dir: Int): Long = dir * when {
     else -> 10_000L
 }
 
+/** Title top-left, scrubber at the bottom. Reads of the fast-changing state happen in here, not in the screen. */
+@Composable
+private fun ControlsOverlay(
+    vm: ShelfViewModel,
+    item: PlexItem,
+    transcoding: Boolean,
+    pos: LongState,
+    scrubTarget: () -> Long?,
+    duration: () -> Long,
+    bif: dev.shelf.tv.plex.BifIndex?,
+    status: () -> String,
+    fade: () -> Float,
+) {
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            // ModulateAlpha: no offscreen buffer for the full-screen fade (fill-rate is this TV's bottleneck).
+            alpha = fade()
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+        }
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(200.dp).align(Alignment.TopStart)
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
+        )
+        Box(
+            Modifier.fillMaxWidth().height(220.dp).align(Alignment.BottomStart)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
+        )
+        Column(Modifier.padding(start = Tok.Edge, top = 40.dp)) {
+            TitleArt(item.headline, vm.logo(item), 32.sp, logoHeight = 64.dp, maxWidth = 360.dp)
+            if (item.isEpisode) {
+                Spacer(Modifier.height(6.dp))
+                Text(listOfNotNull(item.episodeLabel, item.title).joinToString("   "), color = Tok.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(10.dp))
+            QualityBadges(item.qualityBadges() + if (transcoding) "Converted by server" else "Original quality")
+        }
+        Scrubber(pos, scrubTarget, duration, bif, status, Modifier.align(Alignment.BottomStart))
+    }
+}
+
+@Composable
+private fun Scrubber(
+    pos: LongState,
+    scrubTarget: () -> Long?,
+    duration: () -> Long,
+    bif: dev.shelf.tv.plex.BifIndex?,
+    status: () -> String,
+    modifier: Modifier,
+) {
+    val target = scrubTarget()
+    val d = duration().coerceAtLeast(1L)
+    val shown = target ?: pos.longValue
+    val fraction = (shown.toFloat() / d).coerceIn(0f, 1f)
+    // Bar and thumbnail follow this, read in the layout/draw phase only: steps of 10-120 s glide
+    // (a spring keeps its velocity across the next key repeat, so it never lags a held key), and
+    // normal playback just tracks the position.
+    val frac = remember { Animatable(fraction) }
+    val scrubbing = target != null
+    LaunchedEffect(fraction, scrubbing) {
+        if (scrubbing) frac.animateTo(fraction, spring(stiffness = 800f)) else frac.snapTo(fraction)
+    }
+    Column(modifier.fillMaxWidth().padding(horizontal = Tok.Edge, vertical = 40.dp)) {
+        if (target != null && bif != null) ScrubPreview(bif, target, frac)
+        ScrubBar(frac, Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Text(clock(shown), color = Tok.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.weight(1f))
+            Text(status(), color = Tok.Text3, fontSize = 13.sp)
+            Spacer(Modifier.weight(1f))
+            Text("-" + clock(d - shown), color = Tok.Text2, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+/** Same look as the shared ProgressBar, but the fill is drawn from an animated value without recomposing. */
+@Composable
+private fun ScrubBar(frac: Animatable<Float, AnimationVector1D>, modifier: Modifier) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.3f))
+            .drawBehind {
+                drawRoundRect(
+                    Color.White,
+                    size = Size(size.width * frac.value.coerceIn(0.02f, 1f), size.height),
+                    cornerRadius = CornerRadius(size.height / 2f),
+                )
+            }
+    )
+}
+
+/** Decoded scrub thumbnails of one BIF: small LRU, decoded off the main thread. */
+private class ThumbCache(private val bif: dev.shelf.tv.plex.BifIndex) {
+    private val cache = android.util.LruCache<Int, ImageBitmap>(24)
+
+    suspend fun load(i: Int): ImageBitmap? {
+        cache.get(i)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            bif.decode(i) { b, off, len -> android.graphics.BitmapFactory.decodeByteArray(b, off, len)?.asImageBitmap() }
+                ?.also { img -> cache.put(i, img) }
+        }
+    }
+
+    fun has(i: Int) = cache.get(i) != null
+}
+
 /** Thumbnail floating above the scrubber at the target position (only while scrubbing). */
 @Composable
-private fun ScrubPreview(bif: dev.shelf.tv.plex.BifIndex?, target: Long?, duration: Long) {
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(if (target != null && bif != null) 170.dp else 0.dp)) {
-        if (target == null || bif == null) return@BoxWithConstraints
-        val idx = bif.indexAt(target)
-        val img = remember(idx) {
-            bif.jpeg(idx)?.let { b -> android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }
-        } ?: return@BoxWithConstraints
-        val w = 256.dp
-        val x = (maxWidth * (target.toFloat() / duration) - w / 2).coerceIn(0.dp, maxWidth - w)
-        Column(Modifier.padding(start = x).width(w), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun ScrubPreview(bif: dev.shelf.tv.plex.BifIndex, target: Long, frac: Animatable<Float, AnimationVector1D>) {
+    val thumbs = remember(bif) { ThumbCache(bif) }
+    // Keeps showing the last decoded frame while the next one is on its way: never blank mid-scrub.
+    var img by remember(thumbs) { mutableStateOf<ImageBitmap?>(null) }
+    val lastIdx = remember(thumbs) { intArrayOf(-1) }
+    val idx = bif.indexAt(target)
+    LaunchedEffect(thumbs, idx) {
+        thumbs.load(idx)?.let { img = it }
+        // Warm what a held key reaches next: further along in the direction of travel, and one back.
+        val dir = if (lastIdx[0] >= 0 && idx != lastIdx[0]) idx - lastIdx[0] else 1
+        lastIdx[0] = idx
+        for (n in intArrayOf(idx + dir, idx + 2 * dir, idx - dir)) {
+            if (n in 0 until bif.size && !thumbs.has(n)) thumbs.load(n)
+        }
+    }
+    val bitmap = img ?: return
+    val w = 256.dp
+    Box(Modifier.fillMaxWidth().height(170.dp)) {
+        Column(
+            Modifier
+                .layout { measurable, constraints ->
+                    val p = measurable.measure(constraints)
+                    layout(constraints.maxWidth, p.height) {
+                        val x = (constraints.maxWidth * frac.value - p.width / 2f).coerceIn(0f, (constraints.maxWidth - p.width).coerceAtLeast(0).toFloat())
+                        p.place(x.roundToInt(), 0)
+                    }
+                }
+                .width(w),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             androidx.compose.foundation.Image(
-                img, null,
+                bitmap, null,
                 modifier = Modifier.width(w).height(144.dp).clip(RoundedCornerShape(10.dp)),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             )
@@ -907,7 +1111,9 @@ private fun matchDisplayToFrameRate(activity: android.app.Activity?, fps: Float)
         return if (n >= 1 && kotlin.math.abs(r - n) < 0.002f * n) n else null
     }
     val best = sameSize.mapNotNull { m -> multiple(m.refreshRate)?.let { n -> m to n } }.minByOrNull { (_, n) -> n }?.first ?: return
-    if (best.modeId == cur.modeId) return
+    // What the window already asks for (kept across episodes), else the mode the TV is in now.
+    val asked = activity.window.attributes.preferredDisplayModeId
+    if (best.modeId == (if (asked != 0) asked else cur.modeId)) return
     activity.window.attributes = activity.window.attributes.apply { preferredDisplayModeId = best.modeId }
 }
 
@@ -931,17 +1137,18 @@ private class RateMeter : androidx.media3.datasource.TransferListener {
 }
 
 
-/** Parallel ranged reads for Plex direct-play files, the default stack for everything else. */
+/** Parallel ranged reads for Plex direct-play files, OkHttp for everything else (HLS, subtitles). */
 private class PlexDataSourceFactory(
     ctx: android.content.Context,
     private val rate: RateMeter,
 ) : androidx.media3.datasource.DataSource.Factory {
-    private val default = androidx.media3.datasource.DefaultDataSource.Factory(ctx).setTransferListener(rate)
-    private val client = okhttp3.OkHttpClient.Builder()
+    // Derived from the shared client: same connection pool, so keep-alive and TLS sessions carry over.
+    private val client = Http.client.newBuilder()
         .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
         .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 16; maxRequestsPerHost = 8 })
         .build()
+    private val default = androidx.media3.datasource.DefaultDataSource.Factory(ctx, OkHttpDataSource.Factory(client)).setTransferListener(rate)
     private val parallel = dev.shelf.tv.plex.ParallelHttpDataSource.Factory(client, rate)
 
     override fun createDataSource(): androidx.media3.datasource.DataSource = SwitchingSource(default.createDataSource(), parallel.createDataSource())

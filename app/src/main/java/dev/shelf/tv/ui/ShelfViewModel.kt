@@ -115,6 +115,58 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         upNextToStart++
     }
 
+    /** Bumped when HOME is pressed with the player on top: it leaves through its own exit, then calls [goHomeFresh]. */
+    var playerHomeRequests by androidx.compose.runtime.mutableIntStateOf(0); private set
+
+    /** HOME with the player on top: true if the player took it (it leaves via exit()); false = caller goes home itself. */
+    fun requestHomeFromPlayer(): Boolean {
+        if (screen !is Screen.Player) return false
+        playerHomeRequests++
+        return true
+    }
+
+    /** Where HOME ends: Home tab, top of Home, first Up Next card focused, menu closed. */
+    fun goHomeFresh() {
+        menuFor = null
+        tab = 0
+        goHome()
+        homeReset++
+        focus.pending = FocusMemory.DEFAULT
+        continueWatching.firstOrNull()?.let { spotlight = it }
+    }
+
+    // playable() prefetch: focus dwelling on a title warms the metadata the player waits for.
+    private class PrefetchedPlayable(val at: Long, val version: Int, val result: kotlinx.coroutines.Deferred<PlexItem?>)
+    private val playableCache = HashMap<String, PrefetchedPlayable>()
+    private val playableTtlMs = 60_000L
+
+    private fun PrefetchedPlayable.fresh() =
+        android.os.SystemClock.elapsedRealtime() - at <= playableTtlMs && version == dataVersion
+
+    /** Starts fetching [item]'s playback metadata (movies/episodes only); [playable] picks it up while fresh. */
+    fun prefetchPlayable(item: PlexItem) {
+        if (!item.isMovie && !item.isEpisode) return
+        val s = server ?: return
+        playableCache.entries.removeAll { !it.value.fresh() }
+        if (playableCache.containsKey(item.ratingKey)) return
+        if (playableCache.size >= 4) playableCache.entries.minByOrNull { it.value.at }?.let { playableCache.remove(it.key) }
+        playableCache[item.ratingKey] = PrefetchedPlayable(
+            android.os.SystemClock.elapsedRealtime(), dataVersion,
+            viewModelScope.async { runCatchingIo { plex.playable(s, item.ratingKey) } },
+        )
+    }
+
+    /**
+     * Metadata for playback. A fresh prefetch is used once (never a stale viewOffset: entries die
+     * after a minute, on every refresh and every playback report); otherwise a plain fetch.
+     */
+    suspend fun playable(ratingKey: String): PlexItem? {
+        val s = server ?: return null
+        val hit = playableCache.remove(ratingKey)
+        if (hit != null && hit.fresh()) hit.result.await()?.let { return it }
+        return plex.playable(s, ratingKey)
+    }
+
     /** Rows rise in one after another at power-on / wake; bumped to replay. */
     var introKey by mutableStateOf(1)
     var introPlaying by mutableStateOf(true)
@@ -491,12 +543,16 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = server ?: return
         ambientTrailer = null
         playerFolded = false
-        if (prefs.playWithPlexApp) apps.playInPlex(s, item) else push(Screen.Player(item.ratingKey, fromStart))
+        if (prefs.playWithPlexApp) apps.playInPlex(s, item) else {
+            prefetchPlayable(item) // no-op when Home's dwell already did it
+            push(Screen.Player(item.ratingKey, fromStart))
+        }
     }
 
     /** Reports the final position; Plex marks the title watched past ~90%. */
     fun reportStopped(item: PlexItem, atMs: Long, durationMs: Long) {
         val s = server ?: return
+        playableCache.clear() // viewOffset is about to change
         viewModelScope.launch {
             runCatching { plex.timeline(s, item, "stopped", atMs, durationMs) }
             delay(600)

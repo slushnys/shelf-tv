@@ -25,11 +25,14 @@ class BifIndex private constructor(
         return lo
     }
 
-    fun jpeg(i: Int): ByteArray? {
+    fun jpeg(i: Int): ByteArray? = decode(i) { b, off, len -> b.copyOfRange(off, off + len) }
+
+    /** Hands thumbnail [i]'s bytes (array, offset, length) to [block] without copying them out. */
+    fun <T : Any> decode(i: Int, block: (ByteArray, Int, Int) -> T?): T? {
         if (i !in 0 until size) return null
         val start = offsets[i]; val end = offsets[i + 1]
         if (start < 0 || end > data.size || end <= start) return null
-        return data.copyOfRange(start, end)
+        return block(data, start, end - start)
     }
 
     companion object {

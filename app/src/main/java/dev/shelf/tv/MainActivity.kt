@@ -121,13 +121,10 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         debugHook(intent)
         if (intent.hasCategory(Intent.CATEGORY_HOME)) {
-            vm.menuFor = null
-            vm.tab = 0
-            vm.goHome()
-            vm.homeReset++
-            // Home button = start over: first Up Next card, header showing it.
-            vm.focus.pending = dev.shelf.tv.ui.FocusMemory.DEFAULT
-            vm.continueWatching.firstOrNull()?.let { vm.spotlight = it }
+            // Player on top (and on screen): it leaves through its own exit, which then does goHomeFresh.
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) && vm.requestHomeFromPlayer()) return
+            // Home button = start over: Home tab, top, first Up Next card focused, header showing it.
+            vm.goHomeFresh()
         }
     }
 
