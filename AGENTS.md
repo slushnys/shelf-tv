@@ -1,0 +1,57 @@
+# Shelf: guide for agents
+
+Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compose for TV. It:
+- shows a Plex library (hero, Up Next, apps row, Recently Added, Movies/TV grids, detail pages)
+- plays titles with Media3
+- launches TV apps and HDMI inputs
+- provides a screensaver (`ShelfDream`)
+
+**Where things stand:** read `CHANGELOG.md` first. Its `[Unreleased]` section lists the open items, unverified behaviour and deliberate trade-offs.
+
+## Build, install, verify
+- Build: `./gradlew :app:assembleRelease`. R8 is on, and the APK is signed with the debug key.
+- Install on the TV: `./scripts/install.sh <tv-ip>`. It installs over adb, AOT-compiles, makes Shelf the home app and sets the screensaver. Undo with `./scripts/install.sh <tv-ip> --undo`.
+- There are no automated tests. Verification is building plus checking on the TV. To check whether the TV has crashed:
+  - crash log: `adb -s <ip>:5555 logcat -b crash -d`
+  - screen: `adb exec-out screencap -p`. Video planes show as black, and so does a TV in standby (`dumpsys power | grep mWakefulness`).
+
+## Code map (`app/src/main/java/dev/shelf/tv/`)
+
+| File | What it holds |
+|---|---|
+| `MainActivity.kt` | `Root`: layered screens; Home always composed underneath; per-tab content; key-repeat throttle; `SpotlightBackdrop` |
+| `ui/ShelfViewModel.kt` | navigation stack, Plex state, refresh, app pins, playable prefetch, logos/IMDb cache. New members go in the region they belong to. The `init {}` block must stay last. |
+| `ui/HomeScreen.kt` | hero, Home rows, library grids |
+| `ui/DetailScreen.kt` | title page |
+| `ui/PlayerScreen.kt` | player UI and logic |
+| `ui/Components.kt` | Backdrop, TrailerVideo, cards, AppTile, TopBar, Clock |
+| `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile) |
+| `ui/Scrolling.kt` | BringIntoView springs, `Glide` easing |
+| `ui/Motion.kt` | sheen effect |
+| `plex/` | PlexClient (API, URLs), models, `ParallelHttpDataSource` (multi-connection direct play), BIF scrub thumbnails |
+| `net/Http.kt` | the single shared OkHttpClient. Derive variants with `newBuilder()`. |
+| `ShelfApp.kt` | Application: Coil ImageLoader and the package watcher |
+| `data/` | Prefs, and `HomeCache` (the `home.json` snapshot of Home) |
+
+## Target device (verified over adb)
+- Sony BRAVIA 4K VH2, Android 12.
+- The UI surface is 1920×1080, upscaled; only video is 4K. Art sizes are therefore 1080p-based on purpose.
+- One display mode, 3840×2160 @ 60 Hz, so frame-rate switching is a no-op. With tunneling, the TV paces 24p itself.
+- The GPU is fill-rate bound. The slow SoC also makes main-thread work show up as dropped frames.
+
+## Rules that keep it fluent
+- Fade big layers with `CompositingStrategy.ModulateAlpha`. Default compositing allocates a full-screen offscreen buffer while 0 < alpha < 1.
+- No per-frame allocations or `onGloballyPositioned` in hot paths such as cards and rows. Read fast-changing state in the draw or layout phase, not in composition.
+- A SurfaceView (player, trailer) ignores Compose alpha. To fade video, draw something above it and fade that instead.
+- Never call `ExoPlayer.release()` on an interaction path: it blocks the main thread for up to 500 ms. Call `stop()` now and release later.
+- Never set `canFocus = true` from an outer `focusProperties`. The outermost value wins and turns focus groups (rows) into targets. Only ever set `false`.
+- Image decode, JSON decode and PackageManager queries stay off the main thread.
+- User preference: the instant cut to black when Play is pressed stays.
+- Motion: calm, Apple-TV-like. Use the `Glide` easing and critically damped springs for scrolling. Keep current timings unless asked.
+
+## Releasing (version every delivered change)
+1. Bump `versionName` (SemVer) and `versionCode` (+1) in `app/build.gradle.kts`.
+2. In `CHANGELOG.md`, add a dated version section. Say what was delivered, its verification level, and the commit refs. Move resolved items out of `[Unreleased]` and add new open items there.
+3. Commit, with a subject line and at most 1-2 body lines.
+4. Create an annotated tag: `git tag -a vX.Y.Z -m "Shelf X.Y.Z: <summary>"`.
+5. Build the release APK, install it, check the crash log, and record the verification level.

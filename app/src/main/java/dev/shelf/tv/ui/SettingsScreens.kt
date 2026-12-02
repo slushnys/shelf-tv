@@ -211,7 +211,7 @@ fun SettingsScreen(vm: ShelfViewModel) {
                 }
             }
             item { SettingRow("Android TV Settings", "Network, display, sound, inputs", Modifier.remembersFocus("sys", mem)) { vm.apps.openSettings() } }
-            item { Text("Shelf 1.0", color = Tok.Text3, fontSize = 14.sp, modifier = Modifier.padding(top = 20.dp)) }
+            item { Text("Shelf ${dev.shelf.tv.BuildConfig.VERSION_NAME}", color = Tok.Text3, fontSize = 14.sp, modifier = Modifier.padding(top = 20.dp)) }
         }
     }
 }
