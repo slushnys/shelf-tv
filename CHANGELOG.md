@@ -60,7 +60,7 @@ Verification levels used below:
 - `fadeWithoutBuffer` moved from MainActivity.kt to ui/Motion.kt; AGENTS.md rules updated.
 - App version `versionName 1.3.0` / `versionCode 5`.
 
-Verification: built (`assembleDebug` and `assembleRelease` pass). Commit: e9b7304.
+Verification: built, installed (launch, no crash; TV in standby, not eyeballed). Commits: e9b7304 (features), 7fee0f0 (dissolve fallback).
 
 ## [1.2.1] - 2026-12-02
 
