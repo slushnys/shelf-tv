@@ -112,8 +112,12 @@ object Tok {
  * Full-screen art that slowly follows focus, with Apple-TV-style scrims tinted by the
  * artwork's own colour, and an optional muted trailer fading in on top of the still.
  */
+/**
+ * [tintUrl]: a tiny transcode of the same artwork (e.g. 64×36) used only to pick the scrim colour,
+ * so the colour never costs a second full-size download. Null = derive from [url].
+ */
 @Composable
-fun Backdrop(url: String?, dim: Float = 0f, trailer: String? = null) {
+fun Backdrop(url: String?, dim: Float = 0f, trailer: String? = null, tintUrl: String? = null) {
     // Debounce so fast scrolling doesn't thrash image loads.
     var shown by remember { mutableStateOf(url) }
     LaunchedEffect(url) { delay(220); shown = url }
