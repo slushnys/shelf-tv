@@ -28,6 +28,13 @@ Verification levels used below:
   - `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`)
   - `BasicTextField(value, onValueChange)` (SearchScreen)
 - **Held back on purpose:** Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
+- **Eyeball 1.5.0 on the TV** (built; install pending):
+  - rest ~1 s on an Up Next card, press OK: `preload start` then `start kind=play … preload=hit:home preloadReady=yes` (`adb logcat -s ShelfPlayer`); hold a direction across a row: no `preload start`
+  - rest on a Recently Added movie, OK: page opens, `preload=hit:title` on Play with no second `preload start`; a Recently Added episode whose show page plays a different episode: the Home preload is replaced
+  - leave Home for Settings/Search/a page that does not adopt, HOME, screensaver: `preload dropped`
+  - browsing Home with preload on: no dropped frames, no network churn (the SoC is slow)
+  - Play Transition reads Cut to Black on first launch after the upgrade; Artwork Dissolve still works when selected
+  - `starttrace` line: which of decoder init, audio track init, audio playout fills ready -> firstFrame; decide the image cache, keyframe-aligned resume and tunneling questions after that
 - **Eyeball 1.4.1 on the TV:** Rick and Morty's page (seasons, episodes, Resume); hold OK on an Up Next episode → its show's page; a show page while Plex is unreachable (Mark Watched takes focus, `load failed` in `adb logcat -s Shelf`).
 - **Still to check from 1.4.0** (preload hit and drop-on-leave are confirmed by the TV's log, see the 1.4.0 verification line):
   - Play from a show's page (only movie pages were measured), and `preload=miss` timings for comparison (Start Over, or Play from a Home row)
@@ -56,6 +63,25 @@ Verification levels used below:
   - Library-grid watched marks refresh lazily: the visible window is patched after a data change.
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
+
+## [1.5.0] - 2026-12-02
+
+### Added
+- **Preload from Home tiles.** Focus resting ~1 s on a movie or episode tile (Up Next, Recently Added, library grids) preloads what Play would start for it: same item, start position and `MediaItem` as the player and the title-page preload (`PlayEngine`). Built on the VM's existing spotlight prefetch.
+  - The dwell restarts on every focus move, so key repeat across a row starts nothing. Shows and seasons start nothing. Direct play only, one preload at a time, 3 s past the start, no decoder/audio sink/audio focus.
+  - Up Next cards play on OK: Play takes the tile's preload (`take`). Tiles that open a title page: if that page's Play target is the same item at the same start, the page adopts the preload (it changes owner, nothing restarts, no 700 ms wait); the page has 4 s to decide, else the Home preload is dropped.
+  - Dropped when Home stops being the top screen for anything other than the player or an adopting page, and on Activity stop. A refresh (`dataVersion`) restarts it.
+- **Start trace**, one extra `Log.i` line per start, tag `ShelfPlayer`, 3 s after the first `playing` (an `AnalyticsListener`, `EventTime.realtimeMs`, same t0 as the start line, no per-frame work), to find what fills the gap between `ready` and `firstFrame`:
+  `starttrace kind=play|switch key=<ratingKey> vdec=<codec name>+<init ms>@<at ms> adec=<name>+<init ms>@<at ms> audioTrack=<rate>Hz enc=<C.ENCODING_*> passthrough=yes|no tunneling=yes|no@<at ms> audioPlayout=<ms> firstFrame=<ms> video=<mime> codecs=<codecs> <w>x<h> hdr=pq|hlg|sdr|- audio=<mime>`
+  (all times in ms from t0; `-` = the start did not produce it, e.g. no audio decoder with passthrough).
+
+### Changed
+- **Cut to Black is the default Play Transition.** With Artwork Dissolve the user saw the artwork, a black frame, the artwork, then the film. Artwork Dissolve stays selectable and unchanged. `Prefs.playDissolve` reads a new key (`play_transition_dissolve`, default off); the 1.3-1.4 key `play_dissolve` is ignored, so a stored "dissolve" does not survive the upgrade (one-time reset: anyone who chose Dissolve picks it again).
+- **"Preload on Title Page" is now "Preload Playback"** and covers both preloads. Same pref key (`preload_title_page`), so the stored value stays.
+- Start timing log: `preload=hit:home|hit:title|miss|off` (was `hit`); `hit:home` = a Home tile's preload was played directly, `hit:title` = a title page's (adopted ones included). `preloadReady=yes|no` follows any hit.
+- App version `versionName 1.5.0` / `versionCode 9`.
+
+Verification: built; install pending. Commits: 4b7abb4 (Cut to Black default), 35acbea (Home preload, start trace).
 
 ## [1.4.1] - 2026-12-02
 
