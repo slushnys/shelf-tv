@@ -158,6 +158,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** True while a fresh prefetch of [ratingKey] is waiting for [playable] (the player's start timing logs it). */
+    fun hasPrefetched(ratingKey: String): Boolean = playableCache[ratingKey]?.fresh() == true
+
     /**
      * Metadata for playback. A fresh prefetch is used once (never a stale viewOffset: entries die
      * after a minute, on every refresh and every playback report); otherwise a plain fetch.
@@ -583,12 +586,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The item Play was pressed on: the player shows its artwork and title while the full metadata loads. */
     var playPreview: PlexItem? = null
+    /** elapsedRealtime of the Play press; the player's start timing counts from it (0 = none). */
+    var playPressedAt = 0L
 
     fun play(item: PlexItem, fromStart: Boolean = false) {
         val s = server ?: return
         ambientTrailer = null
         playerFolded = false
         playPreview = item
+        playPressedAt = android.os.SystemClock.elapsedRealtime()
         if (prefs.playWithPlexApp) apps.playInPlex(s, item) else {
             prefetchPlayable(item) // no-op when Home's dwell already did it
             push(Screen.Player(item.ratingKey, fromStart))

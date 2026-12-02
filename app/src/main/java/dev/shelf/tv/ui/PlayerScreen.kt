@@ -57,6 +57,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -65,6 +66,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,6 +95,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,6 +125,43 @@ private class CoverState(item: PlexItem?, covered: Boolean) {
     val alpha = Animatable(if (covered) 1f else 0f)
 }
 
+/**
+ * One line per playback start (the first title, and each next-episode switch), counted from the Play press
+ * (or the switch). Marks only count once prepare() has run, and only the first time per start.
+ */
+private class StartTiming(var t0: Long, var kind: String) {
+    var gen = 0
+    var prefetched = false
+    var meta = -1L; var prepare = -1L; var ready = -1L; var firstFrame = -1L; var playing = -1L
+    var logged = false
+
+    private fun now() = android.os.SystemClock.elapsedRealtime() - t0
+
+    fun reset(kind: String) {
+        t0 = android.os.SystemClock.elapsedRealtime(); this.kind = kind; gen++
+        prefetched = false; meta = -1; prepare = -1; ready = -1; firstFrame = -1; playing = -1; logged = false
+    }
+    fun onMeta(fromPrefetch: Boolean) { prefetched = fromPrefetch; meta = now() }
+    fun onPrepare() { if (prepare < 0) prepare = now() }
+    fun onReady() { if (prepare >= 0 && ready < 0) ready = now() }
+    fun onFirstFrame() { if (prepare >= 0 && firstFrame < 0) firstFrame = now() }
+    fun onPlaying() { if (prepare >= 0 && playing < 0) playing = now() }
+    val complete get() = ready >= 0 && firstFrame >= 0 && playing >= 0
+
+    /** Logs once per start. A missing mark (no first frame reported by a tunneled decoder) shows as "-". */
+    fun log(transcoding: Boolean, bitrateKbps: Int?, ratingKey: String) {
+        if (logged || prepare < 0) return
+        logged = true
+        fun ms(v: Long) = if (v >= 0) v.toString() else "-"
+        Log.i(
+            TAG,
+            "start kind=$kind key=$ratingKey meta=${ms(meta)} prepare=${ms(prepare)} ready=${ms(ready)} " +
+                "firstFrame=${ms(firstFrame)} playing=${ms(playing)} mode=${if (transcoding) "transcode" else "direct"} " +
+                "bitrate=${bitrateKbps ?: "-"}kbps prefetch=${if (prefetched) "hit" else "miss"}",
+        )
+    }
+}
+
 /** What the panel on ↑ shows. */
 private data class TrackChoice(val label: String, val selected: Boolean, val apply: () -> Unit)
 
@@ -144,6 +184,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     val homeRequestsSeen = remember { vm.playerHomeRequests }
 
     val rate = remember { RateMeter() }
+    // Counted from the Play press when there was one (the press is consumed here), else from this composition.
+    val timing = remember {
+        val pressed = vm.playPressedAt.also { vm.playPressedAt = 0L }
+        val sinceMs = android.os.SystemClock.elapsedRealtime() - pressed
+        StartTiming(if (pressed > 0L && sinceMs < 10_000L) pressed else android.os.SystemClock.elapsedRealtime(), "play")
+    }
     val player = remember { createPlayer(ctx, vm, rate) }
 
     // "Play Transition" setting: the artwork cover (see CoverState); off = the old cut to black.
@@ -162,7 +208,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     LaunchedEffect(Unit) {
         if (server == null) { error = "Not connected to Plex"; return@LaunchedEffect }
+        val prefetched = vm.hasPrefetched(ratingKey)
         loaded = runCatching { vm.playable(ratingKey) }.getOrNull()
+        timing.onMeta(prefetched)
         if (cover.item == null) cover.item = loaded
         if (loaded == null) error = "Couldn't load this title."
     }
@@ -252,7 +300,28 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         player.setMediaItem(mediaItemFor(direct = part != null, startMs = start), if (part != null) start else 0L)
         transcoding = part == null
         player.prepare()
+        timing.onPrepare()
         player.playWhenReady = true
+    }
+
+    // Start timing marks (see StartTiming). Per episode only for what it logs: the line names this title.
+    DisposableEffect(player, epKey) {
+        fun emit() = timing.log(transcoding, it.media.firstOrNull()?.bitrate, it.ratingKey)
+        val l = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) timing.onReady() }
+            override fun onRenderedFirstFrame() { timing.onFirstFrame(); if (timing.playing >= 0) emit() }
+            override fun onIsPlayingChanged(playing: Boolean) {
+                if (!playing) return
+                timing.onPlaying()
+                if (timing.complete) emit() else {
+                    // A tunneled decoder may never report a first frame: log what there is.
+                    val gen = timing.gen
+                    scope.launch { delay(3000); if (timing.gen == gen) emit() }
+                }
+            }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
     }
 
     DisposableEffect(player, epKey) {
@@ -448,6 +517,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         player.pause()
         stoppedKey = it.ratingKey
         vm.reportStopped(it, at, d)
+        timing.reset("switch")
         if (dissolve) {
             // The next episode gets the same artwork-then-dissolve as the first title: the art fades
             // in over the paused last frame, and dissolves away at the new episode's first frame.
@@ -458,7 +528,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             scope.launch { cover.alpha.animateTo(1f, tween(350, easing = Glide)) }
         }
         scope.launch {
+            val prefetched = vm.hasPrefetched(next.ratingKey)
             val n = runCatching { vm.playable(next.ratingKey) }.getOrNull()
+            timing.onMeta(prefetched)
             if (exiting) return@launch // Back/HOME came first: the player is on its way out
             switching = false
             if (n == null) { error = "Couldn't load this title."; return@launch }
@@ -474,7 +546,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 if (!cover.armed || exiting) return
                 cover.armed = false
                 scope.launch {
-                    // The TV's HDR mode switch stalls frames right after the first one (see exit()): wait for steady ones.
+                    // The TV's HDR mode switch stalls frames right after the first one (see exit()): wait for steady
+                    // ones, but never longer than the stall lasts (~400 ms). Already steady: two frames, no more.
                     val start = androidx.compose.runtime.withFrameNanos { t -> t }
                     var prev = start
                     var steady = 0
@@ -482,13 +555,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         val t = androidx.compose.runtime.withFrameNanos { f -> f }
                         steady = if (t - prev < 22_000_000L) steady + 1 else 0
                         prev = t
-                        if (steady >= 3 || t - start > 900_000_000L) break
+                        if (steady >= 2 || t - start > 500_000_000L) break
                     }
                     if (exiting) return@launch
                     cover.waiting = false
                     controls = true // the controls show for their usual moment as the picture arrives
                     lastInput = System.currentTimeMillis()
-                    cover.alpha.animateTo(0f, tween(700, easing = Glide))
+                    cover.alpha.animateTo(0f, tween(450, easing = Glide))
                     cover.gone = true
                 }
         }
@@ -529,6 +602,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     var trackChoices by remember { mutableStateOf<Pair<List<TrackChoice>, List<TrackChoice>>>(emptyList<TrackChoice>() to emptyList()) }
     val rootFocus = remember { FocusRequester() }
+    val rootHasFocus = remember { booleanArrayOf(false) }
     val panelFocus = remember { FocusRequester() }
 
     // Restarts on any input, and when the track panel closes, so the bar never sticks.
@@ -549,6 +623,22 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
     LaunchedEffect(Unit) { delay(50); runCatching { rootFocus.requestFocus() } }
+    // Back from a screensaver, standby or another app: the window regains focus, but Compose's own pick may land
+    // nowhere (Home underneath refuses entry), leaving every key dead. Ask for the panel or the root, once per
+    // regain, and only when this screen has no focus. (The first state is the one at start: the effect above covers it.)
+    val windowInfo = LocalWindowInfo.current
+    LaunchedEffect(windowInfo) {
+        snapshotFlow { windowInfo.isWindowFocused }.drop(1).collectLatest { focused ->
+            if (!focused) return@collectLatest
+            delay(150) // Compose's own pick first
+            var tries = 0
+            while (!rootHasFocus[0] && !exiting && windowInfo.isWindowFocused && tries++ < 5) {
+                val onPanel = panel && runCatching { panelFocus.requestFocus() }.getOrDefault(false)
+                if (!onPanel) runCatching { rootFocus.requestFocus() }
+                delay(100)
+            }
+        }
+    }
 
     // ---------- network / buffer readout ----------
     // Only sampled while it's on screen: nothing ticks in the background during the movie.
@@ -636,6 +726,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             // Lifts to reveal Home; not drawn at all once gone (fill-rate is this TV's bottleneck).
             .drawBehind { val a = 1f - reveal.value; if (a > 0f) drawRect(Color.Black.copy(alpha = a)) }
             .focusRequester(rootFocus)
+            .onFocusChanged { rootHasFocus[0] = it.hasFocus }
             .focusable()
             .onPreviewKeyEvent { e ->
                 if (panel) {
@@ -684,7 +775,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.DirectionRight, Key.MediaFastForward -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, 1)); controls = true }
                     Key.MediaNext -> nextEpisode?.let { n -> switchTo(n) }
                     Key.DirectionUp -> { if (wasHidden) controls = true else panel = true }
-                    Key.DirectionDown -> controls = true
+                    Key.DirectionDown -> {
+                        // Toggles: shows the controls, or hides them when they are up and nothing needs them
+                        // (not paused or buffering, not scrubbing; controlsVisible already excludes exit/switch/cover).
+                        // A held key does not flicker them.
+                        if (e.nativeKeyEvent.repeatCount == 0) {
+                            controls = !(controlsVisible && controls && isPlaying && scrubTarget == null)
+                        }
+                    }
                     Key.Back, Key.Escape -> {
                         when {
                             scrubTarget != null -> scrubTarget = null
@@ -871,8 +969,9 @@ private fun createPlayer(ctx: android.content.Context, vm: ShelfViewModel, rate:
     val heap = Runtime.getRuntime().maxMemory()
     val targetBytes = (heap * 0.55).toLong().coerceIn(96L shl 20, 340L shl 20).toInt()
     val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-        // 5 s after a stall: shorter thresholds just re-stall a moment later on a slow link.
-        .setBufferDurationsMs(30_000, 180_000, 2_500, 5_000)
+        // Start at 1 s (Media3's own default): 2.5 s of a 60-80 Mbps remux is 20-25 MB, seconds of waiting
+        // before the first picture. 5 s after a stall: shorter thresholds just re-stall a moment later on a slow link.
+        .setBufferDurationsMs(30_000, 180_000, 1_000, 5_000)
         .setTargetBufferBytes(targetBytes)
         .setPrioritizeTimeOverSizeThresholds(false)
         .build()

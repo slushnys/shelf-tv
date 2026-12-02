@@ -64,6 +64,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.focus.onFocusChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.runtime.snapshotFlow
 import android.os.SystemClock
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.key
@@ -236,10 +241,24 @@ private fun Root(vm: ShelfViewModel) {
         }
     }
 
+    // Back from a screensaver, standby or another app the window regains focus, and Compose's own pick can land
+    // nowhere (a layer refusing entry): every key is dead. Restore the remembered tile, once per regain, and only
+    // while nothing is focused. The player screen does the same for itself.
+    val windowInfo = LocalWindowInfo.current
+    val anyFocus = androidx.compose.runtime.remember { booleanArrayOf(false) }
+    LaunchedEffect(windowInfo) {
+        snapshotFlow { windowInfo.isWindowFocused }.drop(1).collectLatest { focused ->
+            if (!focused) return@collectLatest
+            delay(150) // Compose's own pick first
+            if (!anyFocus[0] && windowInfo.isWindowFocused && vm.screen !is Screen.Player) vm.focus.restore()
+        }
+    }
+
     val lastMove = androidx.compose.runtime.remember { longArrayOf(0L) }
     Box(
         Modifier
             .fillMaxSize()
+            .onFocusChanged { anyFocus[0] = it.hasFocus }
             // window background is already black; a second full-screen fill costs GPU time on TV
             .onPreviewKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

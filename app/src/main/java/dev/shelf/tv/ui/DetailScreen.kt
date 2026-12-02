@@ -138,6 +138,8 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
             ?: episodes?.firstOrNull()
         else -> it
     }
+    // Warm what Play will wait for: the metadata of the title it starts (the show's spotlight isn't playable).
+    LaunchedEffect(next?.ratingKey, vm.dataVersion) { next?.let { n -> vm.prefetchPlayable(n) } }
 
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides CalmScroll) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
