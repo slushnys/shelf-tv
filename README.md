@@ -1,24 +1,28 @@
 # Shelf
 
-Shelf turns your Plex library into your TV's home screen.
+**Your TV's home screen, now with 100% fewer ads and 100% more of the movies you actually own.**
 
-Turn the TV on and you land on your own movies and shows: what you were watching, what was added lately, and your apps and HDMI inputs. You do not need the Plex app. Shelf signs in to Plex, browses your library, and plays it with its own player.
+Look, your TV came with a home screen. It is very excited to show you things. Things you did not ask for. Things that cost $9.99 a month. Meanwhile your own Plex library, the one you spent years lovingly curating, sits three menus deep inside an app that takes its sweet time to open.
+
+Shelf fixes that. Turn the TV on and you land on *your* stuff: what you were halfway through, what just got added, your apps and your HDMI inputs. No Plex app required. Shelf signs in to Plex, browses your library and plays it with its own player, and a 4K Dolby Vision movie starts in about 1.6 seconds. We timed it. With logs. Like adults. (It used to take 4-5 seconds, which is long enough to question your life choices.)
+
+Built by one human and a suspicious number of AI agents. Undo included, because trust issues.
 
 ![Home: hero, Up Next and Apps](docs/screenshots/home.jpg)
 
-Shelf is an Android TV / Google TV launcher. Installing it replaces the TV's stock home screen with Shelf, and the change can be undone.
+Technically, Shelf is an Android TV / Google TV launcher: installing it replaces your TV's stock home screen. And yes, you can put the old one back.
 
-> **Supported TV: Sony BRAVIA XR A80J, and only that one so far.** It is the one TV Shelf has been built, installed and checked on. Other TVs may work, and [Supported TVs](#supported-tvs) says which and why, but none of them has been tried.
+> **Supported TV: Sony BRAVIA XR A80J. That's the whole list.** It is the one TV Shelf has been built, installed and poked at. Other TVs might work, and [Supported TVs](#supported-tvs) has some educated guesses, but nobody has tried them yet. Be the first. Report back.
 
 ## What you get
 
-- **Home.** A hero for the title you are on, an Up Next row (press OK and it plays at once), your Apps and HDMI inputs, and Recently Added rows for Movies and TV.
-- **Movies and TV Shows tabs.** Full library grids, sorted by Recently Added, A-Z or Release Date.
-- **Title pages.** Cast, ratings, Play / Resume / Start Over, Mark Watched, season pills and an episode row. A muted trailer plays behind the page.
-- **A player made for the TV.** Direct play of your files, Skip Intro and Skip Credits, scrubbing thumbnails, audio and subtitle tracks, next episode.
-- **Quick starts.** Resting on a title loads its first seconds in the background. On a 4K Dolby Vision title, playback starts in about 1.6 s, against 4-5 s before preloading existed.
-- **Screensaver.** Your library's artwork, with the title and the clock.
-- **Search**, a **context menu** (hold OK on a card), and **settings** for the player, the play transition, preloading, tunneled playback and subtitle size.
+- **A home screen that is actually yours.** A big hero for whatever you are hovering over, an Up Next row (press OK and it just plays, no questions asked), your apps and HDMI inputs, and Recently Added rows for Movies and TV.
+- **Movies and TV Shows tabs.** Your whole library in grids, sorted by Recently Added, A-Z or Release Date. Alphabetical order: still undefeated.
+- **Title pages.** Cast, ratings, Play / Resume / Start Over, Mark Watched, seasons and episodes, and a muted trailer playing behind it all like a very polite fireplace.
+- **A player built for the couch.** Direct play of your files, Skip Intro and Skip Credits (you're welcome), scrubbing thumbnails, audio and subtitle tracks, and the next episode lined up before you can reach for the remote.
+- **Suspiciously fast starts.** Rest on a title for a second and Shelf quietly loads its first few seconds. By the time you press OK it is basically already playing: about 1.6 s for 4K Dolby Vision, and most of that is your TV putting on its HDR sunglasses.
+- **A screensaver.** Your library's artwork, the title and the clock. Like an art gallery, but every painting is a movie you swore you would finish.
+- **Search**, a **context menu** (hold OK on a card), and **settings** for people who like settings: the player, the play transition, preloading, tunneled playback and subtitle size.
 
 ## Screenshots
 
@@ -29,20 +33,20 @@ Shelf is an Android TV / Google TV launcher. Installing it replaces the TV's sto
 | ![Movies tab](docs/screenshots/movies-tab.jpg) The Movies tab | ![TV Shows tab](docs/screenshots/tv-shows-tab.jpg) The TV Shows tab |
 | ![Screensaver](docs/screenshots/screensaver.jpg) The screensaver | ![Settings, playback](docs/screenshots/settings.jpg) Settings, playback options |
 
-Captured from a Sony BRAVIA XR A80J over adb. Video planes show as black in a screen capture, so there are no player shots.
+Captured from a Sony BRAVIA XR A80J over adb. No player shots: video shows up black in a screen capture. It is not broken, it is just camera shy.
 
 ## What you need
 
-- A **Plex Media Server** with at least one Movies or TV Shows library. Shelf shows those two library types. Music, photos and live TV are not shown.
-- A **Plex account**. First launch shows a short code to enter at [plex.tv/link](https://plex.tv/link) from a phone or computer. There is no password to type on the remote.
+- A **Plex Media Server** with at least one Movies or TV Shows library. Music, photos and live TV are not shown. Shelf has a type.
+- A **Plex account**. First launch shows a short code: type it in at [plex.tv/link](https://plex.tv/link) on your phone or computer. Nobody types a password with a TV remote, we are not monsters.
 - A **supported TV** (see below), on the same network as your computer while you install.
-- A **computer** with `adb` (Android platform-tools) to install. The [AI install prompt](INSTALL_WITH_AI.md) can set that up for you.
+- A **computer** with `adb` (Android platform-tools) to install. Never heard of it? That is fine, the [AI install prompt](INSTALL_WITH_AI.md) sets it up for you.
 
 ## Supported TVs
 
 **Tested: Sony BRAVIA XR A80J.** Google TV on Android 12. It reports its model as `BRAVIA 4K VH2`, the platform Sony's 2021 Google TV models share. It has a 4K panel, Dolby Vision and DTS passthrough, and Shelf is tuned for its speed and its single 3840x2160 @ 60 Hz display mode.
 
-Everything below is **untested**. It is a judgement from the app's `minSdk` and from what `scripts/install.sh` assumes, not a result.
+Everything below is **untested**. These are educated guesses from the app's `minSdk` and from what `scripts/install.sh` assumes. Think weather forecast, not warranty.
 
 | Device | Likelihood | Why |
 |---|---|---|
@@ -57,19 +61,21 @@ Playback depends on the TV, not only on Shelf:
 - **Frame-rate matching** needs a TV with more than one display mode. The A80J has one, so the TV paces 24p itself there.
 - The UI is drawn at 1920x1080 and upscaled, and was tuned on a slow chip. A faster TV should do at least as well.
 
-If you try Shelf on another TV, please say what happened, good or bad.
+If you try Shelf on another TV, tell us what happened. Good, bad or weird, all reports welcome.
 
 ## Install
 
 ### Easiest: let an AI agent do it
 
-Use an AI agent that can run shell commands on your computer (Claude Code, Codex CLI, Gemini CLI or similar). Open this repository's folder in it and say:
+You are probably on speaking terms with an AI already. Put it to work. Open this repository's folder in an agent that can run shell commands on your computer (Claude Code, Codex CLI, Gemini CLI or similar) and say:
 
 > Use INSTALL_WITH_AI.md to install Shelf on my TV.
 
-[`INSTALL_WITH_AI.md`](INSTALL_WITH_AI.md) is written for an agent that knows nothing about Shelf. It explains what Shelf is, asks you for the TV's IP address, walks you through the few steps only you can do on the TV, then installs, checks and troubleshoots. It asks before it changes anything on the TV.
+[`INSTALL_WITH_AI.md`](INSTALL_WITH_AI.md) is written for an agent that has never heard of Shelf. It explains what Shelf is, asks for your TV's IP address, walks you through the few steps only a human holding a remote can do, then installs, checks and troubleshoots. It asks before it changes anything on your TV. Manners.
 
 ### By hand
+
+For people who read the manual before assembling the furniture:
 
 1. **Get the APK.** Check the repository's Releases page, if the project has one. Otherwise build it (see [Building](#building)): `./gradlew :app:assembleRelease` writes `app/build/outputs/apk/release/app-release.apk`. It is signed with the debug key, which is fine for installing it yourself.
 2. **Prepare the TV.**
@@ -92,6 +98,8 @@ On Windows, run the script in WSL or Git Bash, or run the same `adb` commands by
 
 ### Undo
 
+Changed your mind? No hard feelings. Mostly.
+
 ```sh
 ./scripts/install.sh <tv-ip> --undo
 ```
@@ -99,6 +107,8 @@ On Windows, run the script in WSL or Git Bash, or run the same `adb` commands by
 This re-enables the stock home screen, restores the previous screensaver and presses HOME. Shelf stays installed as an ordinary app. To remove it as well: `adb -s <tv-ip>:5555 uninstall dev.shelf.tv`. Nothing about this is irreversible, and you never need a factory reset.
 
 ## For developers
+
+Still here? Excellent. This is the part with fewer jokes and more `CompositingStrategy`.
 
 ### Stack
 
@@ -171,6 +181,6 @@ Read [`AGENTS.md`](AGENTS.md) first. It has the code map, the target device, and
 
 ## Disclaimer
 
-Shelf is an independent project. It is not affiliated with, endorsed by or sponsored by Plex or Sony. Plex is a trademark of Plex, Inc. Sony and BRAVIA are trademarks of Sony Group Corporation. Other names are the property of their owners. Movie and show artwork in the screenshots belongs to its rights holders and comes from the author's own library.
+The serious bit, delivered with a straight face. Shelf is an independent project. It is not affiliated with, endorsed by or sponsored by Plex or Sony. Plex is a trademark of Plex, Inc. Sony and BRAVIA are trademarks of Sony Group Corporation. Other names are the property of their owners. Movie and show artwork in the screenshots belongs to its rights holders and comes from the author's own library.
 
 Installing Shelf changes your TV's home screen and uses developer features of the TV. You do it at your own risk, although every step is reversible.
