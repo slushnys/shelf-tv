@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         debugHook(intent)
+        holdFirstFrameForCachedHome()
         setContent {
             // Lay out on a fixed 1280-wide canvas so the design is identical on every TV,
             // whatever density the manufacturer picked.
@@ -82,6 +83,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * The cached Home is decoded off the main thread; hold the first draw (at most
+     * [FIRST_FRAME_HOLD_MS]) until it is applied so Home never shows empty and then pops.
+     */
+    private fun holdFirstFrameForCachedHome() {
+        if (!vm.restoringSnapshot) return
+        val content = findViewById<android.view.View>(android.R.id.content)
+        val deadline = android.os.SystemClock.uptimeMillis() + FIRST_FRAME_HOLD_MS
+        var settledFrames = 0
+        content.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                // One extra frame after the apply: Compose recomposes on the next frame callback.
+                if (vm.restoringSnapshot) settledFrames = 0 else settledFrames++
+                if (settledFrames <= 1 && android.os.SystemClock.uptimeMillis() < deadline) return false
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
     }
 
     /** HOME pressed while we're already running: return to the top of Home. */
@@ -97,6 +118,10 @@ class MainActivity : ComponentActivity() {
             vm.focus.pending = dev.shelf.tv.ui.FocusMemory.DEFAULT
             vm.continueWatching.firstOrNull()?.let { vm.spotlight = it }
         }
+    }
+
+    private companion object {
+        const val FIRST_FRAME_HOLD_MS = 400L
     }
 }
 

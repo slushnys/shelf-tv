@@ -37,6 +37,9 @@ fi
 
 echo "Device: $(a shell getprop ro.product.model | tr -d '\r') / Android $(a shell getprop ro.build.version.release | tr -d '\r')"
 a install -r "$APK"
+# Sideloaded apps are only dexopted lazily (up to a day later): compile now so the first cold start is fast.
+echo "Compiling ahead-of-time (takes a moment)..."
+a shell cmd package compile -m speed -f dev.shelf.tv || echo "WARNING: ahead-of-time compile failed; the app still works, just starts slower at first."
 
 for p in "${STOCK[@]}"; do
   if installed "$p"; then a shell pm disable-user --user 0 "$p" >/dev/null && echo "disabled $p"; fi

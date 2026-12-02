@@ -87,7 +87,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Remembers the last focused tile per screen so Back lands where you left. */
     val focus = FocusMemory()
 
-    /** Bumped after every successful refresh so open screens can reload their data. */
+    /** Bumped after a refresh that changed the content, so open screens can reload their data. */
     var dataVersion by mutableStateOf(0); private set
 
 
@@ -145,6 +145,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     val server: PlexServer? get() = (plexState as? PlexState.Ready)?.server
 
     private var loadedOnce by mutableStateOf(false)
+
+    /**
+     * True from creation until the cached Home was read off the main thread and applied (or
+     * found unusable); MainActivity holds the first frame while this is set.
+     */
+    var restoringSnapshot = false; private set
+
+    /** What home.json currently holds, so an unchanged refresh doesn't rewrite it. */
+    private var savedSnapshot: dev.shelf.tv.data.HomeSnapshot? = null
 
     /** True once we know whether there is anything to continue watching. */
     val contentSettled: Boolean
@@ -210,15 +219,28 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Paint the last known home immediately; the network refresh replaces it moments later. */
     private fun restoreSnapshot() {
-        if (prefs.plexToken == null) return
-        val snap = cache.load() ?: return
-        val s = snap.server ?: return
-        continueWatching = snap.continueWatching
-        recent = snap.recent.map { LibraryShelf(it.section, it.items) }
-        sections = snap.sections
-        spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
-        plexState = PlexState.Ready(s)
-        loadedOnce = true
+        if (prefs.plexToken == null || !cache.exists()) return
+        restoringSnapshot = true
+        viewModelScope.launch {
+            try {
+                // Reading and decoding the file is the slow part: keep it off the main thread.
+                val snap = withContext(kotlinx.coroutines.Dispatchers.IO) { cache.load() }
+                val s = snap?.server ?: return@launch
+                // A connect/sign-out that finished meanwhile knows better than the file.
+                if (plexState is PlexState.Ready || prefs.plexToken == null) return@launch
+                savedSnapshot = snap
+                continueWatching = snap.continueWatching
+                recent = snap.recent.map { LibraryShelf(it.section, it.items) }
+                sections = snap.sections
+                spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
+                plexState = PlexState.Ready(s)
+                loadedOnce = true
+                // Root's ON_RESUME refresh bailed out while the server was unknown.
+                refresh()
+            } finally {
+                restoringSnapshot = false
+            }
+        }
     }
 
     // ---------------- plex auth ----------------
@@ -264,6 +286,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     // Token revoked or expired: ask to link again.
                     prefs.signOut()
                     cache.clear()
+                    savedSnapshot = null
                     plexState = PlexState.SignedOut
                     push(Screen.Login)
                 } else if (plexState !is PlexState.Ready) {
@@ -382,6 +405,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         connectJob?.cancel(); refreshJob?.cancel(); liveRefreshJob?.cancel()
         prefs.signOut()
         cache.clear()
+        savedSnapshot = null
         socket?.cancel(); socket = null; socketServerId = null
         continueWatching = emptyList(); recent = emptyList(); sections = emptyList(); servers = emptyList()
         spotlight = null
@@ -409,16 +433,22 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     Triple(cw.await(), secs, shelves.awaitAll())
                 }
                 if (server?.id != s.id) return@launch // signed out or switched server meanwhile
+                val newRecent = shelves.filter { it.items.isNotEmpty() }
+                val changed = cw != continueWatching || secs != sections || newRecent != recent
                 continueWatching = cw
                 if (secs != sections) libraryCache.clear()
                 sections = secs
-                recent = shelves.filter { it.items.isNotEmpty() }
+                recent = newRecent
                 val snap = dev.shelf.tv.data.HomeSnapshot(
                     s, continueWatching, recent.map { dev.shelf.tv.data.CachedShelf(it.section, it.items) }, sections,
                 )
-                launch(kotlinx.coroutines.Dispatchers.IO) { cache.save(snap) }
+                if (snap != savedSnapshot) {
+                    savedSnapshot = snap
+                    launch(kotlinx.coroutines.Dispatchers.IO) { cache.save(snap) }
+                }
                 loadedOnce = true
-                dataVersion++
+                // Open screens reload on this: only when Home actually changed.
+                if (changed) dataVersion++
                 // The tile acted on may be gone now; land on the row's first tile, not the top bar.
                 if (refocusAfterRefresh && screen == Screen.Home) focus.pending = FocusMemory.DEFAULT
                 refocusAfterRefresh = false
