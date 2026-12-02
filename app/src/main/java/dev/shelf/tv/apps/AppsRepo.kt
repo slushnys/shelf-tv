@@ -1,30 +1,67 @@
 package dev.shelf.tv.apps
 
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexServer
+import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * [banner] / [icon] are ready-to-draw bitmaps (rasterised off the main thread by [AppsRepo]).
+ * Equality is by content, with bitmaps by identity (the repo hands out the same instances until a
+ * package changes), so an unchanged reload does not recompose the tiles.
+ */
 data class TvApp(
     val packageName: String,
     val label: String,
-    val banner: Drawable?,
-    val icon: Drawable?,
+    val banner: ImageBitmap?,
+    val icon: ImageBitmap?,
     val launchIntent: Intent,
     val isInput: Boolean = false,
-)
+) {
+    override fun equals(other: Any?): Boolean = other is TvApp &&
+        packageName == other.packageName && label == other.label && isInput == other.isInput &&
+        banner === other.banner && icon === other.icon && launchIntent.filterEquals(other.launchIntent)
+
+    override fun hashCode(): Int = 31 * packageName.hashCode() + label.hashCode()
+}
 
 class AppsRepo(private val context: Context) {
     private val pm: PackageManager = context.packageManager
 
+    private var cachedEpoch = -1
+    private var cachedApps: List<TvApp> = emptyList()
+    private val inputIcons = HashMap<String, ImageBitmap?>()
+
+    /**
+     * Blocking: call off the main thread. The package scan (labels, icons, banners, rasterising)
+     * only reruns when a package was added/removed/changed since the last call; HDMI inputs are
+     * cheap and re-read every time.
+     */
+    @Synchronized
     fun installedApps(): List<TvApp> {
+        val epoch = packageEpoch.get()
+        if (epoch != cachedEpoch || cachedApps.isEmpty()) {
+            cachedApps = scanPackages()
+            cachedEpoch = epoch
+        }
+        return cachedApps + hdmiInputs()
+    }
+
+    private fun scanPackages(): List<TvApp> {
         val tv = query(Intent.CATEGORY_LEANBACK_LAUNCHER)
         val phone = query(Intent.CATEGORY_LAUNCHER)
         val byPkg = LinkedHashMap<String, Pair<ResolveInfo, String>>()
@@ -41,12 +78,15 @@ class AppsRepo(private val context: Context) {
             TvApp(
                 packageName = ai.packageName,
                 label = ri.loadLabel(pm).toString(),
-                banner = runCatching { ai.loadBanner(pm) ?: ai.applicationInfo.loadBanner(pm) }.getOrNull(),
-                icon = runCatching { ri.loadIcon(pm) }.getOrNull(),
+                banner = raster(runCatching { ai.loadBanner(pm) ?: ai.applicationInfo.loadBanner(pm) }.getOrNull(), 480, 270),
+                icon = raster(runCatching { ri.loadIcon(pm) }.getOrNull(), 192, 192),
                 launchIntent = intent,
             )
-        }.sortedBy { it.label.lowercase() } + hdmiInputs()
+        }.sortedBy { it.label.lowercase() }
     }
+
+    private fun raster(d: Drawable?, w: Int, h: Int): ImageBitmap? =
+        runCatching { d?.toBitmap(w, h)?.asImageBitmap() }.getOrNull()
 
     private fun query(category: String): List<ResolveInfo> =
         pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
@@ -71,7 +111,7 @@ class AppsRepo(private val context: Context) {
                     packageName = INPUT_PREFIX + info.id,
                     label = label,
                     banner = null,
-                    icon = runCatching { info.loadIcon(context) }.getOrNull(),
+                    icon = inputIcons.getOrPut(info.id + "|" + label) { raster(runCatching { info.loadIcon(context) }.getOrNull(), 192, 192) },
                     launchIntent = Intent(
                         Intent.ACTION_VIEW,
                         android.media.tv.TvContract.buildChannelUriForPassthroughInput(info.id),
@@ -109,6 +149,24 @@ class AppsRepo(private val context: Context) {
     }
 
     companion object {
+        /** Bumped by [watchPackages] on any package add/remove/change. */
+        private val packageEpoch = AtomicInteger()
+
+        /** Process-lifetime watcher (call once from the Application): marks the app list stale. */
+        fun watchPackages(context: Context) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) { packageEpoch.incrementAndGet() }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_CHANGED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+
         const val PLEX_PKG = "com.plexapp.android"
         const val INPUT_PREFIX = "input:"
 

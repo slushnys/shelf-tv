@@ -2,10 +2,38 @@
 
 package dev.shelf.tv.ui
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.drawable.BitmapDrawable
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.animation.core.animate
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import coil.imageLoader
+import coil.request.SuccessResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.animation.core.RepeatMode
@@ -48,11 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -70,7 +94,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusRestorer
@@ -87,9 +110,7 @@ import coil.request.ImageRequest
 import dev.shelf.tv.apps.TvApp
 import dev.shelf.tv.plex.PlexItem
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 // ---------------------------------------------------------------- tokens
 
@@ -108,75 +129,178 @@ object Tok {
 
 // ---------------------------------------------------------------- backdrop
 
+private const val FADE_MS = 500
+private const val MAX_LAYERS = 3
+
+/** What the debounced backdrop wants to show: the art url and the tiny url its scrim colour comes from. */
+private data class BackdropArt(val url: String?, val tintUrl: String?)
+
+/** One decoded art image; [image] null = plain black. [alpha] is frozen when a newer fade interrupts this one. */
+private class ArtLayer(val image: ImageBitmap?, val alpha: Float = 1f)
+
+/**
+ * Everything the backdrop draws, held so the draw phase is the only reader: art layers and the
+ * scrim change without recomposing, and each fade runs as one explicit float (no offscreen layer).
+ * All writes happen on the main thread and never suspend between related fields.
+ */
+@Stable
+private class BackdropStage(dim: Float) {
+    /** What the stage last committed; null until the first art arrives. */
+    var shown: BackdropArt? = null
+    var tint: Color = Color.Black
+    var dim: Float = dim
+
+    /** Older layers still visible under [top] while it fades in (empty once settled). */
+    var base by mutableStateOf<List<ArtLayer>>(emptyList())
+    var top by mutableStateOf<ArtLayer?>(null)
+    var artP by mutableFloatStateOf(1f)
+
+    var scrim by mutableStateOf(scrimBitmap(Color.Black, dim))
+    var scrimFrom by mutableStateOf(scrim)
+    var scrimP by mutableFloatStateOf(1f)
+
+    private var artJob: Job? = null
+    private var scrimJob: Job? = null
+
+    /** New art and its scrim start fading on the same frame. */
+    fun show(scope: CoroutineScope, art: ArtLayer, scrim: ImageBitmap, tint: Color, dim: Float) {
+        this.tint = tint; this.dim = dim
+        fadeArt(scope, art)
+        fadeScrim(scope, scrim)
+    }
+
+    fun fadeArt(scope: CoroutineScope, next: ArtLayer) {
+        artJob?.cancel()
+        // Fold the fade in flight into the layers below: an interrupted fade continues from what
+        // is on screen instead of snapping.
+        top?.let { t ->
+            val p = artP
+            val kept = if (p >= 1f) listOf(ArtLayer(t.image)) else base + ArtLayer(t.image, p)
+            base = if (kept.size > MAX_LAYERS) kept.drop(1).let { listOf(ArtLayer(it[0].image)) + it.drop(1) } else kept
+        }
+        top = next
+        artP = 0f
+        artJob = scope.launch {
+            animate(0f, 1f, animationSpec = tween(FADE_MS, easing = Glide)) { v, _ -> artP = v }
+            base = emptyList()
+        }
+    }
+
+    fun fadeScrim(scope: CoroutineScope, next: ImageBitmap) {
+        scrimJob?.cancel()
+        scrimFrom = scrim
+        scrim = next
+        scrimP = 0f
+        scrimJob = scope.launch {
+            animate(0f, 1f, animationSpec = tween(FADE_MS, easing = Glide)) { v, _ -> scrimP = v }
+        }
+    }
+}
+
 /**
  * Full-screen art that slowly follows focus, with Apple-TV-style scrims tinted by the
  * artwork's own colour, and an optional muted trailer fading in on top of the still.
- */
-/**
+ *
+ * A new image is decoded in memory at screen size first and only then cross-faded in, together
+ * with its scrim colour, so the screen never dips to black while art loads.
  * [tintUrl]: a tiny transcode of the same artwork (e.g. 64×36) used only to pick the scrim colour,
  * so the colour never costs a second full-size download. Null = derive from [url].
  */
 @Composable
 fun Backdrop(url: String?, dim: Float = 0f, trailer: String? = null, tintUrl: String? = null) {
-    // Debounce so fast scrolling doesn't thrash image loads.
-    var shown by remember { mutableStateOf(url) }
-    LaunchedEffect(url) { delay(220); shown = url }
-    var tint by remember { mutableStateOf(Color.Black) }
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val stage = remember { BackdropStage(dim) }
+    val latestTint by rememberUpdatedState(tintUrl)
 
-    LaunchedEffect(shown) {
-        val u = shown ?: return@LaunchedEffect
-        // Tiny software decode just for the colour; the visible image stays a GPU bitmap.
-        val req = ImageRequest.Builder(ctx).data(u).size(48, 27).allowHardware(false).build()
-        val bmp = (coil.Coil.imageLoader(ctx).execute(req).drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-        if (bmp != null) {
-            val c = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { artworkTint(bmp) }
-            tint = c
+    // Debounce so fast scrolling doesn't thrash image loads.
+    var shown by remember { mutableStateOf(BackdropArt(url, tintUrl)) }
+    LaunchedEffect(url) { delay(220); shown = BackdropArt(url, latestTint) }
+
+    LaunchedEffect(shown, dim) {
+        if (shown != stage.shown) {
+            val u = shown.url
+            if (u == null) {
+                if (stage.top != null) stage.fadeArt(scope, ArtLayer(null))
+                stage.shown = shown
+                return@LaunchedEffect
+            }
+            val (art, tint) = coroutineScope {
+                val tinted = shown.tintUrl?.let { t -> async { loadTint(ctx, t) } }
+                val art = loadArt(ctx, u) ?: return@coroutineScope null to null
+                // Without a tiny transcode the art is on disk by now, so this is a small local decode.
+                art to (if (tinted != null) tinted.await() else loadTint(ctx, u))
+            }
+            if (art == null) return@LaunchedEffect // keep what is on screen: never dip on a failed load
+            val c = tint ?: stage.tint
+            val scrim = withContext(Dispatchers.Default) { scrimBitmap(c, dim) }
+            stage.show(scope, ArtLayer(art), scrim, c, dim)
+            stage.shown = shown
+        } else if (dim != stage.dim) {
+            val scrim = withContext(Dispatchers.Default) { scrimBitmap(stage.tint, dim) }
+            stage.dim = dim
+            stage.fadeScrim(scope, scrim)
         }
     }
 
     Box(Modifier.fillMaxSize()) {
-        // Cached layer: the artwork is rasterised once and then just blitted each frame
-        // (this TV's GPU can't afford to repaint full-screen layers on every focus move).
-        Box(Modifier.fillMaxSize()) {
-            Crossfade(targetState = shown, animationSpec = tween(450), label = "backdrop") { u ->
-                if (u != null) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(ctx).data(u).crossfade(false).build(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.TopEnd,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                val p = stage.artP
+                if (p < 1f) stage.base.forEach { drawArt(it.image, it.alpha) }
+                stage.top?.let { drawArt(it.image, p) }
             }
-        }
-        if (trailer != null) TrailerVideo(trailer, Modifier.fillMaxSize())
+        )
+        if (trailer != null) TrailerVideo(trailer, Modifier.fillMaxSize(), still = { stage.top?.image })
         // Both scrims baked into one tiny bitmap and stretched: a single full-screen draw
         // instead of two gradient fills (fill-rate is the bottleneck on this TV's GPU).
         // Built once per colour; the old one dissolves into the new one in the draw phase only
         // (no per-frame bitmap rebuild, no recomposition, no offscreen layer).
-        val scrim = remember(tint, dim) { scrimBitmap(tint, dim) }
-        val prev = remember { arrayOf(scrim) }
-        val mix = remember { androidx.compose.animation.core.Animatable(1f) }
-        var from by remember { mutableStateOf(scrim) }
-        LaunchedEffect(scrim) {
-            if (prev[0] === scrim) return@LaunchedEffect
-            from = prev[0]; prev[0] = scrim
-            mix.snapTo(0f)
-            mix.animateTo(1f, tween(600))
-        }
         Box(
             Modifier.fillMaxSize().drawBehind {
-                val dst = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt())
-                // Until the effect has started the dissolve, keep showing the old scrim (no 1-frame flash).
-                val pending = prev[0] !== scrim
-                val p = if (pending) 0f else mix.value
-                if (p < 1f) drawImage(if (pending) prev[0] else from, dstSize = dst, filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
-                drawImage(scrim, dstSize = dst, alpha = if (p < 1f) p else 1f, filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
+                val dst = IntSize(size.width.toInt(), size.height.toInt())
+                val p = stage.scrimP
+                // The old scrim lingers (1 - p^4) so the combined darkness stays level and nothing pops at the end.
+                if (p < 1f) drawImage(stage.scrimFrom, dstSize = dst, alpha = 1f - p * p * p * p, filterQuality = FilterQuality.Low)
+                drawImage(stage.scrim, dstSize = dst, alpha = p, filterQuality = FilterQuality.Low)
             }
         )
     }
+}
+
+private fun DrawScope.drawArt(image: ImageBitmap?, alpha: Float) {
+    if (alpha <= 0f) return
+    if (image == null) drawRect(Color.Black, alpha = alpha) else drawCropped(image, alpha)
+}
+
+/** ContentScale.Crop with Alignment.TopEnd, drawn straight from the bitmap (no layer, no extra node). */
+private fun DrawScope.drawCropped(image: ImageBitmap, alpha: Float) {
+    val iw = image.width; val ih = image.height
+    val scale = maxOf(size.width / iw, size.height / ih)
+    val sw = (size.width / scale).roundToInt().coerceIn(1, iw)
+    val sh = (size.height / scale).roundToInt().coerceIn(1, ih)
+    drawImage(
+        image,
+        srcOffset = IntOffset(iw - sw, 0),
+        srcSize = IntSize(sw, sh),
+        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+        alpha = alpha,
+        filterQuality = FilterQuality.Low,
+    )
+}
+
+/** Art decoded at screen size into memory (hardware bitmap, already a GPU texture); null on failure. */
+private suspend fun loadArt(ctx: Context, url: String): ImageBitmap? {
+    val dm = ctx.resources.displayMetrics
+    val req = ImageRequest.Builder(ctx).data(url).size(dm.widthPixels, dm.heightPixels).build()
+    return ((ctx.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+}
+
+/** Scrim colour from a tiny software decode (the visible image stays a GPU bitmap); null on failure. */
+private suspend fun loadTint(ctx: Context, url: String): Color? {
+    val req = ImageRequest.Builder(ctx).data(url).size(48, 27).allowHardware(false).build()
+    val bmp = ((ctx.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return null
+    return withContext(Dispatchers.Default) { artworkTint(bmp) }
 }
 
 /** 96×54 premultiplied scrim: left-to-right and top-to-bottom darkening, tinted by the art. */
@@ -230,39 +354,60 @@ private fun artworkTint(bmp: android.graphics.Bitmap): Color {
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
-/** Muted, looping-free background video that fades in once the first frame renders. */
+/**
+ * Muted, looping-free background video. PlayerView's SurfaceView ignores Compose alpha, so the
+ * fade is a still ([still], the art underneath) drawn above the video: opaque until the first
+ * frame renders, then dissolving away; it comes back when the trailer ends.
+ */
 @Composable
-fun TrailerVideo(url: String, modifier: Modifier = Modifier) {
+fun TrailerVideo(url: String, modifier: Modifier = Modifier, still: (() -> ImageBitmap?)? = null) {
     val ctx = LocalContext.current
-    var visible by remember(url) { mutableStateOf(false) }
-    val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(1200), label = "trailerAlpha")
+    var playing by remember(url) { mutableStateOf(false) }
+    val reveal = animateFloatAsState(if (playing) 1f else 0f, tween(1200), label = "trailerReveal")
     val player = remember(url) {
         androidx.media3.exoplayer.ExoPlayer.Builder(ctx).build().apply {
             volume = 0f
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
             setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
             addListener(object : androidx.media3.common.Player.Listener {
-                override fun onRenderedFirstFrame() { visible = true }
+                override fun onRenderedFirstFrame() { playing = true }
                 override fun onPlaybackStateChanged(state: Int) {
-                    if (state == androidx.media3.common.Player.STATE_ENDED) visible = false
+                    if (state == androidx.media3.common.Player.STATE_ENDED) playing = false
                 }
             })
             prepare()
             playWhenReady = true
         }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
-    androidx.compose.ui.viewinterop.AndroidView(
-        factory = { c ->
-            androidx.media3.ui.PlayerView(c).apply {
-                useController = false
-                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                this.player = player
-            }
-        },
-        modifier = modifier.graphicsLayer { this.alpha = alpha },
-    )
+    DisposableEffect(player) {
+        onDispose {
+            // This runs on a D-pad press / Play / app launch, and release() blocks the main thread
+            // up to 500 ms: stop() hands the teardown to the playback thread, release() follows later.
+            player.stop()
+            Handler(Looper.getMainLooper()).postDelayed({ player.release() }, 1500)
+        }
+    }
+    Box(modifier) {
+        androidx.compose.ui.viewinterop.AndroidView(
+            factory = { c ->
+                androidx.media3.ui.PlayerView(c).apply {
+                    useController = false
+                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    this.player = player
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (still != null) {
+            Box(
+                Modifier.fillMaxSize().drawBehind {
+                    val a = 1f - reveal.value
+                    if (a > 0f) still()?.let { drawCropped(it, a) }
+                }
+            )
+        }
+    }
 }
 
 // ---------------------------------------------------------------- top bar
@@ -370,13 +515,29 @@ fun Pill(
 
 @Composable
 fun Clock(modifier: Modifier = Modifier) {
-    val fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    var now by remember { mutableStateOf(fmt.format(Date())) }
-    LaunchedEffect(Unit) {
-        while (true) { now = fmt.format(Date()); delay(5_000) }
+    val ctx = LocalContext.current
+    var now by remember { mutableStateOf(clockText(ctx)) }
+    // The system ticks exactly on each minute boundary; a time/zone change or coming back from
+    // Settings (12/24-hour switch) refreshes it too.
+    DisposableEffect(ctx) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) { now = clockText(c) }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ctx.registerReceiver(receiver, filter)
+        onDispose { ctx.unregisterReceiver(receiver) }
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { now = clockText(ctx) }
     Text(now, modifier = modifier, color = Tok.Text, fontSize = 22.sp, fontWeight = FontWeight.Medium)
 }
+
+/** Current time in the system's 12/24-hour style and locale. */
+fun clockText(context: Context): String =
+    android.text.format.DateFormat.getTimeFormat(context).format(Date())
 
 // ---------------------------------------------------------------- rows
 
@@ -410,6 +571,8 @@ fun ShelfRow(
     }
 }
 
+private val progressScrim = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)))
+
 private val focusBorder = Border(BorderStroke(2.dp, Color.White.copy(alpha = 0.9f)), inset = 0.dp, shape = Tok.CardShape)
 
 @Composable
@@ -424,20 +587,16 @@ fun ContinueCard(
     onFocus: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onLaunch: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val tilt = rememberTilt(focused)
-    val bounds = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
     Column(Modifier.width(300.dp)) {
         Card(
-            onClick = { bounds[0]?.let { b -> onLaunch?.invoke(b) }; onClick() },
+            onClick = onClick,
             onLongClick = onLongClick,
             modifier = modifier
                 .width(300.dp)
                 .height(169.dp)
-                .onGloballyPositioned { c -> bounds[0] = c.boundsInRoot() }
-                .tilt(tilt)
                 .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() },
             shape = CardDefaults.shape(Tok.CardShape),
             colors = cardColors(),
@@ -457,7 +616,7 @@ fun ContinueCard(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .height(48.dp)
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))))
+                            .background(progressScrim)
                     )
                     ProgressBar(
                         item.progress,
@@ -495,20 +654,17 @@ fun PosterCard(
     onFocus: () -> Unit,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    onLaunch: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
 ) {
-    val bounds = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
     val sized = if (width != null) Modifier.width(width).height(width * 1.5f)
     else Modifier.fillMaxWidth().aspectRatio(2f / 3f)
     var focused by remember { mutableStateOf(false) }
+    var failed by remember(imageUrl) { mutableStateOf(false) }
     val tilt = rememberTilt(focused)
     Card(
-        onClick = { bounds[0]?.let { b -> onLaunch?.invoke(b) }; onClick() },
+        onClick = onClick,
         onLongClick = onLongClick,
         modifier = modifier
             .then(sized)
-            .onGloballyPositioned { c -> bounds[0] = c.boundsInRoot() }
-            .tilt(tilt)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() },
         shape = CardDefaults.shape(Tok.CardShape),
         colors = cardColors(),
@@ -516,16 +672,20 @@ fun PosterCard(
         border = CardDefaults.border(focusedBorder = focusBorder),
     ) {
         Box(Modifier.fillMaxSize().sheen(tilt)) {
-            Text(
-                item.title,
-                modifier = Modifier.align(Alignment.Center).padding(12.dp),
-                color = Tok.Text3,
-                fontSize = 14.sp,
-            )
+            // Title stands in for the art only when there is none (or it failed to load).
+            if (imageUrl == null || failed) {
+                Text(
+                    item.title,
+                    modifier = Modifier.align(Alignment.Center).padding(12.dp),
+                    color = Tok.Text3,
+                    fontSize = 14.sp,
+                )
+            }
             AsyncImage(
                 model = imageUrl,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
+                onError = { failed = true },
                 modifier = Modifier.fillMaxSize(),
             )
             when {
@@ -542,12 +702,13 @@ fun PosterCard(
     }
 }
 
+private val Scrim70 = Color.Black.copy(alpha = 0.7f)
+
 @Composable
 fun Badge(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier
-            .clip(RoundedCornerShape(50))
-            .background(Color.Black.copy(alpha = 0.7f))
+            .drawBehind { drawRoundRect(Scrim70, cornerRadius = CornerRadius(size.height / 2f)) }
             .padding(horizontal = 9.dp, vertical = 3.dp)
     ) {
         Text(text, color = Tok.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -557,7 +718,7 @@ fun Badge(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun WatchedMark(modifier: Modifier = Modifier) {
     Box(
-        modifier.size(24.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.7f)),
+        modifier.size(24.dp).drawBehind { drawCircle(Scrim70) },
         contentAlignment = Alignment.Center,
     ) {
         Icon(Icons.Filled.Check, contentDescription = "Watched", tint = Tok.Text, modifier = Modifier.size(16.dp))
@@ -570,36 +731,15 @@ fun ProgressBar(progress: Float, modifier: Modifier = Modifier) {
         modifier
             .fillMaxWidth()
             .height(4.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.3f))
-    ) {
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(progress.coerceIn(0.02f, 1f))
-                .clip(RoundedCornerShape(50))
-                .background(Color.White)
-        )
-    }
+            .drawBehind {
+                val r = CornerRadius(size.height / 2f)
+                drawRoundRect(Color.White.copy(alpha = 0.3f), cornerRadius = r)
+                drawRoundRect(Color.White, size = Size(size.width * progress.coerceIn(0.02f, 1f), size.height), cornerRadius = r)
+            }
+    )
 }
 
 // ---------------------------------------------------------------- apps
-
-private val bannerCache = HashMap<String, ImageBitmap?>()
-
-@Composable
-private fun bannerFor(app: TvApp): ImageBitmap? = remember(app.packageName) {
-    bannerCache.getOrPut(app.packageName) {
-        runCatching { app.banner?.toBitmap(480, 270)?.asImageBitmap() }.getOrNull()
-    }
-}
-
-@Composable
-private fun iconFor(app: TvApp): ImageBitmap? = remember(app.packageName + "#icon") {
-    bannerCache.getOrPut(app.packageName + "#icon") {
-        runCatching { app.icon?.toBitmap(192, 192)?.asImageBitmap() }.getOrNull()
-    }
-}
 
 /**
  * App tile. Long-press enters "move mode" (tile wiggles): ←/→ reorder, OK or Back to finish.
@@ -620,10 +760,11 @@ fun AppTile(
     var focused by remember { mutableStateOf(false) }
     var okArmed by remember { mutableStateOf(false) }
     val tilt = rememberTilt(focused && !moving)
+    // Held as State and read in the layer block: the wiggle never recomposes the tile.
     val wiggle = if (moving) {
         val t = rememberInfiniteTransition(label = "wiggle")
-        t.animateFloat(-1.4f, 1.4f, infiniteRepeatable(tween(130), RepeatMode.Reverse), label = "rot").value
-    } else 0f
+        t.animateFloat(-1.4f, 1.4f, infiniteRepeatable(tween(130), RepeatMode.Reverse), label = "rot")
+    } else null
     Column(Modifier.width(200.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Card(
             onClick = { if (!moving) onClick() },
@@ -631,8 +772,7 @@ fun AppTile(
             modifier = modifier
                 .width(200.dp)
                 .height(112.dp)
-                .rotate(wiggle)
-                .tilt(tilt)
+                .then(if (wiggle != null) Modifier.graphicsLayer { rotationZ = wiggle.value } else Modifier)
                 .onFocusChanged { focused = it.isFocused }
                 .onPreviewKeyEvent { e ->
                     if (!moving) { okArmed = false; return@onPreviewKeyEvent false }
@@ -657,7 +797,7 @@ fun AppTile(
             border = CardDefaults.border(focusedBorder = focusBorder),
         ) {
             Box(Modifier.fillMaxSize().sheen(tilt)) {
-                val banner = bannerFor(app)
+                val banner = app.banner
                 if (banner != null) {
                     Image(banner, app.label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
@@ -667,7 +807,7 @@ fun AppTile(
                         ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val icon = iconFor(app)
+                        val icon = app.icon
                         if (app.isInput) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 if (icon != null) Image(icon, null, Modifier.size(34.dp))
@@ -685,8 +825,7 @@ fun AppTile(
                             .align(Alignment.TopEnd)
                             .padding(8.dp)
                             .size(26.dp)
-                            .clip(CircleShape)
-                            .background(if (checked) Color.White else Color.Black.copy(alpha = 0.5f)),
+                            .drawBehind { drawCircle(if (checked) Color.White else Color.Black.copy(alpha = 0.5f)) },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (checked) Icon(Icons.Filled.Check, null, tint = Color.Black, modifier = Modifier.size(18.dp))
