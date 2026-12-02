@@ -1,0 +1,314 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+
+package dev.shelf.tv.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.delay
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Card
+import androidx.tv.material3.CardDefaults
+import androidx.tv.material3.Text
+import coil.compose.AsyncImage
+import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.plex.qualityBadges
+
+@Composable
+fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
+    // Start from the tile's data so the header is on screen from the very first frame.
+    var item by remember(ratingKey) { mutableStateOf(vm.seedFor(ratingKey)) }
+    // Everything below the title/rating rises in, staggered, as the page "grows" out of Home.
+    val reveal = remember(ratingKey) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(ratingKey) { delay(90); reveal.animateTo(1f, androidx.compose.animation.core.tween(900, easing = Glide)) }
+    fun Modifier.rise(i: Int) = this.graphicsLayer {
+        val t = (reveal.value * 1.8f - i * 0.16f).coerceIn(0f, 1f)
+        alpha = t
+        translationY = (1f - t) * 24.dp.toPx()
+    }
+    var seasons by remember(ratingKey) { mutableStateOf<List<PlexItem>>(emptyList()) }
+    var season by remember(ratingKey) { mutableStateOf<PlexItem?>(null) }
+    var episodes by remember(ratingKey) { mutableStateOf<List<PlexItem>?>(null) }
+    var focusedEp by remember(ratingKey) { mutableStateOf<PlexItem?>(null) }
+    var failed by remember(ratingKey) { mutableStateOf(false) }
+    val mem = vm.focus
+    val seasonFR = remember(ratingKey) { FocusRequester() }
+    val episodeFR = remember(ratingKey) { FocusRequester() }
+    // A FocusRequester that isn't attached throws when used as a restore fallback.
+    val seasonAttached = remember(ratingKey) { booleanArrayOf(false) }
+    val episodeAttached = remember(ratingKey) { booleanArrayOf(false) }
+    val seasonRow = androidx.compose.foundation.lazy.rememberLazyListState()
+
+    LaunchedEffect(ratingKey, vm.dataVersion) {
+        val loaded = runCatching { vm.loadItem(ratingKey) }.getOrNull()
+        if (loaded == null) { if (item == null) failed = true; return@LaunchedEffect }
+        item = loaded
+        vm.spotlight = loaded
+        if (loaded.isShow) {
+            val s = runCatching { vm.loadChildren(ratingKey) }.getOrDefault(emptyList()).filter { it.isSeason }
+            seasons = s
+            val next = loaded.onDeck?.metadata?.firstOrNull()
+            season = s.firstOrNull { it.ratingKey == season?.ratingKey }
+                ?: s.firstOrNull { it.index == next?.parentIndex }
+                ?: s.firstOrNull { !it.watched && (it.index ?: 0) > 0 }
+                ?: s.firstOrNull()
+        }
+    }
+    LaunchedEffect(season?.ratingKey, vm.dataVersion) {
+        val s = season ?: return@LaunchedEffect
+        if (episodes?.firstOrNull()?.parentRatingKey != s.ratingKey) episodes = null
+        episodes = loadOrNull { vm.loadChildren(s.ratingKey) } ?: emptyList()
+    }
+
+    val it = item
+    if (it == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(if (failed) "Couldn't load this title." else "", color = Tok.Text2, fontSize = 18.sp)
+        }
+        return
+    }
+
+    val next: PlexItem? = when {
+        it.isShow -> it.onDeck?.metadata?.firstOrNull()
+            ?: episodes?.firstOrNull { e -> !e.watched }
+            ?: episodes?.firstOrNull()
+        else -> it
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides CalmScroll) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
+        item("info") {
+            // Same position, size and spacing as the Home header, so title + rating don't move.
+            Column(Modifier.padding(start = Tok.Edge, top = TOP_BAR_HEIGHT + HERO_TOP, end = Tok.Edge).width(640.dp)) {
+                TitleArt(it.title, vm.logo(it), 44.sp, logoHeight = 104.dp)
+                Spacer(Modifier.height(8.dp))
+                MetaRow(vm.imdb(it), metaLine(it))
+                val badges = (if (it.isShow) next?.qualityBadges() else it.qualityBadges()).orEmpty()
+                if (badges.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.rise(0)) { QualityBadges(badges) }
+                }
+                it.tagline?.takeIf { t -> t.isNotBlank() }?.let { t ->
+                    Spacer(Modifier.height(14.dp))
+                    Text(t, modifier = Modifier.rise(1), color = Tok.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                }
+                it.summary?.takeIf { s -> s.isNotBlank() }?.let { s ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(s, modifier = Modifier.rise(1), color = Tok.Text2, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                }
+                val credits = listOfNotNull(
+                    it.roles.take(4).joinToString(", ") { r -> r.tag }.takeIf { s -> s.isNotBlank() }?.let { s -> "Starring $s" },
+                    it.directors.take(2).joinToString(", ") { d -> d.tag }.takeIf { s -> s.isNotBlank() }?.let { s -> "Directed by $s" },
+                )
+                if (credits.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    credits.forEach { c -> Text(c, modifier = Modifier.rise(2), color = Tok.Text3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+                Spacer(Modifier.height(26.dp))
+                Row(modifier = Modifier.rise(3), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (next != null) {
+                        val resume = (next.viewOffset ?: 0L) > 0L
+                        val label = buildString {
+                            append(if (resume) "Resume" else "Play")
+                            next.episodeLabel?.let { l -> append("  $l") }
+                        }
+                        ActionButton(
+                            label,
+                            Modifier.remembersFocus("play", mem, isDefault = true),
+                            primary = true,
+                            icon = Icons.Filled.PlayArrow,
+                        ) { vm.play(next) }
+                        if (resume) {
+                            ActionButton("Start Over", Modifier.remembersFocus("restart", mem)) { vm.play(next, fromStart = true) }
+                        }
+                    }
+                    if (it.isMovie || it.isShow) {
+                        ActionButton(
+                            if (it.watched) "Mark Unwatched" else "Mark Watched",
+                            Modifier.remembersFocus("watched", mem),
+                        ) { vm.menuActions(it).firstOrNull { a -> a.label.startsWith("Mark") }?.run?.invoke() }
+                    }
+                    if (next != null && (next.viewOffset ?: 0L) > 0L) {
+                        Box(Modifier.width(220.dp)) {
+                            Column {
+                                ProgressBar(next.progress, Modifier.width(220.dp))
+                                Spacer(Modifier.height(6.dp))
+                                Text(remaining(next) ?: "", color = Tok.Text2, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (it.isShow && seasons.size > 1) {
+            item("seasons") {
+                LaunchedEffect(season?.ratingKey, seasons) {
+                    val idx = seasons.indexOfFirst { x -> x.ratingKey == season?.ratingKey }
+                    if (idx >= 0 && seasonRow.layoutInfo.visibleItemsInfo.none { v -> v.index == idx }) seasonRow.scrollToItem(idx)
+                }
+                LazyRow(
+                    state = seasonRow,
+                    modifier = Modifier.rise(4).padding(top = 40.dp).focusRestorer { if (seasonAttached[0]) seasonFR else FocusRequester.Default },
+                    contentPadding = PaddingValues(horizontal = Tok.Edge),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(seasons, key = { s -> "s" + s.ratingKey }) { s ->
+                        val sel = s.ratingKey == season?.ratingKey
+                        Pill(
+                            s.title,
+                            selected = sel,
+                            modifier = Modifier
+                                .then(if (sel) Modifier.focusRequester(seasonFR).attachedFlag(seasonAttached) else Modifier)
+                                .remembersFocus("s" + s.ratingKey, mem)
+                                .onFocusChanged { f -> if (f.isFocused) season = s },
+                        ) { season = s }
+                    }
+                }
+            }
+        }
+
+        if (it.isShow) {
+            item("episodes") {
+                val rowState = rememberLazyListState()
+                LaunchedEffect(episodes, next?.ratingKey) {
+                    val idx = episodes?.indexOfFirst { e -> e.ratingKey == next?.ratingKey } ?: -1
+                    if (idx > 0) rowState.scrollToItem(idx)
+                }
+                Column(Modifier.rise(5).padding(top = if (seasons.size > 1) 8.dp else 40.dp)) {
+                    LazyRow(
+                        state = rowState,
+                        modifier = Modifier.focusRestorer { if (episodeAttached[0]) episodeFR else FocusRequester.Default },
+                        contentPadding = PaddingValues(horizontal = Tok.Edge, vertical = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    ) {
+                        val eps = episodes ?: emptyList()
+                        val entry = eps.firstOrNull { e -> e.ratingKey == next?.ratingKey } ?: eps.firstOrNull()
+                        items(eps, key = { e -> "e" + e.ratingKey }) { e ->
+                            EpisodeCard(
+                                e,
+                                vm.image(e.thumb, 560, 316),
+                                Modifier
+                                    .then(if (e == entry) Modifier.focusRequester(episodeFR).attachedFlag(episodeAttached) else Modifier)
+                                    .remembersFocus("e" + e.ratingKey, mem),
+                                onFocus = { focusedEp = e },
+                                onClick = { vm.play(e) },
+                                onLongClick = { vm.menuFor = e },
+                            )
+                        }
+                    }
+                    val f = focusedEp
+                    if (f != null && f.parentRatingKey == season?.ratingKey && !f.summary.isNullOrBlank()) {
+                        Text(
+                            f.summary,
+                            modifier = Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).width(760.dp),
+                            color = Tok.Text2,
+                            fontSize = 15.sp,
+                            lineHeight = 21.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun EpisodeCard(
+    e: PlexItem,
+    imageUrl: String?,
+    modifier: Modifier,
+    onFocus: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val tilt = rememberTilt(focused)
+    Column(Modifier.width(280.dp)) {
+        Card(
+            onClick = onClick,
+            onLongClick = onLongClick,
+            modifier = modifier
+                .width(280.dp)
+                .height(158.dp)
+                .tilt(tilt)
+                .onFocusChanged { f -> focused = f.isFocused; if (f.isFocused) onFocus() },
+            shape = CardDefaults.shape(Tok.CardShape),
+            colors = CardDefaults.colors(containerColor = Tok.Card, focusedContainerColor = Tok.Card),
+            scale = CardDefaults.scale(focusedScale = 1.08f, pressedScale = 0.95f),
+            border = CardDefaults.border(
+                focusedBorder = androidx.tv.material3.Border(
+                    androidx.compose.foundation.BorderStroke(2.dp, Color.White.copy(alpha = 0.9f)),
+                    shape = Tok.CardShape,
+                )
+            ),
+        ) {
+            Box(Modifier.fillMaxSize().sheen(tilt)) {
+                AsyncImage(imageUrl, e.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                if (e.watched) WatchedMark(Modifier.align(Alignment.TopEnd).padding(8.dp))
+                if (e.progress > 0f) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(40.dp)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
+                    )
+                    ProgressBar(e.progress, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "${e.index ?: ""}. ${e.title}",
+            color = if (focused) Tok.Text else Tok.Text2,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(remaining(e) ?: "", color = Tok.Text3, fontSize = 13.sp)
+    }
+}
+
+/** Tracks whether this node is currently in the layout tree (set on placement, cleared on dispose). */
+@Composable
+private fun Modifier.attachedFlag(flag: BooleanArray): Modifier {
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { flag[0] = false } }
+    return this.then(Modifier.onPlaced { flag[0] = true })
+}

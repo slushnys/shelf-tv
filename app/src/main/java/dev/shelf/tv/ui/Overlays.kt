@@ -1,0 +1,99 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
+package dev.shelf.tv.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import dev.shelf.tv.plex.PlexItem
+import kotlinx.coroutines.delay
+
+/** Hold-OK menu: a small floating card of actions; focus is trapped inside it. */
+@Composable
+fun ContextMenu(vm: ShelfViewModel, item: PlexItem) {
+    val actions = remember(item.ratingKey, item.viewOffset, item.viewCount) { vm.menuActions(item) }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(item.ratingKey) { delay(30); runCatching { first.requestFocus() } }
+    // Remember the tile the menu was opened from before focus moves into the menu.
+    val returnTo = remember { vm.focus.lastKey() }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { vm.focus.pending = returnTo ?: FocusMemory.DEFAULT } }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedVisibility(visible = true, enter = fadeIn() + scaleIn(initialScale = 0.94f), exit = fadeOut()) {
+            Column(
+                Modifier
+                    .width(420.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xF02C2C2E))
+                    .padding(18.dp)
+                    .focusProperties { exit = { FocusRequester.Cancel } }
+                    .focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    item.headline,
+                    color = Tok.Text,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 8.dp, top = 4.dp),
+                )
+                item.episodeLabel?.let {
+                    Text("$it  ·  ${item.title}", color = Tok.Text2, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                actions.forEachIndexed { i, a ->
+                    Surface(
+                        onClick = a.run,
+                        modifier = Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier),
+                        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+                        colors = ClickableSurfaceDefaults.colors(
+                            containerColor = Color.Transparent,
+                            contentColor = Tok.Text,
+                            focusedContainerColor = Color.White,
+                            focusedContentColor = Color.Black,
+                        ),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f, pressedScale = 0.96f),
+                    ) {
+                        Text(a.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                    }
+                }
+            }
+        }
+    }
+}

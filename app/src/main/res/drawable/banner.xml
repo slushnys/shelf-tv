@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape><gradient android:angle="315" android:startColor="#1C1C1E" android:endColor="#3A3A3C" /></shape></item>
+    <item android:gravity="center" android:width="160dp" android:height="90dp"
+        android:drawable="@drawable/banner_mark" />
+</layer-list>

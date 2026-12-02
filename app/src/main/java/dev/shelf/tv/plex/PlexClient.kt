@@ -1,0 +1,248 @@
+package dev.shelf.tv.plex
+
+import android.net.Uri
+import android.os.Build
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class PlexClient(private val clientId: String) {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private val probeHttp = http.newBuilder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
+        .build()
+
+    val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
+
+    private fun Request.Builder.plexHeaders(token: String?): Request.Builder = apply {
+        header("Accept", "application/json")
+        header("X-Plex-Client-Identifier", clientId)
+        header("X-Plex-Product", "Shelf")
+        header("X-Plex-Version", "1.0")
+        header("X-Plex-Platform", "Android")
+        header("X-Plex-Device", Build.MODEL ?: "Android TV")
+        header("X-Plex-Device-Name", "Shelf on ${Build.MODEL ?: "TV"}")
+        if (token != null) header("X-Plex-Token", token)
+    }
+
+    private suspend fun get(url: String, token: String?, client: OkHttpClient = http): String =
+        withContext(Dispatchers.IO) {
+            val req = Request.Builder().url(url).plexHeaders(token).get().build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) throw PlexHttpException(res.code, url)
+                res.body?.string() ?: ""
+            }
+        }
+
+    // ---------- plex.tv account ----------
+
+    suspend fun createPin(): PlexPin = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("https://plex.tv/api/v2/pins?strong=false")
+            .plexHeaders(null)
+            .post(ByteArray(0).toRequestBody())
+            .build()
+        http.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) throw PlexHttpException(res.code, "pins")
+            json.decodeFromString(PlexPin.serializer(), res.body!!.string())
+        }
+    }
+
+    suspend fun checkPin(id: Long): PlexPin =
+        json.decodeFromString(PlexPin.serializer(), get("https://plex.tv/api/v2/pins/$id", null))
+
+    /** Finds every server on the account and resolves the fastest reachable connection. */
+    suspend fun discoverServers(accountToken: String): List<PlexServer> = coroutineScope {
+        val body = get("https://clients.plex.tv/api/v2/resources?includeHttps=1&includeRelay=1", accountToken)
+        val resources = json.decodeFromString<List<PlexResource>>(body)
+            .filter { "server" in it.provides.split(',') }
+            .sortedByDescending { it.owned }
+        resources.map { res ->
+            async {
+                val token = res.accessToken ?: accountToken
+                val ordered = res.connections.sortedWith(
+                    compareBy<PlexConnection> { it.relay }.thenByDescending { it.local }
+                )
+                val reachable = ordered.map { c ->
+                    async { runCatching { get("${c.uri}/identity", token, probeHttp); c }.getOrNull() }
+                }.awaitAll().firstOrNull { it != null }
+                reachable?.let { PlexServer(res.clientIdentifier, res.name, it.uri.trimEnd('/'), token) }
+            }
+        }.awaitAll().filterNotNull()
+    }
+
+    // ---------- media server ----------
+
+    private suspend fun container(server: PlexServer, path: String): MediaContainer {
+        val body = get(server.baseUrl + path, server.token)
+        // Off the main thread: a whole library is several MB of JSON.
+        return withContext(Dispatchers.Default) { json.decodeFromString(MediaContainerEnvelope.serializer(), body).container }
+    }
+
+    suspend fun continueWatching(server: PlexServer): List<PlexItem> {
+        val hub = runCatching {
+            container(server, "/hubs/continueWatching/items?X-Plex-Container-Size=30").metadata
+        }.getOrNull()
+        if (!hub.isNullOrEmpty()) return hub
+        return container(server, "/library/onDeck?X-Plex-Container-Size=30").metadata
+    }
+
+    suspend fun sections(server: PlexServer): List<PlexSection> =
+        container(server, "/library/sections").directories.filter { it.type == "movie" || it.type == "show" }
+
+    suspend fun recentlyAdded(server: PlexServer, section: PlexSection, count: Int = 24): List<PlexItem> =
+        container(
+            server,
+            "/library/sections/${section.key}/all?sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=$count",
+        ).metadata
+
+    suspend fun all(server: PlexServer, section: PlexSection, sort: String): List<PlexItem> =
+        container(
+            server,
+            "/library/sections/${section.key}/all?sort=$sort&X-Plex-Container-Start=0&X-Plex-Container-Size=5000",
+        ).metadata
+
+    suspend fun metadata(server: PlexServer, ratingKey: String): PlexItem? =
+        container(server, "/library/metadata/$ratingKey?includeOnDeck=1").metadata.firstOrNull()
+
+    suspend fun children(server: PlexServer, ratingKey: String): List<PlexItem> =
+        container(server, "/library/metadata/$ratingKey/children").metadata
+
+    fun imageUrl(server: PlexServer, path: String?, width: Int, height: Int, png: Boolean = false): String? {
+        if (path.isNullOrBlank()) return null
+        if (path.startsWith("http")) return path
+        return server.baseUrl + "/photo/:/transcode?width=$width&height=$height&minSize=1&upscale=1" +
+            (if (png) "&format=png" else "") +
+            "&url=" + Uri.encode(path) + "&X-Plex-Token=" + server.token
+    }
+
+    /** Full metadata incl. media parts/streams and intro/credit markers, for playback. */
+    suspend fun playable(server: PlexServer, ratingKey: String): PlexItem? =
+        container(server, "/library/metadata/$ratingKey?includeMarkers=1&includeChapters=0").metadata.firstOrNull()
+
+    /**
+     * Trailer from Plex's online metadata service (what the official apps play when the
+     * library has no local extras). [guid] is the item's "plex://movie|show/<id>".
+     */
+    suspend fun onlineTrailer(accountToken: String, guid: String): String? {
+        val id = guid.takeIf { it.startsWith("plex://") }?.substringAfterLast('/') ?: return null
+        val body = get("https://metadata.provider.plex.tv/library/metadata/$id/extras", accountToken)
+        val items = json.parseToJsonElement(body).jsonObject["MediaContainer"]?.jsonObject?.get("Metadata")?.jsonArray
+            ?: return null
+        fun field(o: kotlinx.serialization.json.JsonObject, k: String) = o[k]?.jsonPrimitive?.contentOrNull
+        val objs = items.map { it.jsonObject }
+        val trailer = objs.firstOrNull { field(it, "subtype") == "trailer" && field(it, "title")?.contains("Trailer", true) == true }
+            ?: objs.firstOrNull { field(it, "subtype") == "trailer" }
+            ?: return null
+        return trailer["Media"]?.jsonArray?.firstOrNull()?.jsonObject?.let { field(it, "url") }
+    }
+
+    suspend fun extras(server: PlexServer, ratingKey: String): List<PlexItem> =
+        container(server, "/library/metadata/$ratingKey/extras").metadata
+
+    suspend fun search(server: PlexServer, query: String): List<PlexItem> {
+        val hubs = container(server, "/hubs/search?query=${Uri.encode(query)}&limit=30&includeCollections=0").hubs
+        return hubs.flatMap { it.metadata }.filter { it.isMovie || it.isShow || it.isEpisode }
+    }
+
+    private suspend fun send(server: PlexServer, method: String, path: String) = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(server.baseUrl + path).plexHeaders(server.token)
+            .method(method, if (method == "GET") null else ByteArray(0).toRequestBody())
+            .build()
+        http.newCall(req).execute().use { res -> if (!res.isSuccessful) throw PlexHttpException(res.code, path) }
+    }
+
+    suspend fun markWatched(server: PlexServer, ratingKey: String) =
+        send(server, "GET", "/:/scrobble?identifier=com.plexapp.plugins.library&key=$ratingKey")
+
+    suspend fun markUnwatched(server: PlexServer, ratingKey: String) =
+        send(server, "GET", "/:/unscrobble?identifier=com.plexapp.plugins.library&key=$ratingKey")
+
+    suspend fun removeFromContinueWatching(server: PlexServer, ratingKey: String) =
+        send(server, "PUT", "/actions/removeFromContinueWatching?ratingKey=$ratingKey")
+
+    /** Reports playback position so Plex (and every other device) resumes from here. */
+    suspend fun timeline(server: PlexServer, item: PlexItem, state: String, timeMs: Long, durationMs: Long) =
+        send(
+            server, "GET",
+            "/:/timeline?ratingKey=${item.ratingKey}&key=${Uri.encode("/library/metadata/" + item.ratingKey)}" +
+                "&state=$state&time=$timeMs&duration=$durationMs&identifier=com.plexapp.plugins.library",
+        )
+
+    fun directPlayUrl(server: PlexServer, part: PlexPart): String =
+        server.baseUrl + part.key + "?X-Plex-Token=" + server.token
+
+    /** Server-side remux/transcode to HLS for files the TV can't play directly. */
+    fun transcodeUrl(server: PlexServer, item: PlexItem, offsetMs: Long, session: String): String =
+        server.baseUrl + "/video/:/transcode/universal/start.m3u8" +
+            "?path=" + Uri.encode("/library/metadata/" + item.ratingKey) +
+            "&mediaIndex=0&partIndex=0&protocol=hls&fastSeek=1&directPlay=0&directStream=1" +
+            "&directStreamAudio=1&videoQuality=100&maxVideoBitrate=40000&subtitles=auto" +
+            "&offset=" + (offsetMs / 1000) + "&session=" + session +
+            "&X-Plex-Session-Identifier=" + session +
+            "&X-Plex-Client-Identifier=" + Uri.encode(clientId) +
+            "&X-Plex-Product=Shelf&X-Plex-Platform=Android&X-Plex-Version=1.0" +
+            "&X-Plex-Token=" + server.token
+
+    /** Plex's pre-generated scrub thumbnails (BIF), if the server made them for this part. */
+    suspend fun scrubIndex(server: PlexServer, part: PlexPart): BifIndex? = withContext(Dispatchers.IO) {
+        if (part.indexes.isNullOrBlank()) return@withContext null
+        val req = Request.Builder()
+            .url(server.baseUrl + "/library/parts/${part.id}/indexes/sd?interval=10000")
+            .plexHeaders(server.token).get().build()
+        runCatching {
+            http.newCall(req).execute().use { res -> if (res.isSuccessful) res.body?.bytes()?.let { BifIndex.parse(it) } else null }
+        }.getOrNull()
+    }
+
+    /** Saves the chosen audio / subtitle stream on the server so every device (and the next episode) uses it. */
+    suspend fun setStreams(server: PlexServer, partId: Long, audioStreamId: Long?, subtitleStreamId: Long?) {
+        val q = buildList {
+            add("allParts=1")
+            audioStreamId?.let { add("audioStreamID=$it") }
+            subtitleStreamId?.let { add("subtitleStreamID=$it") }
+        }.joinToString("&")
+        send(server, "PUT", "/library/parts/$partId?$q")
+    }
+
+    fun subtitleUrl(server: PlexServer, stream: PlexStream): String? =
+        stream.key?.let { server.baseUrl + it + "?X-Plex-Token=" + server.token }
+
+    /**
+     * Server push events (playback started/stopped, library changes). [onEvent] is called with
+     * the notification type; the socket reconnects are the caller's job via [onClosed].
+     */
+    fun notifications(server: PlexServer, onEvent: (type: String, raw: String) -> Unit, onClosed: () -> Unit): okhttp3.WebSocket {
+        val wsUrl = server.baseUrl.replaceFirst("http", "ws") + "/:/websockets/notifications?X-Plex-Token=" + server.token
+        val req = Request.Builder().url(wsUrl).plexHeaders(server.token).build()
+        val wsHttp = http.newBuilder().readTimeout(0, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS).build()
+        return wsHttp.newWebSocket(req, object : okhttp3.WebSocketListener() {
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                val type = Regex("\"type\"\\s*:\\s*\"([a-zA-Z]+)\"").find(text)?.groupValues?.get(1) ?: return
+                onEvent(type, text)
+            }
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) = onClosed()
+            override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) = onClosed()
+        })
+    }
+}
+
+class PlexHttpException(val code: Int, url: String) : IOException("HTTP $code for ${url.substringBefore('?')}")

@@ -1,0 +1,246 @@
+package dev.shelf.tv.plex
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class PlexPin(val id: Long, val code: String, val authToken: String? = null)
+
+@Serializable
+data class PlexResource(
+    val name: String = "",
+    val clientIdentifier: String = "",
+    val provides: String = "",
+    val owned: Boolean = false,
+    val accessToken: String? = null,
+    val connections: List<PlexConnection> = emptyList(),
+)
+
+@Serializable
+data class PlexConnection(
+    val uri: String = "",
+    val local: Boolean = false,
+    val relay: Boolean = false,
+)
+
+@Serializable
+data class MediaContainerEnvelope(@SerialName("MediaContainer") val container: MediaContainer = MediaContainer())
+
+@Serializable
+data class MediaContainer(
+    val size: Int = 0,
+    val totalSize: Int? = null,
+    @SerialName("Metadata") val metadata: List<PlexItem> = emptyList(),
+    @SerialName("Directory") val directories: List<PlexSection> = emptyList(),
+    @SerialName("Hub") val hubs: List<PlexHub> = emptyList(),
+)
+
+@Serializable
+data class PlexHub(
+    val title: String = "",
+    val hubIdentifier: String = "",
+    @SerialName("Metadata") val metadata: List<PlexItem> = emptyList(),
+)
+
+@Serializable
+data class PlexSection(
+    val key: String = "",
+    val type: String = "",
+    val title: String = "",
+)
+
+@Serializable
+data class PlexTag(val tag: String = "")
+
+@Serializable
+data class PlexOnDeck(@SerialName("Metadata") val metadata: List<PlexItem> = emptyList())
+
+@Serializable
+data class PlexRating(val image: String = "", val value: Double? = null, val type: String = "")
+
+@Serializable
+data class PlexImage(val type: String = "", val url: String = "")
+
+@Serializable
+data class PlexMarker(val type: String = "", val startTimeOffset: Long = 0, val endTimeOffset: Long = 0)
+
+@Serializable
+data class PlexStream(
+    val id: Long = 0,
+    val streamType: Int = 0, // 1 video, 2 audio, 3 subtitle
+    val codec: String? = null,
+    val language: String? = null,
+    val languageCode: String? = null,
+    val displayTitle: String? = null,
+    val extendedDisplayTitle: String? = null,
+    val selected: Boolean = false,
+    val default: Boolean = false,
+    val forced: Boolean = false,
+    val key: String? = null, // sidecar subtitle files only
+    val index: Int? = null,
+    val title: String? = null,
+    val channels: Int? = null,
+    val audioChannelLayout: String? = null,
+    val frameRate: Double? = null,
+    val colorTrc: String? = null,
+    @SerialName("DOVIPresent") val doviPresent: Boolean? = null,
+)
+
+@Serializable
+data class PlexPart(
+    val id: Long = 0,
+    val key: String = "",
+    val container: String? = null,
+    val duration: Long? = null,
+    val indexes: String? = null, // "sd" when Plex generated scrub thumbnails
+    @SerialName("Stream") val streams: List<PlexStream> = emptyList(),
+)
+
+@Serializable
+data class PlexMedia(
+    val id: Long = 0,
+    val container: String? = null,
+    val videoCodec: String? = null,
+    val audioCodec: String? = null,
+    val videoResolution: String? = null,
+    val audioChannels: Int? = null,
+    val bitrate: Int? = null, // kbps
+    @SerialName("Part") val parts: List<PlexPart> = emptyList(),
+)
+
+/** Apple-TV-style quality badges: 4K, Dolby Vision/HDR10, Dolby Atmos, 5.1, CC. */
+fun PlexItem.qualityBadges(): List<String> {
+    val m = media.firstOrNull() ?: return emptyList()
+    val streams = m.parts.firstOrNull()?.streams.orEmpty()
+    val video = streams.firstOrNull { it.streamType == 1 }
+    val audio = streams.firstOrNull { it.streamType == 2 && it.selected } ?: streams.firstOrNull { it.streamType == 2 }
+    val out = mutableListOf<String>()
+    when (m.videoResolution?.lowercase()) {
+        "4k" -> out += "4K"
+        "1080", "720" -> out += "HD"
+        "sd", "480", "576" -> out += "SD"
+    }
+    when {
+        video?.doviPresent == true -> out += "Dolby Vision"
+        video?.colorTrc == "smpte2084" -> out += "HDR10"
+        video?.colorTrc == "arib-std-b67" -> out += "HLG"
+    }
+    val audioText = listOfNotNull(audio?.displayTitle, audio?.extendedDisplayTitle, audio?.title).joinToString(" ")
+    val codec = (audio?.codec ?: m.audioCodec)?.lowercase()
+    when {
+        audioText.contains("Atmos", ignoreCase = true) -> out += "Dolby Atmos"
+        audioText.contains("DTS:X", ignoreCase = true) -> out += "DTS:X"
+        codec == "truehd" -> out += "Dolby TrueHD"
+        codec == "dca" || codec == "dts" -> out += "DTS"
+    }
+    when (if (audio != null) audio.channels else m.audioChannels) {
+        6 -> out += "5.1"
+        8 -> out += "7.1"
+    }
+    if (streams.any { it.streamType == 3 }) out += "CC"
+    return out
+}
+
+@Serializable
+data class PlexItem(
+    val ratingKey: String = "",
+    val key: String = "",
+    val guid: String? = null,
+    val type: String = "",
+    val title: String = "",
+    val grandparentTitle: String? = null,
+    val grandparentRatingKey: String? = null,
+    val parentTitle: String? = null,
+    val parentRatingKey: String? = null,
+    val parentIndex: Int? = null,
+    val index: Int? = null,
+    val year: Int? = null,
+    val summary: String? = null,
+    val tagline: String? = null,
+    val thumb: String? = null,
+    val art: String? = null,
+    val parentThumb: String? = null,
+    val grandparentThumb: String? = null,
+    val grandparentArt: String? = null,
+    val viewOffset: Long? = null,
+    val duration: Long? = null,
+    val viewCount: Int? = null,
+    val leafCount: Int? = null,
+    val viewedLeafCount: Int? = null,
+    val childCount: Int? = null,
+    val contentRating: String? = null,
+    val audienceRating: Double? = null,
+    val rating: Double? = null,
+    val studio: String? = null,
+    val addedAt: Long? = null,
+    val lastViewedAt: Long? = null,
+    @SerialName("Genre") val genres: List<PlexTag> = emptyList(),
+    @SerialName("Director") val directors: List<PlexTag> = emptyList(),
+    @SerialName("Role") val roles: List<PlexTag> = emptyList(),
+    @SerialName("OnDeck") val onDeck: PlexOnDeck? = null,
+    @SerialName("Image") val images: List<PlexImage> = emptyList(),
+    @SerialName("Rating") val ratings: List<PlexRating> = emptyList(),
+    val ratingImage: String? = null,
+    val audienceRatingImage: String? = null,
+    @SerialName("Marker") val markers: List<PlexMarker> = emptyList(),
+    @SerialName("Media") val media: List<PlexMedia> = emptyList(),
+    val subtype: String? = null,
+    val extraType: Int? = null,
+) {
+    /** IMDb score if Plex's metadata agent supplied one. */
+    val imdbRating: Double?
+        get() = ratings.firstOrNull { it.image.startsWith("imdb://") && it.value != null }?.value
+            ?: rating?.takeIf { ratingImage?.startsWith("imdb://") == true }
+            ?: audienceRating?.takeIf { audienceRatingImage?.startsWith("imdb://") == true }
+
+    /** Transparent title artwork, when Plex has one. */
+    val clearLogo: String? get() = images.firstOrNull { it.type == "clearLogo" }?.url
+
+    /** The item that owns the title artwork: the show for episodes/seasons. */
+    val titleOwnerKey: String
+        get() = when {
+            isEpisode -> grandparentRatingKey ?: ratingKey
+            isSeason -> parentRatingKey ?: ratingKey
+            else -> ratingKey
+        }
+
+    val isEpisode get() = type == "episode"
+    val isShow get() = type == "show"
+    val isSeason get() = type == "season"
+    val isMovie get() = type == "movie"
+
+    /** Wide background art; episodes fall back to their show. */
+    val backdrop: String? get() = art ?: grandparentArt ?: thumb
+
+    /** Poster-shaped art; episodes use the show poster. */
+    val poster: String? get() = if (isEpisode) grandparentThumb ?: parentThumb ?: thumb else thumb
+
+    val headline: String get() = if (isEpisode) grandparentTitle ?: title else title
+
+    val episodeLabel: String?
+        get() = if (isEpisode && parentIndex != null && index != null) "S$parentIndex · E$index" else null
+
+    val progress: Float
+        get() {
+            val d = duration ?: return 0f
+            val o = viewOffset ?: return 0f
+            return if (d > 0) (o.toFloat() / d).coerceIn(0f, 1f) else 0f
+        }
+
+    val watched: Boolean
+        get() = when {
+            isShow || isSeason -> (leafCount ?: 0) > 0 && leafCount == viewedLeafCount
+            else -> (viewCount ?: 0) > 0 && (viewOffset ?: 0L) == 0L
+        }
+
+    val unwatchedCount: Int get() = ((leafCount ?: 0) - (viewedLeafCount ?: 0)).coerceAtLeast(0)
+}
+
+/** A resolved, reachable server. */
+@Serializable
+data class PlexServer(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val token: String,
+)

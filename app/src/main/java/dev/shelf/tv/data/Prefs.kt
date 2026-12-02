@@ -1,0 +1,78 @@
+package dev.shelf.tv.data
+
+import android.content.Context
+import java.util.UUID
+
+class Prefs(context: Context) {
+    private val sp = context.getSharedPreferences("shelf", Context.MODE_PRIVATE)
+
+    val clientId: String
+        get() = sp.getString(KEY_CLIENT_ID, null) ?: UUID.randomUUID().toString().also {
+            sp.edit().putString(KEY_CLIENT_ID, it).apply()
+        }
+
+    var plexToken: String?
+        get() = sp.getString(KEY_TOKEN, null)
+        set(v) = sp.edit().putString(KEY_TOKEN, v).apply()
+
+    /** clientIdentifier of the chosen Plex Media Server. */
+    var serverId: String?
+        get() = sp.getString(KEY_SERVER, null)
+        set(v) = sp.edit().putString(KEY_SERVER, v).apply()
+
+    var plexSkipped: Boolean
+        get() = sp.getBoolean(KEY_SKIPPED, false)
+        set(v) = sp.edit().putBoolean(KEY_SKIPPED, v).apply()
+
+    /** Ordered package names pinned to the home dock; null = never configured. */
+    var pinnedApps: List<String>?
+        get() = sp.getString(KEY_PINNED, null)?.split('\n')?.filter { it.isNotBlank() }
+        set(v) = sp.edit().putString(KEY_PINNED, v?.joinToString("\n")).apply()
+
+    /** Hand playback to the official Plex app instead of Shelf's own player. */
+    var playWithPlexApp: Boolean
+        get() = sp.getBoolean("play_with_plex", false)
+        set(v) = sp.edit().putBoolean("play_with_plex", v).apply()
+
+    /** Muted trailers behind titles after a few seconds. */
+    var backgroundTrailers: Boolean
+        get() = sp.getBoolean("bg_trailers", true)
+        set(v) = sp.edit().putBoolean("bg_trailers", v).apply()
+
+    /** Match the TV's refresh rate to the film (24p judder-free). */
+    var matchFrameRate: Boolean
+        get() = sp.getBoolean("match_fps", true)
+        set(v) = sp.edit().putBoolean("match_fps", v).apply()
+
+    /** Video straight to the TV's video hardware (smoother 24p, less load). */
+    var tunneling: Boolean
+        get() = sp.getBoolean("tunneling", true)
+        set(v) = sp.edit().putBoolean("tunneling", v).apply()
+
+    /** Small network/buffer readout in the player. */
+    var playbackStats: Boolean
+        get() = sp.getBoolean("playback_stats", true)
+        set(v) = sp.edit().putBoolean("playback_stats", v).apply()
+
+    /** Subtitle size: 0 small, 1 medium, 2 large. */
+    var subtitleSize: Int
+        get() = sp.getInt("sub_size", 1)
+        set(v) = sp.edit().putInt("sub_size", v).apply()
+
+    /** Per show/movie: "audioLang\tsubLang" where subLang may be "off". */
+    fun trackChoice(ownerKey: String): Pair<String?, String?>? =
+        sp.getString("tracks_$ownerKey", null)?.split('\t')?.let { it.getOrNull(0)?.ifEmpty { null } to it.getOrNull(1)?.ifEmpty { null } }
+
+    fun saveTrackChoice(ownerKey: String, audioLang: String?, subLang: String?) =
+        sp.edit().putString("tracks_$ownerKey", "${audioLang ?: ""}\t${subLang ?: ""}").apply()
+
+    fun signOut() = sp.edit().remove(KEY_TOKEN).remove(KEY_SERVER).apply()
+
+    private companion object {
+        const val KEY_CLIENT_ID = "client_id"
+        const val KEY_TOKEN = "plex_token"
+        const val KEY_SERVER = "plex_server"
+        const val KEY_SKIPPED = "plex_skipped"
+        const val KEY_PINNED = "pinned_apps"
+    }
+}
