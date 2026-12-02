@@ -29,6 +29,10 @@ val Glide = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
  * retargeting the scroll while it runs; a spring carries the current velocity into the new target,
  * a tween restarts from zero speed each time, which showed as a speed jerk per repeat.
  * Stiffness is picked for about the settle time of the old 380-420 ms Glide tweens.
+ *
+ * BringIntoViewSpec.scrollAnimationSpec is deprecated ("no longer supported") but Compose 1.13 still
+ * reads it in ContentInViewNode, and nothing replaces it: the overrides below suppress the warning.
+ * If a later Compose ignores it, focus scrolling falls back to the default spring.
  */
 private fun glideSpring(stiffness: Float) = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = stiffness)
 
@@ -44,6 +48,7 @@ val ItemFadeOut: FiniteAnimationSpec<Float> = tween(200, easing = Glide)
  * ([headroomPx] leaves its title visible), so each Down/Up moves exactly one row, smoothly.
  */
 fun rowSnap(headroomPx: Float) = object : BringIntoViewSpec {
+    @Suppress("OVERRIDE_DEPRECATION")
     override val scrollAnimationSpec: AnimationSpec<Float> = glideSpring(260f)
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = offset - headroomPx
 }
@@ -54,12 +59,15 @@ fun rememberRowSnap(headroom: androidx.compose.ui.unit.Dp): BringIntoViewSpec {
     return androidx.compose.runtime.remember(px) { rowSnap(px) }
 }
 
+val EdgeGlideSpring: AnimationSpec<Float> = glideSpring(300f)
+
 /**
  * Horizontal rows: focus walks freely across what's visible; the row glides only when the
  * focused tile would get within one "lead" of the edge, so the next tile is always peeking.
  */
 val EdgeGlide = object : BringIntoViewSpec {
-    override val scrollAnimationSpec: AnimationSpec<Float> = glideSpring(300f)
+    @Suppress("OVERRIDE_DEPRECATION")
+    override val scrollAnimationSpec: AnimationSpec<Float> = EdgeGlideSpring
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val lead = size * 0.6f
         val end = offset + size
@@ -73,6 +81,7 @@ val EdgeGlide = object : BringIntoViewSpec {
 
 /** Kept for screens that just need "scroll only if off-screen" (detail, search). */
 val CalmScroll = object : BringIntoViewSpec {
+    @Suppress("OVERRIDE_DEPRECATION")
     override val scrollAnimationSpec: AnimationSpec<Float> = glideSpring(300f)
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val margin = 48f

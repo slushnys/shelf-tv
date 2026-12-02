@@ -106,6 +106,7 @@ fun SearchScreen(vm: ShelfViewModel) {
                         Spacer(Modifier.width(12.dp))
                         Box {
                             if (query.isEmpty()) Text("Movies, shows, actors…", color = if (fieldFocused) Color.Gray else Tok.Text3, fontSize = 20.sp)
+                            @Suppress("DEPRECATION") // TextFieldState overload: different IME/focus handling, not verified on the TV
                             BasicTextField(
                                 value = query,
                                 onValueChange = { query = it },

@@ -213,7 +213,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                 }
                 LazyRow(
                     state = seasonRow,
-                    modifier = Modifier.rise(4).padding(top = 40.dp).focusRestorer { if (seasonAttached[0]) seasonFR else FocusRequester.Default },
+                    modifier = Modifier.rise(4).padding(top = 40.dp).focusRestorerLazy { if (seasonAttached[0]) seasonFR else FocusRequester.Default },
                     contentPadding = PaddingValues(horizontal = Tok.Edge),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -245,7 +245,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                         state = rowState,
                         // Room for the cards before they arrive: the page below does not collapse and regrow.
                         modifier = Modifier.heightIn(min = EPISODE_ROW_HEIGHT)
-                            .focusRestorer { if (episodeAttached[0]) episodeFR else FocusRequester.Default },
+                            .focusRestorerLazy { if (episodeAttached[0]) episodeFR else FocusRequester.Default },
                         contentPadding = PaddingValues(horizontal = Tok.Edge, vertical = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
@@ -338,6 +338,13 @@ private fun EpisodeCard(
         Text(remaining(e) ?: "", color = Tok.Text3, fontSize = 13.sp)
     }
 }
+
+/**
+ * focusRestorer whose fallback is only looked up when restoring fails: a requester that is not
+ * attached (its tile is scrolled away) throws when asked. The FocusRequester overload takes it up front.
+ */
+@Suppress("DEPRECATION")
+private fun Modifier.focusRestorerLazy(fallback: () -> FocusRequester): Modifier = focusRestorer(onRestoreFailed = fallback)
 
 /** Tracks whether this node is currently in the layout tree (set on placement, cleared on dispose). */
 @Composable

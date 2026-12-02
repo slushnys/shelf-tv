@@ -91,7 +91,7 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
                 .clip(RoundedCornerShape(22.dp))
                 .background(Color(0xF02C2C2E))
                 .padding(18.dp)
-                .focusProperties { exit = { FocusRequester.Cancel } }
+                .focusProperties { onExit = { cancelFocusChange() } }
                 .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {

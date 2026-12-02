@@ -42,7 +42,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.focusGroup
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clipToBounds
@@ -299,7 +298,7 @@ private fun Root(vm: ShelfViewModel) {
                         fadeWithoutBuffer(a)
                     }
                     // Evaluated when focus moves, so it always reflects the current top layer.
-                    .focusProperties { enter = { if (vm.screen == Screen.Home) FocusRequester.Default else FocusRequester.Cancel } }
+                    .focusProperties { onEnter = { if (vm.screen != Screen.Home) cancelFocusChange() } }
                     .focusGroup()
             ) {
                 // Bar sits *above* the content area: if the content were full-screen behind it,
@@ -392,7 +391,7 @@ private fun Root(vm: ShelfViewModel) {
                         fadeWithoutBuffer(if (l == Layer.Cut || l == Layer.Page) 1f else presence.value)
                     }
                     // Only the layer on top traps focus; a layer animating away must let it go home.
-                    .focusProperties { exit = { if (vm.screen.toString() == s.toString()) FocusRequester.Cancel else FocusRequester.Default } }
+                    .focusProperties { onExit = { if (vm.screen.toString() == s.toString()) cancelFocusChange() } }
                     .focusGroup()
             ) {
                 androidx.compose.runtime.CompositionLocalProvider(

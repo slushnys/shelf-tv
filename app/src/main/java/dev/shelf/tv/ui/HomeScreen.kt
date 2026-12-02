@@ -290,7 +290,10 @@ fun Hero(
 @Composable
 private fun rememberRow(tiles: Int): LazyListState {
     // Remembered: the strategy is a key of the saved state, a new instance per recomposition would reset the scroll.
+    // Deprecated for LazyLayoutCacheWindow, which has no nested prefetch count: a default row would start at 2 tiles.
+    @Suppress("DEPRECATION")
     val strategy = remember(tiles) { LazyListPrefetchStrategy(nestedPrefetchItemCount = tiles) }
+    @Suppress("DEPRECATION")
     return rememberLazyListState(prefetchStrategy = strategy)
 }
 
@@ -332,7 +335,7 @@ private suspend fun LazyListState.keepInView(key: Any) {
         end > viewport - lead -> end - (viewport - lead)
         else -> 0f
     }
-    if (delta != 0f) animateScrollBy(delta, EdgeGlide.scrollAnimationSpec)
+    if (delta != 0f) animateScrollBy(delta, EdgeGlideSpring)
 }
 
 @Composable
@@ -582,7 +585,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
             if (from >= current.size) return@collectLatest
             val fresh = loadOrNull { vm.loadLibraryWindow(type, sort, from, 2 * WINDOW) }
             val aligned = fresh != null && fresh.indices.all { i -> current.getOrNull(from + i)?.ratingKey == fresh[i].ratingKey }
-            if (aligned && fresh != null) {
+            if (aligned) {
                 val patched = current.toMutableList()
                 fresh.forEachIndexed { i, item -> patched[from + i] = item }
                 if (patched != current) vm.libraryCache[cacheKey] = patched

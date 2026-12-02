@@ -1,4 +1,4 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 
 package dev.shelf.tv.ui
 
@@ -737,7 +737,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     .heightIn(max = 430.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xE6232325))
-                    .focusProperties { exit = { FocusRequester.Cancel } }
+                    .focusProperties { onExit = { cancelFocusChange() } }
                     .focusGroup(),
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1102,6 +1102,7 @@ private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer
 private fun matchDisplayToFrameRate(activity: android.app.Activity?, fps: Float) {
     activity ?: return
     if (fps <= 1f) return
+    @Suppress("DEPRECATION") // Activity.getDisplay() needs API 30; minSdk is 26
     val display = activity.windowManager.defaultDisplay
     val cur = display.mode
     val sameSize = display.supportedModes.filter { m -> m.physicalWidth == cur.physicalWidth && m.physicalHeight == cur.physicalHeight }
