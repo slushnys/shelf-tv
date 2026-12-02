@@ -4,9 +4,6 @@ package dev.shelf.tv.ui
 
 import android.util.Log
 import android.view.ViewGroup
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
@@ -37,6 +34,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
@@ -103,6 +102,26 @@ import java.util.UUID
 
 private const val TAG = "ShelfPlayer"
 
+/**
+ * Artwork Dissolve: the title's artwork covers the video from Play (or a next-episode switch) until the
+ * first frame, then dissolves into it. The video layer itself never moves or fades (a SurfaceView ignores alpha).
+ */
+@Stable
+private class CoverState(item: PlexItem?, covered: Boolean) {
+    /** Whose artwork and title it shows. */
+    var item by mutableStateOf(item)
+    /** True until the first frame is steady: the controls and the buffering spinner wait for it. */
+    var waiting by mutableStateOf(covered)
+    /** The calm spinner. Only after a moment, so a quick start never flashes it. */
+    var spinner by mutableStateOf(false)
+    /** The next first frame starts the dissolve. */
+    var armed = covered
+    /** False once the dissolve is over: nothing of the cover is composed or drawn any more. */
+    var gone by mutableStateOf(!covered)
+    /** 1 = covers the video, 0 = none. Read in the draw/layer phase only. */
+    val alpha = Animatable(if (covered) 1f else 0f)
+}
+
 /** What the panel on ↑ shows. */
 private data class TrackChoice(val label: String, val selected: Boolean, val apply: () -> Unit)
 
@@ -127,6 +146,16 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     val rate = remember { RateMeter() }
     val player = remember { createPlayer(ctx, vm, rate) }
 
+    // "Play Transition" setting: the artwork cover (see CoverState); off = the old cut to black.
+    val dissolve = remember { vm.prefs.playDissolve }
+    val cover = remember { CoverState(vm.playPreview?.takeIf { p -> p.ratingKey == ratingKey }, covered = dissolve) }
+    // One instance whether the title is still loading or already playing: the logo and spinner keep their state.
+    val coverLayer = remember { movableContentOf { PlayCover(vm, cover) } }
+    LaunchedEffect(cover.waiting, error) {
+        cover.spinner = false
+        if (cover.waiting && error == null) { delay(500); cover.spinner = true }
+    }
+
     // Absolute position in the title, regardless of transcode offset.
     fun position(): Long = baseOffset + player.currentPosition.coerceAtLeast(0)
     fun duration(): Long = loaded?.duration ?: (baseOffset + player.duration.coerceAtLeast(0))
@@ -134,6 +163,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     LaunchedEffect(Unit) {
         if (server == null) { error = "Not connected to Plex"; return@LaunchedEffect }
         loaded = runCatching { vm.playable(ratingKey) }.getOrNull()
+        if (cover.item == null) cover.item = loaded
         if (loaded == null) error = "Couldn't load this title."
     }
 
@@ -155,6 +185,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         // HOME before the title loaded: nothing to dissolve, go straight there.
         LaunchedEffect(vm.playerHomeRequests) { if (vm.playerHomeRequests != homeRequestsSeen) vm.goHomeFresh() }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            if (!cover.gone) coverLayer()
             Text(error ?: "", color = Tok.Text2, fontSize = 18.sp)
         }
         return
@@ -356,7 +387,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // Booleans derived from the fast-changing state above: a scrub step or a key press must not
     // recompose the whole screen, only the parts that show it.
     val scrubbing by remember { derivedStateOf { scrubTarget != null } }
-    val controlsVisible by remember { derivedStateOf { !exiting && !switching && (controls || !isPlaying || scrubbing) } }
+    val controlsVisible by remember { derivedStateOf { !exiting && !switching && !cover.waiting && (controls || !isPlaying || scrubbing) } }
     // Back: the movie dissolves to black (a black veil drawn over the paused picture; the video
     // itself never moves - moving the hardware video layer costs 100-200 ms a frame on this TV).
     // On black, the video is parked out of sight and Home's first frames render; then the black
@@ -417,6 +448,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         player.pause()
         stoppedKey = it.ratingKey
         vm.reportStopped(it, at, d)
+        if (dissolve) {
+            // The next episode gets the same artwork-then-dissolve as the first title: the art fades
+            // in over the paused last frame, and dissolves away at the new episode's first frame.
+            cover.item = next
+            cover.armed = true
+            cover.gone = false
+            cover.waiting = true
+            scope.launch { cover.alpha.animateTo(1f, tween(350, easing = Glide)) }
+        }
         scope.launch {
             val n = runCatching { vm.playable(next.ratingKey) }.getOrNull()
             if (exiting) return@launch // Back/HOME came first: the player is on its way out
@@ -426,6 +466,36 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             controls = true
             lastInput = System.currentTimeMillis()
         }
+    }
+
+    // First frame under the artwork: dissolve it away once frames are steady.
+    if (dissolve) DisposableEffect(player) {
+        val l = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (!cover.armed || exiting) return
+                cover.armed = false
+                scope.launch {
+                    // The TV's HDR mode switch stalls frames right after the first one (see exit()): wait for steady ones.
+                    val start = androidx.compose.runtime.withFrameNanos { t -> t }
+                    var prev = start
+                    var steady = 0
+                    while (!exiting) {
+                        val t = androidx.compose.runtime.withFrameNanos { f -> f }
+                        steady = if (t - prev < 22_000_000L) steady + 1 else 0
+                        prev = t
+                        if (steady >= 3 || t - start > 900_000_000L) break
+                    }
+                    if (exiting) return@launch
+                    cover.waiting = false
+                    controls = true // the controls show for their usual moment as the picture arrives
+                    lastInput = System.currentTimeMillis()
+                    cover.alpha.animateTo(0f, tween(700, easing = Glide))
+                    cover.gone = true
+                }
+            }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
     }
 
     // Home pressed during playback: leave like Back does.
@@ -665,12 +735,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 v.subtitleView?.visibility = if (exiting) android.view.View.GONE else android.view.View.VISIBLE
             },
         )
+        // The artwork over the video until its first frame (gone once the video is parked for the exit).
+        if (!cover.gone && !videoParked) coverLayer()
         // The veil the movie dissolves into (only needed until the video is parked).
         Box(Modifier.fillMaxSize().drawBehind { val a = if (videoParked) 0f else dip.value; if (a > 0f) drawRect(Color.Black.copy(alpha = a)) })
 
         var showSpinner by remember { mutableStateOf(false) }
         LaunchedEffect(buffering, switching) { if (buffering || switching) { delay(500); showSpinner = true } else showSpinner = false }
-        AnimatedVisibility(showSpinner, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.Center)) {
+        // While the artwork covers the video, its own spinner shows instead.
+        FadeVisibility(showSpinner && cover.gone, modifier = Modifier.align(Alignment.Center)) {
             Spinner()
         }
         error?.let { msg ->
@@ -712,7 +785,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             inCredits && credits != null && nextEpisode == null -> "Skip Credits"
             else -> null
         }
-        AnimatedVisibility(pill != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomEnd)) {
+        FadeVisibility(pill != null, modifier = Modifier.align(Alignment.BottomEnd)) {
             Box(
                 Modifier.padding(end = Tok.Edge, bottom = 110.dp)
                     .clip(RoundedCornerShape(12.dp))
@@ -724,11 +797,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
 
         // Audio & subtitle panel.
-        AnimatedVisibility(
+        FadeVisibility(
             panel,
-            enter = fadeIn(tween(180)) + androidx.compose.animation.slideInVertically(tween(260, easing = Glide)) { -it / 12 },
-            exit = fadeOut(tween(140)),
             modifier = Modifier.align(Alignment.TopEnd),
+            enter = androidx.compose.animation.slideInVertically(tween(260, easing = Glide)) { -it / 12 },
+            fadeIn = tween(180),
+            fadeOut = tween(140),
         ) {
             LazyColumn(
                 Modifier
@@ -748,6 +822,33 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 }
                 item { TrackHeader("Subtitles", top = 10.dp) }
                 items(trackChoices.second.size) { i -> TrackRow(trackChoices.second[i], Modifier) }
+            }
+        }
+    }
+}
+
+/** The artwork cover: the title's backdrop and scrim (as Backdrop draws them), its logo or name, and a calm spinner. */
+@Composable
+private fun PlayCover(vm: ShelfViewModel, cover: CoverState) {
+    val item = cover.item
+    val art = rememberArtCover(vm.image(item?.backdrop, 1920, 1080), vm.image(item?.backdrop, 64, 36))
+    Box(Modifier.fillMaxSize()) {
+        // Draw phase only, no layer: nothing is drawn once the alpha reaches 0.
+        Box(Modifier.fillMaxSize().drawBehind { val a = cover.alpha.value; if (a > 0f) art?.let { c -> drawArtCover(c, a) } })
+        if (item != null) {
+            Column(
+                // Leaves a little faster than the artwork, so the film is not left with a title floating over it.
+                Modifier.align(Alignment.Center).graphicsLayer { val a = cover.alpha.value; fadeWithoutBuffer(a * a) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                TitleArt(item.headline, vm.logo(item), 44.sp, logoHeight = 110.dp, maxWidth = 520.dp)
+                if (item.isEpisode) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(listOfNotNull(item.episodeLabel, item.title).joinToString("   "), color = Tok.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(36.dp))
+                // Reserved height: the title above never moves when the spinner fades in.
+                Box(Modifier.height(34.dp)) { FadeVisibility(cover.spinner && cover.waiting && cover.item != null) { Spinner() } }
             }
         }
     }

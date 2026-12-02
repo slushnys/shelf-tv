@@ -27,7 +27,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/Components.kt` | Backdrop, TrailerVideo, cards, AppTile, TopBar, Clock |
 | `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile) |
 | `ui/Scrolling.kt` | BringIntoView springs, `Glide` easing |
-| `ui/Motion.kt` | sheen effect |
+| `ui/Motion.kt` | sheen effect, `fadeWithoutBuffer`, `FadeVisibility`, list-item fade-in (`rememberAddedKeys`, `fadeInIfAdded`) |
 | `plex/` | PlexClient (API, URLs), models, `ParallelHttpDataSource` (multi-connection direct play), BIF scrub thumbnails |
 | `net/Http.kt` | the single shared OkHttpClient. Derive variants with `newBuilder()`. |
 | `ShelfApp.kt` | Application: Coil ImageLoader and the package watcher |
@@ -46,7 +46,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - Never call `ExoPlayer.release()` on an interaction path: it blocks the main thread for up to 500 ms. Call `stop()` now and release later.
 - Never set `canFocus = true` from an outer `focusProperties`. The outermost value wins and turns focus groups (rows) into targets. Only ever set `false`.
 - Image decode, JSON decode and PackageManager queries stay off the main thread.
-- User preference: the instant cut to black when Play is pressed stays.
+- Never use `AnimatedVisibility(fadeIn/fadeOut)` or default `animateItem` fades: use `FadeVisibility` and `fadeInIfAdded` (ui/Motion.kt), which fade with ModulateAlpha. animateItem's fade-out is the one default fade left (nothing else keeps a removed item on screen).
+- Play transition: the default is "Artwork Dissolve" (the title's art covers the video from Play, then dissolves into it at the first steady frame). "Cut to Black" (Settings → Playback) is the old instant cut and must keep behaving exactly as it did.
 - Motion: calm, Apple-TV-like. Use the `Glide` easing and critically damped springs for scrolling. Keep current timings unless asked.
 
 ## Releasing (version every delivered change)

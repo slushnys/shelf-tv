@@ -581,10 +581,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun image(path: String?, w: Int, h: Int, png: Boolean = false): String? =
         server?.let { plex.imageUrl(it, path, w, h, png) }
 
+    /** The item Play was pressed on: the player shows its artwork and title while the full metadata loads. */
+    var playPreview: PlexItem? = null
+
     fun play(item: PlexItem, fromStart: Boolean = false) {
         val s = server ?: return
         ambientTrailer = null
         playerFolded = false
+        playPreview = item
         if (prefs.playWithPlexApp) apps.playInPlex(s, item) else {
             prefetchPlayable(item) // no-op when Home's dwell already did it
             push(Screen.Player(item.ratingKey, fromStart))

@@ -240,6 +240,7 @@ fun Backdrop(url: String?, dim: Float = 0f, trailer: String? = null, tintUrl: St
             val c = tint ?: stage.tint
             val scrim = withContext(Dispatchers.Default) { scrimBitmap(c, dim) }
             stage.show(scope, ArtLayer(art), scrim, c, dim)
+            if (dim == 0f) ArtCovers.put(u, ArtCover(art, scrim))
             stage.shown = shown
         } else if (dim != stage.dim) {
             val scrim = withContext(Dispatchers.Default) { scrimBitmap(stage.tint, dim) }
@@ -271,6 +272,47 @@ fun Backdrop(url: String?, dim: Float = 0f, trailer: String? = null, tintUrl: St
             }
         )
     }
+}
+
+/** A decoded backdrop with its baked scrim (no extra dim): the picture Backdrop shows, drawn as one unit. */
+@Stable
+class ArtCover(val art: ImageBitmap, val scrim: ImageBitmap)
+
+/**
+ * The last few covers Backdrop showed, by art url. The play transition starts from the very picture
+ * the title already has behind Home or Detail, so it is on screen in its first frame.
+ */
+private object ArtCovers {
+    private val recent = android.util.LruCache<String, ArtCover>(3)
+    fun peek(url: String): ArtCover? = recent.get(url)
+    fun put(url: String, cover: ArtCover) { recent.put(url, cover) }
+}
+
+/** Same art and scrim as Backdrop (without its dim). Instant when Backdrop already showed [url]; otherwise loaded, null until then. */
+@Composable
+fun rememberArtCover(url: String?, tintUrl: String?): ArtCover? {
+    val ctx = LocalContext.current
+    var cover by remember(url) { mutableStateOf(url?.let { ArtCovers.peek(it) }) }
+    LaunchedEffect(url) {
+        if (url != null && cover == null) cover = loadArtCover(ctx, url, tintUrl)
+    }
+    return cover
+}
+
+private suspend fun loadArtCover(ctx: Context, url: String, tintUrl: String?): ArtCover? = coroutineScope {
+    val tinted = async { loadTint(ctx, tintUrl ?: url) }
+    val art = loadArt(ctx, url) ?: return@coroutineScope null
+    val scrim = withContext(Dispatchers.Default) { scrimBitmap(tinted.await() ?: Color.Black, 0f) }
+    ArtCover(art, scrim).also { ArtCovers.put(url, it) }
+}
+
+/** The cover at [alpha]: two plain draws (art, scrim), no offscreen layer. */
+fun DrawScope.drawArtCover(cover: ArtCover, alpha: Float) {
+    drawCropped(cover.art, alpha)
+    drawImage(
+        cover.scrim, dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+        alpha = alpha, filterQuality = FilterQuality.Low,
+    )
 }
 
 private fun DrawScope.drawArt(image: ImageBitmap?, alpha: Float) {

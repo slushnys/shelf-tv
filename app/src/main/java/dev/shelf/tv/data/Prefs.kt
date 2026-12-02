@@ -49,6 +49,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("tunneling", true)
         set(v) = sp.edit().putBoolean("tunneling", v).apply()
 
+    /** Play transition: true = the title's artwork dissolves into the film ("Artwork Dissolve"), false = straight to black ("Cut to Black"). */
+    var playDissolve: Boolean
+        get() = sp.getBoolean("play_dissolve", true)
+        set(v) = sp.edit().putBoolean("play_dissolve", v).apply()
+
     /** Small network/buffer readout in the player. */
     var playbackStats: Boolean
         get() = sp.getBoolean("playback_stats", true)

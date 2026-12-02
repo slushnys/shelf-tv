@@ -26,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +62,7 @@ fun SearchScreen(vm: ShelfViewModel) {
     val ctx = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<PlexItem>?>(null) }
+    val resultsAdded = rememberAddedKeys(results ?: emptyList()) { "q" + it.ratingKey }
     var fieldFocused by remember { mutableStateOf(false) }
     val mem = vm.focus
 
@@ -148,7 +151,8 @@ fun SearchScreen(vm: ShelfViewModel) {
                 )
             }
             items(results ?: emptyList(), key = { "q" + it.ratingKey }) { item ->
-                Box(Modifier.animateItem()) {
+                // animateItem's placement and fade-out as before; its fade-in has no compositing control, so it is ours.
+                Box(Modifier.animateItem(fadeInSpec = null).fadeInIfAdded(resultsAdded, "q" + item.ratingKey, spring(stiffness = Spring.StiffnessMediumLow))) {
                     PosterCard(
                         item = item,
                         imageUrl = vm.image(item.poster, 300, 450),

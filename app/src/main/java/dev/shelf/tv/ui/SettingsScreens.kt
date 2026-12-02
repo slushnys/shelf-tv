@@ -147,6 +147,14 @@ fun SettingsScreen(vm: ShelfViewModel) {
                 ) { plexApp = !plexApp; vm.prefs.playWithPlexApp = plexApp }
             }
             item {
+                var dissolve by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(vm.prefs.playDissolve) }
+                SettingRow(
+                    "Play Transition",
+                    if (dissolve) "Artwork Dissolve" else "Cut to Black",
+                    Modifier.remembersFocus("playfx", mem),
+                ) { dissolve = !dissolve; vm.prefs.playDissolve = dissolve }
+            }
+            item {
                 var trailers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(vm.prefs.backgroundTrailers) }
                 SettingRow(
                     "Background Trailers",

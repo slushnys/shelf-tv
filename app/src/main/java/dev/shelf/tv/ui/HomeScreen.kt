@@ -297,12 +297,21 @@ private fun rememberRow(tiles: Int): LazyListState {
     return rememberLazyListState(prefetchStrategy = strategy)
 }
 
-/** Placement + fade for items that get reordered, added or removed. */
-private fun LazyItemScope.motion(on: Boolean = true): Modifier =
-    if (on) Modifier.animateItem(fadeInSpec = ItemFadeIn, placementSpec = ItemSlide, fadeOutSpec = ItemFadeOut) else Modifier
+/**
+ * Placement + fades for items that get reordered, added or removed. animateItem's own fades have no
+ * compositing control (they render into an offscreen buffer mid-fade), so the fade-in is ours
+ * ([fadeInIfAdded], ModulateAlpha); the fade-out stays animateItem's, as only it keeps a removed item on screen.
+ * [added] null = no fade-in (a tile that is always there).
+ */
+@Composable
+private fun LazyItemScope.motion(added: AddedKeys? = null, key: Any = "", on: Boolean = true): Modifier =
+    if (on) Modifier.animateItem(fadeInSpec = null, placementSpec = ItemSlide, fadeOutSpec = ItemFadeOut).let { m ->
+        if (added != null) m.fadeInIfAdded(added, key) else m
+    } else Modifier
 
-private fun LazyGridItemScope.motion(): Modifier =
-    Modifier.animateItem(fadeInSpec = ItemFadeIn, placementSpec = ItemSlide, fadeOutSpec = ItemFadeOut)
+@Composable
+private fun LazyGridItemScope.motion(added: AddedKeys, key: Any): Modifier =
+    Modifier.animateItem(fadeInSpec = null, placementSpec = ItemSlide, fadeOutSpec = ItemFadeOut).fadeInIfAdded(added, key)
 
 /**
  * Warms Coil's memory cache for tiles about to scroll in. The request size has to be the one the
@@ -387,6 +396,8 @@ fun HomeTab(vm: ShelfViewModel) {
         if (!vm.playerExiting && vm.screen == Screen.Home) upNextSettled = vm.upNextToStart
     }
     val upNextQuiet = upNextSettled != vm.upNextToStart
+    val cwAdded = rememberAddedKeys(vm.continueWatching) { "cw" + it.ratingKey }
+    val appsAdded = rememberAddedKeys(vm.pinned) { "app" + it.packageName }
 
     // Rows below the fold: their first posters and the titles' logos load before they scroll in.
     LaunchedEffect(list, vm.server) {
@@ -426,7 +437,7 @@ fun HomeTab(vm: ShelfViewModel) {
                         ContinueCard(
                             item = item,
                             imageUrl = vm.image(thumb, 600, 338),
-                            modifier = motion(!upNextQuiet).remembersFocus(
+                            modifier = motion(cwAdded, "cw" + item.ratingKey, !upNextQuiet).remembersFocus(
                                 "cw" + item.ratingKey, mem,
                                 isDefault = vm.continueWatching.firstOrNull()?.ratingKey == item.ratingKey,
                             ),
@@ -449,7 +460,7 @@ fun HomeTab(vm: ShelfViewModel) {
                     LaunchedEffect(slot) { if (slot >= 0) appsState.keepInView("app" + app.packageName) }
                     AppTile(
                         app = app,
-                        modifier = motion().remembersFocus(
+                        modifier = motion(appsAdded, "app" + app.packageName).remembersFocus(
                             "app" + app.packageName, mem,
                             isDefault = vm.contentSettled && vm.continueWatching.isEmpty() && app == vm.pinned.first(),
                         ),
@@ -541,6 +552,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
     val lastShown = remember(type) { arrayOfNulls<List<PlexItem>>(1) }
     if (cached != null) lastShown[0] = cached
     val items = cached ?: lastShown[0]
+    val gridAdded = rememberAddedKeys(items ?: emptyList()) { "g" + it.ratingKey }
     var error by remember(cacheKey) { mutableStateOf<String?>(null) }
     val mem = vm.focus
     val context = LocalContext.current
@@ -650,7 +662,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
                     item = item,
                     imageUrl = vm.image(item.poster, 300, 450),
                     width = null,
-                    modifier = motion().remembersFocus("g" + item.ratingKey, mem, isDefault = item == items.first()),
+                    modifier = motion(gridAdded, "g" + item.ratingKey).remembersFocus("g" + item.ratingKey, mem, isDefault = item == items.first()),
                     onFocus = { vm.spotlight = item },
                     onClick = { vm.details(item) },
                     onLongClick = { vm.menuFor = item },

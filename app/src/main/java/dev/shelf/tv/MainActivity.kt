@@ -29,6 +29,7 @@ import dev.shelf.tv.ui.FocusFallback
 import dev.shelf.tv.ui.HomeTab
 import dev.shelf.tv.ui.HomeTopBar
 import dev.shelf.tv.ui.Glide
+import dev.shelf.tv.ui.fadeWithoutBuffer
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -62,8 +63,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.platform.LocalFocusManager
 import android.os.SystemClock
 import kotlinx.coroutines.launch
@@ -157,12 +156,6 @@ private fun layerOf(from: Screen?, to: Screen?, folded: Boolean): Layer = when {
     from is Screen.Player || to is Screen.Player -> Layer.Player
     (to is Screen.Detail && from == null) || (from is Screen.Detail && to == null) -> Layer.Page
     else -> Layer.Push
-}
-
-/** Mid-fade: ModulateAlpha (no full-screen offscreen buffer). At 0 or 1: a plain layer, which the GPU skips / draws as is. */
-private fun GraphicsLayerScope.fadeWithoutBuffer(a: Float) {
-    alpha = a
-    compositingStrategy = if (a > 0f && a < 1f) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
 }
 
 /** Backdrop and ambient trailer: the only place that reads vm.spotlight, so Root doesn't recompose per focus move. */
@@ -357,7 +350,8 @@ private fun Root(vm: ShelfViewModel) {
                     val entering = targetState == EnterExitState.Visible
                     when (layer()) {
                         Layer.Cut -> snap()
-                        Layer.Player -> tween(if (entering) 300 else 200)
+                        // Artwork Dissolve: the title's artwork is on screen at once; Cut to Black fades up from black.
+                        Layer.Player -> if (entering && vm.prefs.playDissolve) snap() else tween(if (entering) 300 else 200)
                         // Never visible as a fade; on the way out it just keeps the layer (and its title)
                         // on top until Home has finished fading in beneath it.
                         Layer.Page -> if (entering) snap() else tween(380)
