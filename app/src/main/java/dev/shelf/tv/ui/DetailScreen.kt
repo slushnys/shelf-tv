@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,6 +50,9 @@ import coil.compose.AsyncImage
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.qualityBadges
 
+/** Episode cards (158) + title lines + the row's vertical padding. */
+private val EPISODE_ROW_HEIGHT = 236.dp
+
 @Composable
 fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     // Start from the tile's data so the header is on screen from the very first frame.
@@ -62,8 +66,13 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         translationY = (1f - t) * 24.dp.toPx()
     }
     var seasons by remember(ratingKey) { mutableStateOf<List<PlexItem>>(emptyList()) }
+    // The pill that is selected/focused right now; the episodes below follow it after a short settle.
     var season by remember(ratingKey) { mutableStateOf<PlexItem?>(null) }
+    // Episodes on screen and the season they belong to: they stay until the next season's arrive.
     var episodes by remember(ratingKey) { mutableStateOf<List<PlexItem>?>(null) }
+    var episodesSeason by remember(ratingKey) { mutableStateOf<String?>(null) }
+    // Per season for the life of the page: season ratingKey -> (dataVersion it was read at, episodes).
+    val episodeCache = remember(ratingKey) { HashMap<String, Pair<Int, List<PlexItem>>>() }
     var focusedEp by remember(ratingKey) { mutableStateOf<PlexItem?>(null) }
     var failed by remember(ratingKey) { mutableStateOf(false) }
     val mem = vm.focus
@@ -91,8 +100,21 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     }
     LaunchedEffect(season?.ratingKey, vm.dataVersion) {
         val s = season ?: return@LaunchedEffect
-        if (episodes?.firstOrNull()?.parentRatingKey != s.ratingKey) episodes = null
-        episodes = loadOrNull { vm.loadChildren(s.ratingKey) } ?: emptyList()
+        val cached = episodeCache[s.ratingKey]
+        if (cached != null) {
+            episodes = cached.second
+            episodesSeason = s.ratingKey
+            if (cached.first == vm.dataVersion) return@LaunchedEffect // already current
+        } else if (episodes != null) {
+            delay(280) // focus walking over the pills: only the season it comes to rest on is fetched
+        }
+        val version = vm.dataVersion
+        val fresh = loadOrNull { vm.loadChildren(s.ratingKey) }
+        if (fresh != null) episodeCache[s.ratingKey] = version to fresh
+        if (fresh != null || cached == null) {
+            episodes = fresh ?: emptyList()
+            episodesSeason = s.ratingKey
+        }
     }
 
     val it = item
@@ -206,14 +228,17 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         if (it.isShow) {
             item("episodes") {
                 val rowState = rememberLazyListState()
-                LaunchedEffect(episodes, next?.ratingKey) {
+                // A new season starts at its first episode (or the one to watch next); a refresh of the same season keeps the scroll.
+                LaunchedEffect(episodesSeason, next?.ratingKey) {
                     val idx = episodes?.indexOfFirst { e -> e.ratingKey == next?.ratingKey } ?: -1
-                    if (idx > 0) rowState.scrollToItem(idx)
+                    rowState.scrollToItem(idx.coerceAtLeast(0))
                 }
                 Column(Modifier.rise(5).padding(top = if (seasons.size > 1) 8.dp else 40.dp)) {
                     LazyRow(
                         state = rowState,
-                        modifier = Modifier.focusRestorer { if (episodeAttached[0]) episodeFR else FocusRequester.Default },
+                        // Room for the cards before they arrive: the page below does not collapse and regrow.
+                        modifier = Modifier.heightIn(min = EPISODE_ROW_HEIGHT)
+                            .focusRestorer { if (episodeAttached[0]) episodeFR else FocusRequester.Default },
                         contentPadding = PaddingValues(horizontal = Tok.Edge, vertical = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
@@ -233,16 +258,18 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                         }
                     }
                     val f = focusedEp
-                    if (f != null && f.parentRatingKey == season?.ratingKey && !f.summary.isNullOrBlank()) {
-                        Text(
-                            f.summary,
-                            modifier = Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).width(760.dp),
-                            color = Tok.Text2,
-                            fontSize = 15.sp,
-                            lineHeight = 21.sp,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    // Fixed height (3 lines): the summary coming and going moves nothing.
+                    Box(Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).width(760.dp).height(63.dp)) {
+                        if (f != null && f.parentRatingKey == episodesSeason && !f.summary.isNullOrBlank()) {
+                            Text(
+                                f.summary,
+                                color = Tok.Text2,
+                                fontSize = 15.sp,
+                                lineHeight = 21.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -269,7 +296,6 @@ private fun EpisodeCard(
             modifier = modifier
                 .width(280.dp)
                 .height(158.dp)
-                .tilt(tilt)
                 .onFocusChanged { f -> focused = f.isFocused; if (f.isFocused) onFocus() },
             shape = CardDefaults.shape(Tok.CardShape),
             colors = CardDefaults.colors(containerColor = Tok.Card, focusedContainerColor = Tok.Card),

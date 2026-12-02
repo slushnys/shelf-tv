@@ -2,14 +2,19 @@ package dev.shelf.tv.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.delay
 
 /**
@@ -20,11 +25,19 @@ import kotlinx.coroutines.delay
 class FocusMemory {
     private val last = HashMap<String, String>()
     /** Screen whose tiles may take focus right now (matches [Screen.toString]). */
-    var current = Screen.Home.toString()
+    var current by mutableStateOf(Screen.Home.toString())
         private set
 
+    private var pendingKey by mutableStateOf<String?>(DEFAULT)
+
+    /** Key presses seen on tiles of the current screen; a press after [pending] was set means the user took over. */
+    private var presses = 0
+    private var pendingAtPress = 0
+
     /** Key that should take focus next; [DEFAULT] means "the screen's default tile". */
-    var pending by mutableStateOf<String?>(DEFAULT)
+    var pending: String?
+        get() = pendingKey
+        set(v) { pendingKey = v; pendingAtPress = presses }
 
     fun enter(screen: Screen) {
         current = screen.toString()
@@ -40,10 +53,15 @@ class FocusMemory {
         last[current] = key
     }
 
-    fun consumed() { pending = null }
+    fun consumed() { pendingKey = null }
 
-    /** Gives up on a remembered key that never composed (list changed). */
-    fun fallback() { if (pending != null && pending != DEFAULT) pending = DEFAULT }
+    /** Gives up on a remembered key that never composed (list changed). Not a new request: keeps [userMoved]. */
+    fun fallback() { if (pendingKey != null && pendingKey != DEFAULT) pendingKey = DEFAULT }
+
+    internal fun pressed() { presses++ }
+
+    /** True once the user pressed a key after the pending request was made: never pull focus back then. */
+    internal fun userMoved() = presses != pendingAtPress
 
     companion object { const val DEFAULT = "\u0000default" }
 }
@@ -58,23 +76,40 @@ fun Modifier.remembersFocus(key: String, memory: FocusMemory, isDefault: Boolean
     // The screen this tile belongs to; a tile on a layer that's animating away must not
     // answer focus requests meant for the screen underneath.
     val owner = LocalFocusScope.current
-    val pending = memory.pending
-    val mine = owner == memory.current && (pending == key || (pending == FocusMemory.DEFAULT && isDefault))
-    if (mine) {
-        LaunchedEffect(pending) {
-            // Re-assert a few times: when the previously focused tile was removed, the
-            // framework may hand focus to the first focusable (top bar) a beat later.
+    val default by rememberUpdatedState(isDefault)
+    // Non-null only while this tile is the one asked to take focus. Derived, so a pending change
+    // recomposes just the tile it concerns instead of every tile on the screen.
+    val request by remember(key, owner) {
+        derivedStateOf {
+            val p = memory.pending
+            if (owner == memory.current && (p == key || (p == FocusMemory.DEFAULT && default))) p else null
+        }
+    }
+    val asked = request
+    if (asked != null) {
+        LaunchedEffect(asked) {
+            // Re-assert for a moment: when the previously focused tile was removed, the framework
+            // may hand focus to the first focusable (top bar) a beat later. Stops for good as soon
+            // as the user presses a key, and once focus has stayed put long enough.
             delay(30)
-            repeat(4) {
-                if (!hasFocus[0]) runCatching { requester.requestFocus() }
-                delay(120)
+            var heldFor = 0
+            var waited = 0
+            while (waited < 600 && heldFor < 200) {
+                if (memory.userMoved()) break
+                if (hasFocus[0]) heldFor += 40 else { heldFor = 0; runCatching { requester.requestFocus() } }
+                delay(40)
+                waited += 40
             }
-            if (hasFocus[0]) memory.consumed()
+            if (hasFocus[0] || memory.userMoved()) memory.consumed()
         }
     }
     return this
         .focusRequester(requester)
         .onFocusChanged { hasFocus[0] = it.isFocused; if (it.isFocused) memory.focused(key) }
+        .onPreviewKeyEvent { e ->
+            if (e.type == KeyEventType.KeyDown && owner == memory.current) memory.pressed()
+            false
+        }
 }
 
 /** Screen-level safety net: if the remembered tile is gone, fall back to default. */

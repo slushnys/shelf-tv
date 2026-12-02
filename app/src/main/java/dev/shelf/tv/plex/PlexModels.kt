@@ -47,7 +47,13 @@ data class PlexSection(
     val key: String = "",
     val type: String = "",
     val title: String = "",
+    /** Bumped by Plex when the section's items change; lets the app skip reloading an unchanged library. */
+    val updatedAt: Long? = null,
+    val contentChangedAt: Long? = null,
 )
+
+/** One page of a section listing; [total] is the whole section's size. */
+data class LibraryPage(val items: List<PlexItem>, val total: Int)
 
 @Serializable
 data class PlexTag(val tag: String = "")
