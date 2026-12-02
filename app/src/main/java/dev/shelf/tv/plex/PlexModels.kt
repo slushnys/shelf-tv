@@ -2,6 +2,11 @@ package dev.shelf.tv.plex
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonTransformingSerializer
 
 @Serializable
 data class PlexPin(val id: Long, val code: String, val authToken: String? = null)
@@ -59,7 +64,13 @@ data class LibraryPage(val items: List<PlexItem>, val total: Int)
 data class PlexTag(val tag: String = "")
 
 @Serializable
-data class PlexOnDeck(@SerialName("Metadata") val metadata: List<PlexItem> = emptyList())
+data class PlexOnDeck(@SerialName("Metadata") @Serializable(with = OneOrManyItems::class) val metadata: List<PlexItem> = emptyList())
+
+/** Plex's JSON sends OnDeck's Metadata as one object (an array everywhere else): take either. */
+internal object OneOrManyItems : JsonTransformingSerializer<List<PlexItem>>(ListSerializer(PlexItem.serializer())) {
+    override fun transformDeserialize(element: JsonElement): JsonElement =
+        if (element is JsonObject) JsonArray(listOf(element)) else element
+}
 
 @Serializable
 data class PlexRating(val image: String = "", val value: Double? = null, val type: String = "")

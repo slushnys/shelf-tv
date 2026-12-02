@@ -82,6 +82,8 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     val episodeCache = remember(ratingKey) { HashMap<String, Pair<Int, List<PlexItem>>>() }
     var focusedEp by remember(ratingKey) { mutableStateOf<PlexItem?>(null) }
     var failed by remember(ratingKey) { mutableStateOf(false) }
+    // The title (and a show's seasons) have been asked of Plex at least once, whatever came back.
+    var loadDone by remember(ratingKey) { mutableStateOf(false) }
     val mem = vm.focus
     val seasonFR = remember(ratingKey) { FocusRequester() }
     val episodeFR = remember(ratingKey) { FocusRequester() }
@@ -91,19 +93,29 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     val seasonRow = androidx.compose.foundation.lazy.rememberLazyListState()
 
     LaunchedEffect(ratingKey, vm.dataVersion) {
-        val loaded = runCatching { vm.loadItem(ratingKey) }.getOrNull()
-        if (loaded == null) { if (item == null) failed = true; return@LaunchedEffect }
-        item = loaded
-        vm.spotlight = loaded
-        if (loaded.isShow) {
-            val s = runCatching { vm.loadChildren(ratingKey) }.getOrDefault(emptyList()).filter { it.isSeason }
-            seasons = s
-            val next = loaded.onDeck?.metadata?.firstOrNull()
-            season = s.firstOrNull { it.ratingKey == season?.ratingKey }
-                ?: s.firstOrNull { it.index == next?.parentIndex }
-                ?: s.firstOrNull { !it.watched && (it.index ?: 0) > 0 }
-                ?: s.firstOrNull()
+        val loaded = loadOrNull { vm.loadItem(ratingKey) }
+        if (loaded != null) {
+            item = loaded
+            vm.spotlight = loaded
+        } else if (item == null) {
+            failed = true
+            loadDone = true
+            return@LaunchedEffect
         }
+        // The seed already knows a show is a show: its seasons load even when the full metadata didn't.
+        if ((loaded ?: item)?.isShow == true) {
+            val children = loadOrNull { vm.loadChildren(ratingKey) }
+            if (children != null) {
+                val s = children.filter { it.isSeason }
+                seasons = s
+                val next = loaded?.onDeck?.metadata?.firstOrNull()
+                season = s.firstOrNull { it.ratingKey == season?.ratingKey }
+                    ?: s.firstOrNull { it.index == next?.parentIndex }
+                    ?: s.firstOrNull { !it.watched && (it.index ?: 0) > 0 }
+                    ?: s.firstOrNull()
+            }
+        }
+        loadDone = true
     }
     LaunchedEffect(season?.ratingKey, vm.dataVersion) {
         val s = season ?: return@LaunchedEffect
@@ -138,6 +150,9 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
             ?: episodes?.firstOrNull()
         else -> it
     }
+    // Nothing to play once loading has settled (a show without episodes, or Plex failing): the page's first
+    // button takes focus instead, else focus would stay on the Home tile underneath.
+    val settled = loadDone && (!it.isShow || seasons.isEmpty() || episodes != null)
     // Warm what Play will wait for: the metadata of the title it starts (the show's spotlight isn't playable).
     LaunchedEffect(next?.ratingKey, vm.dataVersion) { next?.let { n -> vm.prefetchPlayable(n) } }
     // And its stream: while this page is the top screen, the first seconds of what Play starts are loaded.
@@ -200,7 +215,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                     if (it.isMovie || it.isShow) {
                         ActionButton(
                             if (it.watched) "Mark Unwatched" else "Mark Watched",
-                            Modifier.remembersFocus("watched", mem),
+                            Modifier.remembersFocus("watched", mem, isDefault = next == null && settled),
                         ) { vm.menuActions(it).firstOrNull { a -> a.label.startsWith("Mark") }?.run?.invoke() }
                     }
                     if (next != null && (next.viewOffset ?: 0L) > 0L) {

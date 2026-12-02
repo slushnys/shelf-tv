@@ -12,12 +12,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 
-/** Like runCatching for loads in effects, but a cancelled effect stays cancelled (no bogus error/empty result). */
+/**
+ * Like runCatching for loads in effects, but a cancelled effect stays cancelled (no bogus error/empty result).
+ * Failures are logged, so a screen that comes up empty says why in logcat.
+ */
 suspend fun <T> loadOrNull(block: suspend () -> T): T? = try {
     block()
 } catch (e: kotlinx.coroutines.CancellationException) {
     throw e
 } catch (e: Exception) {
+    android.util.Log.w("Shelf", "load failed: $e")
     null
 }
 
