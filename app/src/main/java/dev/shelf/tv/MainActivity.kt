@@ -324,7 +324,8 @@ private fun Root(vm: ShelfViewModel) {
                                     Modifier
                                         .fillMaxSize()
                                         .graphicsLayer { fadeWithoutBuffer(fade.value) }
-                                        .focusProperties { canFocus = tilesFocusable() }
+                                        // Only ever false: an outer canFocus = true would turn the rows' focus groups into targets.
+                                        .focusProperties { if (!tilesFocusable()) canFocus = false }
                                 ) {
                                     holder.SaveableStateProvider("home$tab") {
                                         when (tab) {
