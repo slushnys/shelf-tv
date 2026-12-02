@@ -30,6 +30,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -70,7 +76,20 @@ fun ContextMenuHost(vm: ShelfViewModel) {
 fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f }) {
     val actions = remember(item.ratingKey, item.viewOffset, item.viewCount) { vm.menuActions(item) }
     val first = remember { FocusRequester() }
-    LaunchedEffect(item.ratingKey) { delay(30); runCatching { first.requestFocus() } }
+    val inMenu = remember { booleanArrayOf(false) }
+    // Focus has to be in the menu while it is open, or D-pad keys move the page behind it. One request after 30 ms
+    // can miss (the page is busy composing, or the request lands before the menu is attached), so keep it up:
+    // cheap, and it also pulls focus back if something else takes it.
+    LaunchedEffect(item.ratingKey) {
+        delay(30)
+        while (vm.menuFor != null) {
+            if (!inMenu[0]) runCatching { first.requestFocus() }
+            delay(50)
+        }
+    }
+    // The press that opened the menu (OK held) is still going: its repeats and its release reach the menu's first item
+    // once it has focus, and the release would click it. Nothing counts until a fresh OK press starts.
+    val okArmed = remember { booleanArrayOf(false) }
     // Remember the tile the menu was opened from before focus moves into the menu.
     val returnTo = remember { vm.focus.lastKey() }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { vm.focus.pending = returnTo ?: FocusMemory.DEFAULT } }
@@ -92,7 +111,13 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
                 .background(Color(0xF02C2C2E))
                 .padding(18.dp)
                 .focusProperties { onExit = { cancelFocusChange() } }
-                .focusGroup(),
+                .onFocusChanged { inMenu[0] = it.hasFocus }
+                .focusGroup()
+                .onPreviewKeyEvent { e ->
+                    if (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                    if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) okArmed[0] = true
+                    !okArmed[0]
+                },
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(

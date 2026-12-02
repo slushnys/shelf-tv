@@ -679,6 +679,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var trackChoices by remember { mutableStateOf<Pair<List<TrackChoice>, List<TrackChoice>>>(emptyList<TrackChoice>() to emptyList()) }
     val rootFocus = remember { FocusRequester() }
     val rootHasFocus = remember { booleanArrayOf(false) }
+    // The root itself holds focus (not just a descendant such as a panel row).
+    val rootFocused = remember { booleanArrayOf(false) }
     val panelFocus = remember { FocusRequester() }
 
     // Restarts on any input, and when the track panel closes, so the bar never sticks.
@@ -766,7 +768,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             }
             delay(50); runCatching { panelFocus.requestFocus() }
         }
-        else runCatching { rootFocus.requestFocus() }
+        else {
+            // The panel fades out with its focused row still in it: a single request can land on a node that is
+            // about to go, leaving nothing focused and every key dead. Keep asking until the root really has it.
+            var tries = 0
+            while (!rootFocused[0] && !exiting && tries++ < 20) {
+                runCatching { rootFocus.requestFocus() }
+                delay(50)
+            }
+        }
     }
 
     fun scrub(deltaMs: Long) {
@@ -802,7 +812,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             // Lifts to reveal Home; not drawn at all once gone (fill-rate is this TV's bottleneck).
             .drawBehind { val a = 1f - reveal.value; if (a > 0f) drawRect(Color.Black.copy(alpha = a)) }
             .focusRequester(rootFocus)
-            .onFocusChanged { rootHasFocus[0] = it.hasFocus }
+            .onFocusChanged { rootHasFocus[0] = it.hasFocus; rootFocused[0] = it.isFocused }
             .focusable()
             .onPreviewKeyEvent { e ->
                 if (panel) {
