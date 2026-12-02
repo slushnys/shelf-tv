@@ -28,6 +28,13 @@ Verification levels used below:
   - `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`)
   - `BasicTextField(value, onValueChange)` (SearchScreen)
 - **Held back on purpose:** Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
+- **Eyeball 1.4.0 on the TV.** Not installed or eyeballed yet:
+  - Play from a title page (a movie, and a show's Resume/Play) after a few seconds on it starts faster than from Home: `adb logcat -s ShelfPlayer | grep -E "start kind=|preload"`; `preload=hit` and a shorter `ready`/`firstFrame` than `preload=miss` (Start Over, or Play from a Home row)
+  - the preload is dropped on leaving the page: Back, another title's page, HOME, screensaver or standby (`preload dropped` in the log); opening the page again, or coming back from the player, preloads again (`preload start`)
+  - the page's background trailer is unaffected while a preload runs (no stutter, no audio glitch), and Play with tunneling + passthrough audio still starts cleanly
+  - lingering minutes on the page, then Play: it still starts (a dropped idle connection must recover through the normal retry)
+  - Settings → Playback → Preload on Title Page off: `preload=off`, behaviour as 1.3.1
+  - a title page for a title that only transcodes: nothing is preloaded
 - **Eyeball 1.3.1 on the TV.** Not installed or eyeballed yet:
   - screensaver (or standby) over a paused movie, then wake: seek, play and Back must work at once; same with the track panel open; same on Detail and Home (a tile must be focused)
   - Down: shows the controls, a second Down hides them; not while paused, scrubbing, or with the panel open
@@ -49,6 +56,22 @@ Verification levels used below:
   - Library-grid watched marks refresh lazily: the visible window is patched after a data change.
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
+
+## [1.4.0] - 2026-12-02
+
+### Added
+- **Preload on Title Page** (Settings → Playback, default on; `Prefs.preloadOnTitlePage`). On a title page (a movie, or the episode a show's Play picks) the first ~3 s of the stream Play would start are loaded in the background, so Play skips the connect + container parse + first buffer wait (the 4-5 s of a 4K remux).
+  - Same item, start position (resume offset or 0) and URL as the player uses: both build the `MediaItem` in `PlayEngine.kt`. Direct play only; a title with no file part is never preloaded (no transcode session is started).
+  - Built on Media3's `DefaultPreloadManager`, with the player created from the same builder (shared renderer capabilities, load control, bandwidth meter, media source factory, playback thread). The preload is network, container parse and sample buffer only: no decoder, no audio sink, no audio focus, so the page's trailer player and the tunneled movie player are untouched.
+  - One preload at a time, bounded to 3 s past the start; the parallel reader's own read-ahead stops with it (at most its 4 in-flight 4 MB chunks finish). It is dropped (network cancelled, buffer freed) on Back, another page, HOME, Activity stop (screensaver, standby) and when Play picks anything else. It restarts when the page is back on top, and when a refresh changes the resume offset.
+  - Play hands the preloaded source to the player (`setMediaSource`); a mismatch (other episode, Start Over, another position), a failed preload or a transcode start the normal way, silently. A preload still loading at Play is handed over as it is (the player carries it on) rather than discarded.
+  - The playback engine (`PlayEngine`) is built once, off the main thread, and rebuilt when Tunneled Playback changes.
+- Start timing log gains `preload=hit|miss|off`, and `preloadReady=yes|no` on a hit (whether the 3 s target was loaded by Play): `start kind=… prefetch=hit|miss preload=hit|miss|off [preloadReady=yes|no]`. `off` is the setting off, or a next-episode switch. Preload events log under the same tag (`preload start|ready|dropped|failed`).
+
+### Changed
+- `createPlayer`, `RateMeter` and the data source factories moved from `PlayerScreen.kt` to `PlayEngine.kt`; one load control and one `RateMeter` now serve every player. App version `versionName 1.4.0` / `versionCode 7`.
+
+Verification: built; install pending. Commit: fa3ee47.
 
 ## [1.3.1] - 2026-12-02
 
