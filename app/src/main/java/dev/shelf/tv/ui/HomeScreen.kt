@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,11 +21,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -37,6 +43,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,15 +51,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,7 +72,11 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.size.Scale
 import dev.shelf.tv.plex.PlexItem
+import kotlinx.coroutines.flow.collectLatest
 
 val TABS = listOf("Home", "Movies", "TV Shows")
 /** Same on every tab so the title sits at the same spot when you switch. */
@@ -100,20 +114,6 @@ fun MetaRow(imdb: Double?, meta: String, fontSize: androidx.compose.ui.unit.Text
     }
 }
 
-/** Content fades out under the top bar instead of being cut by a hard edge. */
-fun Modifier.fadeTopEdge(): Modifier = this
-    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        drawRect(
-            androidx.compose.ui.graphics.Brush.verticalGradient(
-                0f to androidx.compose.ui.graphics.Color.Transparent,
-                24.dp.toPx() / size.height to androidx.compose.ui.graphics.Color.Black,
-            ),
-            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
-        )
-    }
-
 /** One top bar shared by all tabs, floating above the content, so switching tabs never drops focus. */
 @Composable
 fun HomeTopBar(vm: ShelfViewModel) {
@@ -133,29 +133,53 @@ fun HomeTopBar(vm: ShelfViewModel) {
 
 // ---------------------------------------------------------------- hero
 
-/** Title as the show/movie's own logo artwork, falling back to bold text. */
+/**
+ * Title as the show/movie's own logo artwork, falling back to bold text. The text stays until the
+ * logo is decoded, then the two cross-fade (never a blank frame). Once a logo URL is known the
+ * logo's height is reserved, so nothing below moves when it fades in.
+ */
 @Composable
 fun TitleArt(text: String, logoUrl: String?, fontSize: androidx.compose.ui.unit.TextUnit, logoHeight: Dp, maxWidth: Dp = 480.dp) {
     var failed by remember(logoUrl) { mutableStateOf(false) }
-    if (logoUrl != null && !failed) {
-        coil.compose.AsyncImage(
-            model = logoUrl,
-            contentDescription = text,
-            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-            alignment = Alignment.BottomStart,
-            modifier = Modifier.height(logoHeight).widthIn(max = maxWidth),
-            onError = { failed = true },
-        )
-    } else {
-        Text(
-            text,
-            color = Tok.Text,
-            fontSize = fontSize,
-            lineHeight = fontSize * 1.1f,
-            fontWeight = FontWeight.Bold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+    var ready by remember(logoUrl) { mutableStateOf(false) }
+    val hasLogo = logoUrl != null && !failed
+    val logoShown by animateFloatAsState(if (hasLogo && ready) 1f else 0f, tween(220, easing = Glide), label = "titleLogo")
+    Box(
+        if (hasLogo) Modifier.heightIn(min = logoHeight) else Modifier,
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        if (logoShown < 1f) {
+            Text(
+                text,
+                modifier = Modifier.graphicsLayer {
+                    alpha = 1f - logoShown
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                },
+                color = Tok.Text,
+                fontSize = fontSize,
+                lineHeight = fontSize * 1.1f,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (hasLogo) {
+            coil.compose.AsyncImage(
+                model = logoUrl,
+                contentDescription = text,
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                alignment = Alignment.BottomStart,
+                modifier = Modifier
+                    .height(logoHeight)
+                    .widthIn(max = maxWidth)
+                    .graphicsLayer {
+                        alpha = logoShown
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                    },
+                onSuccess = { ready = true },
+                onError = { failed = true },
+            )
+        }
     }
 }
 
@@ -181,6 +205,8 @@ private fun SpotlightHero(vm: ShelfViewModel, height: Dp, summaryLines: Int) {
     Hero(spot, height = if (spot == null) 24.dp else height, summaryLines = summaryLines, logo = vm::logo, imdb = vm::imdb)
 }
 
+private const val HERO_OUT_MS = 110
+
 @Composable
 fun Hero(
     item: PlexItem?,
@@ -194,21 +220,26 @@ fun Hero(
         Modifier.fillMaxWidth().height(height).padding(start = Tok.Edge, end = Tok.Edge, top = HERO_TOP),
         contentAlignment = Alignment.TopStart,
     ) {
+        val shownBefore = remember { booleanArrayOf(false) }
         var settled by remember { mutableStateOf(item) }
         LaunchedEffect(item?.ratingKey) { delay(140); settled = item }
         AnimatedContent(
             targetState = settled,
             contentKey = { it?.ratingKey },
             // Children animate themselves (staggered rise), the container just cross-fades out.
-            transitionSpec = { EnterTransition.None togetherWith fadeOut(tween(160)) },
+            // No size transition: it would relayout every frame and clip the rising children.
+            transitionSpec = { (EnterTransition.None togetherWith fadeOut(tween(HERO_OUT_MS))).using(null) },
             label = "hero",
         ) { it ->
             if (it == null) return@AnimatedContent
-            val density = androidx.compose.ui.platform.LocalDensity.current
+            val density = LocalDensity.current
             val rise = with(density) { 22.dp.roundToPx() }
+            // The new text starts only once the old one is gone, so the two never overlap
+            // (nothing to wait for when the hero first appears).
+            val wait = remember { (if (shownBefore[0]) HERO_OUT_MS else 0).also { shownBefore[0] = true } }
             fun stagger(i: Int) = Modifier.animateEnterExit(
-                enter = fadeIn(tween(380, delayMillis = 70 * i)) +
-                    slideInVertically(tween(600, delayMillis = 70 * i, easing = Glide)) { rise },
+                enter = fadeIn(tween(380, delayMillis = wait + 70 * i)) +
+                    slideInVertically(tween(600, delayMillis = wait + 70 * i, easing = Glide)) { rise },
                 exit = ExitTransition.None,
             )
             Column(Modifier.width(640.dp)) {
@@ -254,13 +285,65 @@ fun Hero(
 
 // ---------------------------------------------------------------- home tab
 
+/** Rows prefetch about a screen-width of tiles when they are about to scroll into view. */
+@Composable
+private fun rememberRow(tiles: Int): LazyListState {
+    // Remembered: the strategy is a key of the saved state, a new instance per recomposition would reset the scroll.
+    val strategy = remember(tiles) { LazyListPrefetchStrategy(nestedPrefetchItemCount = tiles) }
+    return rememberLazyListState(prefetchStrategy = strategy)
+}
+
+/** Placement + fade for items that get reordered, added or removed. */
+private fun LazyItemScope.motion(on: Boolean = true): Modifier =
+    if (on) Modifier.animateItem(fadeInSpec = ItemFadeIn, placementSpec = ItemSlide, fadeOutSpec = ItemFadeOut) else Modifier
+
+private fun LazyGridItemScope.motion(): Modifier =
+    Modifier.animateItem(fadeInSpec = ItemFadeIn, placementSpec = ItemSlide, fadeOutSpec = ItemFadeOut)
+
+/**
+ * Warms Coil's memory cache for tiles about to scroll in. The request size has to be the one the
+ * tile's AsyncImage will resolve (its laid-out px), or it would only warm the disk cache. Each
+ * URL once, one request at a time: bounded, never a flood.
+ */
+private class ImagePrefetcher(private val context: android.content.Context) {
+    private val done = HashSet<String>()
+
+    suspend fun warm(url: String?, w: Int, h: Int, scale: Scale = Scale.FILL) {
+        if (url == null || w <= 0 || h <= 0 || !done.add(url)) return
+        try {
+            context.imageLoader.execute(ImageRequest.Builder(context).data(url).size(w, h).scale(scale).build())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            done.remove(url); throw e
+        }
+    }
+}
+
+/** Glides a row just far enough that a tile that moved to a new slot is not left at (or past) the edge. */
+private suspend fun LazyListState.keepInView(key: Any) {
+    androidx.compose.runtime.withFrameNanos { } // after the layout that put the tile in its new slot
+    val info = layoutInfo
+    val tile = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return
+    val lead = tile.size * 0.6f
+    val end = tile.offset + tile.size
+    val viewport = info.viewportSize.width
+    val delta = when {
+        tile.offset < lead -> tile.offset - lead
+        end > viewport - lead -> end - (viewport - lead)
+        else -> 0f
+    }
+    if (delta != 0f) animateScrollBy(delta, EdgeGlide.scrollAnimationSpec)
+}
+
 @Composable
 fun HomeTab(vm: ShelfViewModel) {
     val list = rememberLazyListState()
-    val cwState = rememberLazyListState()
-    val appsState = rememberLazyListState()
+    val cwState = rememberRow(5)
+    val appsState = rememberRow(6)
     var moving by remember { mutableStateOf<String?>(null) }
     val mem = vm.focus
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val prefetch = remember { ImagePrefetcher(context) }
 
     // If the focused Up Next card vanished (watched / removed), land on the new first card.
     LaunchedEffect(vm.continueWatching) {
@@ -270,13 +353,57 @@ fun HomeTab(vm: ShelfViewModel) {
         }
     }
 
-    LaunchedEffect(vm.homeReset) { if (vm.homeReset > 0) { list.scrollToItem(0); cwState.scrollToItem(0) } }
+    // Home pressed while already home: glide back to the top (a fresh composition, e.g. coming
+    // from another tab, restores its old position first, so it just cuts).
+    val resetSeen = rememberSaveable { intArrayOf(vm.homeReset) }
+    val firstRun = remember { booleanArrayOf(true) }
+    LaunchedEffect(vm.homeReset) {
+        val fresh = firstRun[0]
+        firstRun[0] = false
+        if (resetSeen[0] == vm.homeReset) return@LaunchedEffect
+        resetSeen[0] = vm.homeReset
+        if (fresh) { list.scrollToItem(0); cwState.scrollToItem(0) }
+        else {
+            launch { cwState.animateScrollToItem(0) }
+            list.animateScrollToItem(0)
+        }
+    }
     // Back from the player: the title just watched is now first in Up Next. Applied on the very
     // first layout so the card the movie folds into is already in place.
     val upNextSeen = rememberSaveable { intArrayOf(vm.upNextToStart) }
     if (upNextSeen[0] != vm.upNextToStart) {
         upNextSeen[0] = vm.upNextToStart
         cwState.requestScrollToItem(0)
+    }
+    // That reorder happens while Home is still hidden under the player: it must not play as
+    // motion once Home is revealed, so Up Next items hold still until the player is gone.
+    var upNextSettled by remember { mutableIntStateOf(vm.upNextToStart) }
+    LaunchedEffect(vm.upNextToStart, vm.playerExiting, vm.screen) {
+        if (!vm.playerExiting && vm.screen == Screen.Home) upNextSettled = vm.upNextToStart
+    }
+    val upNextQuiet = upNextSettled != vm.upNextToStart
+
+    // Rows below the fold: their first posters and the titles' logos load before they scroll in.
+    LaunchedEffect(list, vm.server) {
+        val w = with(density) { 150.dp.roundToPx() }
+        val h = with(density) { (150.dp * 1.5f).roundToPx() }
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last ->
+            // Item 0 is Up Next (or its status line), 1 is Apps, recent rows follow.
+            for (idx in (last + 1)..(last + 2)) {
+                val shelf = vm.recent.getOrNull(idx - 2) ?: continue
+                for (item in shelf.items.take(8)) prefetch.warm(vm.image(item.poster, 300, 450), w, h)
+            }
+        }
+    }
+    LaunchedEffect(vm.continueWatching, vm.recent) {
+        val titles = vm.continueWatching + vm.recent.flatMap { it.items.take(12) }
+        vm.prefetchTitleMeta(titles)
+        // Once a logo URL is known, fetch the image at the size the hero will lay it out at.
+        val w = with(density) { 480.dp.roundToPx() }
+        val h = with(density) { 104.dp.roundToPx() }
+        snapshotFlow { titles.mapNotNull { vm.logoIfKnown(it) }.distinct() }.collect { urls ->
+            for (url in urls) prefetch.warm(url, w, h, Scale.FIT)
+        }
     }
 
     // Fixed header (never scrolls away); only the rows below it move.
@@ -294,7 +421,7 @@ fun HomeTab(vm: ShelfViewModel) {
                         ContinueCard(
                             item = item,
                             imageUrl = vm.image(thumb, 600, 338),
-                            modifier = Modifier.remembersFocus(
+                            modifier = motion(!upNextQuiet).remembersFocus(
                                 "cw" + item.ratingKey, mem,
                                 isDefault = vm.continueWatching.firstOrNull()?.ratingKey == item.ratingKey,
                             ),
@@ -312,9 +439,12 @@ fun HomeTab(vm: ShelfViewModel) {
         item("apps") {
             ShelfRow("Apps", appsState, Modifier.introRise(vm, 2)) {
                 items(vm.pinned, key = { "app" + it.packageName }) { app ->
+                    // The tile being moved keeps focus (same key) and glides to its new slot; keep it clear of the row's edge.
+                    val slot = if (moving == app.packageName) vm.pinned.indexOf(app) else -1
+                    LaunchedEffect(slot) { if (slot >= 0) appsState.keepInView("app" + app.packageName) }
                     AppTile(
                         app = app,
-                        modifier = Modifier.remembersFocus(
+                        modifier = motion().remembersFocus(
                             "app" + app.packageName, mem,
                             isDefault = vm.contentSettled && vm.continueWatching.isEmpty() && app == vm.pinned.first(),
                         ),
@@ -325,13 +455,13 @@ fun HomeTab(vm: ShelfViewModel) {
                         onMoveDone = { moving = null },
                     )
                 }
-                item("app-add") { AddTile(Modifier.remembersFocus("app-add", mem)) { vm.push(Screen.ManageApps) } }
+                item("app-add") { AddTile(motion().remembersFocus("app-add", mem)) { vm.push(Screen.ManageApps) } }
             }
         }
 
         vm.recent.forEachIndexed { idx, shelf ->
             item("recent" + shelf.section.key) {
-                val rowState = rememberLazyListState()
+                val rowState = rememberRow(8)
                 ShelfRow("Recently Added in ${shelf.section.title}", rowState, Modifier.introRise(vm, 3 + idx)) {
                     items(shelf.items, key = { "r" + shelf.section.key + it.ratingKey }) { item ->
                         PosterCard(
@@ -393,24 +523,75 @@ private fun PlexStatus(vm: ShelfViewModel) {
 
 private val SORTS = listOf("Recently Added" to "addedAt:desc", "A–Z" to "titleSort", "Release Date" to "originallyAvailableAt:desc")
 
+/** Library items re-read together when watched marks may be stale: aligned blocks of this size (+ one more block). */
+private const val WINDOW = 35
+
 @Composable
 fun LibraryTab(vm: ShelfViewModel, type: String) {
     val grid = rememberLazyGridState()
     var sort by remember(type) { mutableStateOf(SORTS[0].second) }
     val cacheKey = "$type|$sort"
-    val items = vm.libraryCache[cacheKey]
+    val cached = vm.libraryCache[cacheKey]
+    // The grid on screen: a sort change or a reload keeps showing the previous one until the new arrives.
+    val lastShown = remember(type) { arrayOfNulls<List<PlexItem>>(1) }
+    if (cached != null) lastShown[0] = cached
+    val items = cached ?: lastShown[0]
     var error by remember(cacheKey) { mutableStateOf<String?>(null) }
     val mem = vm.focus
+    val context = LocalContext.current
+    val prefetch = remember { ImagePrefetcher(context) }
 
-    LaunchedEffect(cacheKey, vm.sections, vm.server, vm.dataVersion) {
-        if (vm.server != null && vm.sections.isNotEmpty()) {
-            try {
-                vm.libraryCache[cacheKey] = vm.loadLibrary(type, sort)
-                error = null
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = e.message
+    // Reload only when the library's content changed (or this sort was never loaded). The first
+    // page shows as soon as it arrives when there is nothing on screen yet; otherwise the new list
+    // replaces the old in one step once complete.
+    val stamp = vm.libraryStamp(type)
+    LaunchedEffect(cacheKey, stamp) {
+        if (vm.server == null || vm.sections.isEmpty()) return@LaunchedEffect
+        val have = vm.libraryCache[cacheKey]
+        if (have != null && vm.libraryLoads[cacheKey]?.stamp == stamp) return@LaunchedEffect
+        val load = ShelfViewModel.LibraryLoad(stamp, vm.dataVersion)
+        var complete = false
+        try {
+            val all = vm.loadLibrary(type, sort) { page -> if (have == null) vm.libraryCache[cacheKey] = page }
+            if (vm.libraryCache[cacheKey] != all) vm.libraryCache[cacheKey] = all
+            vm.libraryLoads[cacheKey] = load
+            error = null
+            complete = true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message
+        } finally {
+            if (!complete && have == null) vm.libraryCache.remove(cacheKey) // never keep a half-loaded list as if complete
+        }
+    }
+
+    // Watched marks and progress change without the library changing (playback, Mark Watched):
+    // re-read just the rows around the visible ones, once per refresh, and patch them in place.
+    LaunchedEffect(cacheKey, cached != null) {
+        if (cached == null) return@LaunchedEffect
+        val refreshedAt = HashMap<Int, Int>() // block -> dataVersion it was re-read at
+        snapshotFlow { vm.dataVersion to ((grid.firstVisibleItemIndex - 1).coerceAtLeast(0) / WINDOW) }.collectLatest { (version, block) ->
+            val load = vm.libraryLoads[cacheKey] ?: return@collectLatest
+            if (maxOf(load.version, refreshedAt[block] ?: -1) >= version) return@collectLatest
+            delay(300) // let a scroll settle and a burst of refreshes pass
+            val current = vm.libraryCache[cacheKey] ?: return@collectLatest
+            val from = block * WINDOW
+            if (from >= current.size) return@collectLatest
+            val fresh = loadOrNull { vm.loadLibraryWindow(type, sort, from, 2 * WINDOW) }
+            val aligned = fresh != null && fresh.indices.all { i -> current.getOrNull(from + i)?.ratingKey == fresh[i].ratingKey }
+            if (aligned && fresh != null) {
+                val patched = current.toMutableList()
+                fresh.forEachIndexed { i, item -> patched[from + i] = item }
+                if (patched != current) vm.libraryCache[cacheKey] = patched
+                refreshedAt[block] = version
+            } else {
+                // Several sections, or the library moved under us: a full (silent) reload.
+                val all = loadOrNull { vm.loadLibrary(type, sort) }
+                if (all != null) {
+                    if (all != current) vm.libraryCache[cacheKey] = all
+                    load.version = version
+                }
             }
         }
     }
@@ -418,6 +599,22 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
     LaunchedEffect(items) {
         val first = items?.firstOrNull() ?: return@LaunchedEffect
         if (items.none { it.ratingKey == vm.spotlight?.ratingKey }) vm.spotlight = first
+    }
+
+    // Posters of the next two rows load before they scroll in (sizes taken from the laid-out cells).
+    LaunchedEffect(grid, items) {
+        val all = items ?: return@LaunchedEffect
+        snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull { it.key is String && (it.key as String).startsWith("g") }?.index ?: -1 }
+            .collectLatest { last ->
+                if (last < 0) return@collectLatest
+                val cells = grid.layoutInfo.visibleItemsInfo.filter { it.key is String && (it.key as String).startsWith("g") }
+                    .associateBy { it.column }
+                // Grid item g shows items[g - 1], in column (g - 1) % 7.
+                for (i in last until minOf(last + 2 * 7, all.size)) {
+                    val cell = cells[i % 7] ?: continue
+                    prefetch.warm(vm.image(all[i].poster, 300, 450), cell.size.width, cell.size.height)
+                }
+            }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -443,36 +640,25 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
             vm.server == null -> item("none", span = { GridItemSpan(maxLineSpan) }) {
                 Text("Connect Plex in Settings to browse your library.", color = Tok.Text2, fontSize = 17.sp)
             }
-            error != null -> item("err", span = { GridItemSpan(maxLineSpan) }) {
-                Text("Couldn't load library: $error", color = Tok.Text2, fontSize = 17.sp)
-            }
-            items == null -> item("loading", span = { GridItemSpan(maxLineSpan) }) {
-                Text("Loading…", color = Tok.Text3, fontSize = 17.sp)
-            }
-            else -> items(items, key = { "g" + it.ratingKey }) { item ->
+            items != null -> items(items, key = { "g" + it.ratingKey }) { item ->
                 PosterCard(
                     item = item,
                     imageUrl = vm.image(item.poster, 300, 450),
                     width = null,
-                    modifier = Modifier.remembersFocus("g" + item.ratingKey, mem, isDefault = item == items.first()),
+                    modifier = motion().remembersFocus("g" + item.ratingKey, mem, isDefault = item == items.first()),
                     onFocus = { vm.spotlight = item },
                     onClick = { vm.details(item) },
                     onLongClick = { vm.menuFor = item },
                 )
+            }
+            error != null -> item("err", span = { GridItemSpan(maxLineSpan) }) {
+                Text("Couldn't load library: $error", color = Tok.Text2, fontSize = 17.sp)
+            }
+            else -> item("loading", span = { GridItemSpan(maxLineSpan) }) {
+                Text("Loading…", color = Tok.Text3, fontSize = 17.sp)
             }
         }
     }
     }
     }
 }
-
-/** Lets a full-span grid header ignore the grid's horizontal content padding. */
-private fun Modifier.layoutOffsetEdge(): Modifier = this.then(
-    Modifier.layout { measurable, constraints ->
-        val extra = (Tok.Edge * 2).roundToPx()
-        val placeable = measurable.measure(
-            constraints.copy(maxWidth = constraints.maxWidth + extra, minWidth = constraints.minWidth + extra)
-        )
-        layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
-    }
-)

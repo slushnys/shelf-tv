@@ -4,7 +4,12 @@ package dev.shelf.tv.ui
 
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 
 /** Like runCatching for loads in effects, but a cancelled effect stays cancelled (no bogus error/empty result). */
@@ -20,11 +25,26 @@ suspend fun <T> loadOrNull(block: suspend () -> T): T? = try {
 val Glide = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /**
+ * Scroll motion: a critically damped spring (no overshoot) instead of a tween. Key repeats keep
+ * retargeting the scroll while it runs; a spring carries the current velocity into the new target,
+ * a tween restarts from zero speed each time, which showed as a speed jerk per repeat.
+ * Stiffness is picked for about the settle time of the old 380-420 ms Glide tweens.
+ */
+private fun glideSpring(stiffness: Float) = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = stiffness)
+
+/** List items moving to a new slot (reorders, sort changes): calm, never overshooting. */
+val ItemSlide = spring<IntOffset>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 300f, visibilityThreshold = IntOffset.VisibilityThreshold)
+
+/** Items appearing/leaving a list. */
+val ItemFadeIn: FiniteAnimationSpec<Float> = tween(320, easing = Glide)
+val ItemFadeOut: FiniteAnimationSpec<Float> = tween(200, easing = Glide)
+
+/**
  * Vertical lists under a fixed header: the focused row settles at the top of the list area
  * ([headroomPx] leaves its title visible), so each Down/Up moves exactly one row, smoothly.
  */
 fun rowSnap(headroomPx: Float) = object : BringIntoViewSpec {
-    override val scrollAnimationSpec: AnimationSpec<Float> = tween(420, easing = Glide)
+    override val scrollAnimationSpec: AnimationSpec<Float> = glideSpring(260f)
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = offset - headroomPx
 }
 
@@ -39,7 +59,7 @@ fun rememberRowSnap(headroom: androidx.compose.ui.unit.Dp): BringIntoViewSpec {
  * focused tile would get within one "lead" of the edge, so the next tile is always peeking.
  */
 val EdgeGlide = object : BringIntoViewSpec {
-    override val scrollAnimationSpec: AnimationSpec<Float> = tween(380, easing = Glide)
+    override val scrollAnimationSpec: AnimationSpec<Float> = glideSpring(300f)
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val lead = size * 0.6f
         val end = offset + size
@@ -53,7 +73,7 @@ val EdgeGlide = object : BringIntoViewSpec {
 
 /** Kept for screens that just need "scroll only if off-screen" (detail, search). */
 val CalmScroll = object : BringIntoViewSpec {
-    override val scrollAnimationSpec: AnimationSpec<Float> = tween(380, easing = Glide)
+    override val scrollAnimationSpec: AnimationSpec<Float> = glideSpring(300f)
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val margin = 48f
         val end = offset + size

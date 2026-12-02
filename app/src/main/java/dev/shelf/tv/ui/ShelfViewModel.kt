@@ -528,9 +528,49 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         Log.w(TAG, "request", e); null
     }
 
-    suspend fun loadLibrary(type: String, sort: String): List<PlexItem> {
+    /** What a cached library grid was loaded for: [stamp] = content signature, [version] = dataVersion of its watched marks. */
+    class LibraryLoad(val stamp: String, var version: Int)
+    val libraryLoads = HashMap<String, LibraryLoad>()
+
+    /**
+     * Changes only when the section's content changed (Plex bumps updatedAt/contentChangedAt),
+     * not on every refresh. Without those fields it falls back to the refresh counter.
+     */
+    fun libraryStamp(type: String): String {
+        val secs = sections.filter { it.type == type }
+        val head = server?.id.orEmpty()
+        if (secs.all { it.updatedAt == null && it.contentChangedAt == null }) return "$head|v$dataVersion"
+        return secs.joinToString("|", prefix = "$head|") { "${it.key}:${it.updatedAt}:${it.contentChangedAt}" }
+    }
+
+    /**
+     * Loads a library grid in pages: [onPage] gets the list so far after each page, so the first
+     * screenful can show while the rest is still coming. Returns the complete list.
+     */
+    suspend fun loadLibrary(type: String, sort: String, onPage: (List<PlexItem>) -> Unit = {}): List<PlexItem> {
         val s = server ?: return emptyList()
-        return sections.filter { it.type == type }.flatMap { plex.all(s, it, sort) }
+        val out = ArrayList<PlexItem>()
+        val seen = HashSet<String>() // a rescan between pages can repeat an item; grid keys must be unique
+        for (sec in sections.filter { it.type == type }) {
+            var start = 0
+            var total = Int.MAX_VALUE
+            while (start < total) {
+                val page = plex.allPage(s, sec, sort, start, if (start == 0) 70 else 500) // small first page: the grid shows fast
+                if (page.items.isEmpty()) break
+                page.items.filterTo(out) { seen.add(it.ratingKey) }
+                start += page.items.size
+                total = page.total
+                onPage(out.toList())
+            }
+        }
+        return out
+    }
+
+    /** Fresh copy of items [from, from + count) of a single-section grid (watched marks, progress); null if not applicable. */
+    suspend fun loadLibraryWindow(type: String, sort: String, from: Int, count: Int): List<PlexItem>? {
+        val s = server ?: return null
+        val sec = sections.filter { it.type == type }.singleOrNull() ?: return null
+        return plex.allPage(s, sec, sort, from, count).items
     }
 
     suspend fun loadItem(ratingKey: String): PlexItem? = server?.let { plex.metadata(it, ratingKey) }
@@ -596,11 +636,41 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
+    /** The logo URL if already known; never starts a lookup (for warming caches). */
+    fun logoIfKnown(item: PlexItem): String? {
+        val owner = item.titleOwnerKey
+        if (owner == item.ratingKey && item.clearLogo != null) return image(item.clearLogo, 900, 360, png = true)
+        return logos[owner]?.takeIf { it.isNotEmpty() }?.let { image(it, 900, 360, png = true) }
+    }
+
+    private val metaQueue = ArrayDeque<String>()
+    private var metaWorker: Job? = null
+
+    /**
+     * Looks up logo + IMDb for the titles of loaded rows ahead of time, three at a time and in
+     * row order, so the hero finds them ready on first focus. A title focused before its turn is
+     * fetched at once by [logo]/[imdb] and skipped here.
+     */
+    fun prefetchTitleMeta(items: List<PlexItem>) {
+        for (item in items) {
+            val owner = item.titleOwnerKey
+            val known = (owner == item.ratingKey && item.clearLogo != null) || logos.containsKey(owner)
+            if (!known && owner !in logoRequests && owner !in metaQueue) metaQueue.addLast(owner)
+        }
+        if (metaWorker?.isActive == true) return
+        metaWorker = viewModelScope.launch {
+            while (metaQueue.isNotEmpty()) {
+                val batch = List(minOf(3, metaQueue.size)) { metaQueue.removeFirst() }
+                batch.mapNotNull { ensureOwnerMeta(it) }.forEach { it.join() }
+            }
+        }
+    }
+
     /** One metadata lookup per show/movie fills both the logo and IMDb caches. */
-    private fun ensureOwnerMeta(owner: String) {
-        val s = server ?: return
-        if (!logoRequests.add(owner)) return
-        viewModelScope.launch {
+    private fun ensureOwnerMeta(owner: String): Job? {
+        val s = server ?: return null
+        if (!logoRequests.add(owner)) return null
+        return viewModelScope.launch {
             try {
                 val meta = plex.metadata(s, owner)
                 imdbScores[owner] = meta?.imdbRating ?: Double.NaN
@@ -684,8 +754,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Select on a content tile: episodes/movies play, shows/seasons open details. */
     fun open(item: PlexItem) {
         when {
-            item.isShow -> push(Screen.Detail(item.ratingKey))
-            item.isSeason -> push(Screen.Detail(item.parentRatingKey ?: item.ratingKey))
+            item.isShow -> { seed(item); push(Screen.Detail(item.ratingKey)) }
+            item.isSeason -> {
+                seedFromSeason(item)
+                push(Screen.Detail(item.parentRatingKey ?: item.ratingKey))
+            }
             else -> play(item)
         }
     }
@@ -693,13 +766,36 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     private val detailSeeds = HashMap<String, PlexItem>()
     fun seedFor(ratingKey: String): PlexItem? = detailSeeds[ratingKey]
 
+    /** Every detail page starts from some item so its header is there on the first frame; a fuller seed is never replaced by a thinner one. */
+    private fun seed(item: PlexItem, overwrite: Boolean = true) {
+        if (overwrite) detailSeeds[item.ratingKey] = item else detailSeeds.getOrPut(item.ratingKey) { item }
+    }
+
+    private fun seedFromSeason(season: PlexItem) {
+        val show = season.parentRatingKey ?: return
+        seed(PlexItem(ratingKey = show, type = "show", title = season.parentTitle ?: "", thumb = season.parentThumb), overwrite = false)
+    }
+
     /** Long-press on a content tile: always go to details (show for episodes). */
     fun details(item: PlexItem) {
-        if (!item.isEpisode && !item.isSeason) detailSeeds[item.ratingKey] = item
         val key = when {
             item.isEpisode -> item.grandparentRatingKey ?: item.ratingKey
             item.isSeason -> item.parentRatingKey ?: item.ratingKey
             else -> item.ratingKey
+        }
+        when {
+            item.isEpisode -> item.grandparentRatingKey?.let { show ->
+                // The episode's show, as far as the episode knows it.
+                seed(
+                    PlexItem(
+                        ratingKey = show, type = "show", title = item.grandparentTitle ?: "",
+                        thumb = item.grandparentThumb, art = item.grandparentArt,
+                    ),
+                    overwrite = false,
+                )
+            }
+            item.isSeason -> seedFromSeason(item)
+            else -> seed(item)
         }
         push(Screen.Detail(key))
     }

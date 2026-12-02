@@ -158,6 +158,14 @@ class PlexClient(private val clientId: String) {
             "/library/sections/${section.key}/all?sort=$sort&X-Plex-Container-Start=0&X-Plex-Container-Size=5000",
         ).metadata
 
+    suspend fun allPage(server: PlexServer, section: PlexSection, sort: String, start: Int, size: Int): LibraryPage {
+        val c = container(
+            server,
+            "/library/sections/${section.key}/all?sort=$sort&X-Plex-Container-Start=$start&X-Plex-Container-Size=$size",
+        )
+        return LibraryPage(c.metadata, c.totalSize ?: (start + c.metadata.size))
+    }
+
     suspend fun metadata(server: PlexServer, ratingKey: String): PlexItem? =
         container(server, "/library/metadata/$ratingKey?includeOnDeck=1").metadata.firstOrNull()
 
