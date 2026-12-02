@@ -20,6 +20,7 @@
     </queries>
 
     <application
+        android:name=".ShelfApp"
         android:label="Shelf"
         android:icon="@drawable/ic_launcher"
         android:banner="@drawable/banner"

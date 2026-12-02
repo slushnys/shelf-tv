@@ -5,21 +5,27 @@ import android.animation.ObjectAnimator
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.service.dreams.DreamService
 import android.view.Gravity
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import coil.load
 import dev.shelf.tv.data.HomeCache
-import dev.shelf.tv.plex.PlexClient
 import dev.shelf.tv.plex.PlexItem
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import dev.shelf.tv.plex.PlexServer
+import dev.shelf.tv.ui.clockText
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Screensaver: a slow Ken Burns slideshow of the library's backdrop art with the title
@@ -35,25 +41,13 @@ class ShelfDream : DreamService() {
     private var slides: List<Pair<String, String>> = emptyList()
     private var index = 0
     private var front = true
-    private val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private var scope: CoroutineScope? = null
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         isInteractive = false
         isFullscreen = true
         isScreenBright = false
-
-        val snap = HomeCache.read(this)
-        val server = snap?.server
-        if (server != null) {
-            val plex = PlexClient("shelf-dream")
-            val items: List<PlexItem> = (snap.continueWatching + snap.recent.flatMap { it.items })
-                .distinctBy { it.titleOwnerKey }
-            slides = items.mapNotNull { item ->
-                val art = item.art ?: item.grandparentArt ?: return@mapNotNull null
-                plex.imageUrl(server, art, 1920, 1080)?.let { it to item.headline }
-            }.shuffled()
-        }
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         a = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; alpha = 0f }
@@ -79,16 +73,45 @@ class ShelfDream : DreamService() {
     override fun onDreamingStarted() {
         super.onDreamingStarted()
         tick.run()
-        next.run()
+        // The snapshot is JSON on disk: decode it in the background, start the slides once ready.
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { s ->
+            s.launch {
+                slides = withContext(Dispatchers.IO) { loadSlides() }
+                next.run()
+            }
+        }
     }
 
     override fun onDreamingStopped() {
+        scope?.cancel(); scope = null
         handler.removeCallbacksAndMessages(null)
         super.onDreamingStopped()
     }
 
+    private fun loadSlides(): List<Pair<String, String>> {
+        val snap = HomeCache.read(this)
+        val server = snap?.server ?: return emptyList()
+        val items: List<PlexItem> = (snap.continueWatching + snap.recent.flatMap { it.items })
+            .distinctBy { it.titleOwnerKey }
+        return items.mapNotNull { item ->
+            val art = item.art ?: item.grandparentArt ?: return@mapNotNull null
+            imageUrl(server, art)?.let { it to item.headline }
+        }.shuffled()
+    }
+
+    /** Same URL PlexClient.imageUrl builds (1920×1080), without constructing a client for it. */
+    private fun imageUrl(server: PlexServer, path: String): String? {
+        if (path.isBlank()) return null
+        if (path.startsWith("http")) return path
+        return server.baseUrl + "/photo/:/transcode?width=1920&height=1080&minSize=1&upscale=1" +
+            "&url=" + Uri.encode(path) + "&X-Plex-Token=" + server.token
+    }
+
     private val tick = object : Runnable {
-        override fun run() { clock.text = fmt.format(Date()); handler.postDelayed(this, 10_000) }
+        override fun run() {
+            clock.text = clockText(this@ShelfDream)
+            handler.postDelayed(this, 60_000L - System.currentTimeMillis() % 60_000L) // next minute boundary
+        }
     }
 
     private val next = object : Runnable {
@@ -108,8 +131,8 @@ class ShelfDream : DreamService() {
                         playTogether(
                             ObjectAnimator.ofFloat(incoming, View.ALPHA, 0f, 1f).setDuration(2500),
                             ObjectAnimator.ofFloat(outgoing, View.ALPHA, outgoing.alpha, 0f).setDuration(2500),
-                            ObjectAnimator.ofFloat(incoming, View.SCALE_X, 1.0f, 1.08f).setDuration(16_000),
-                            ObjectAnimator.ofFloat(incoming, View.SCALE_Y, 1.0f, 1.08f).setDuration(16_000),
+                            ObjectAnimator.ofFloat(incoming, View.SCALE_X, 1.0f, 1.08f).setDuration(16_000).apply { interpolator = LinearInterpolator() },
+                            ObjectAnimator.ofFloat(incoming, View.SCALE_Y, 1.0f, 1.08f).setDuration(16_000).apply { interpolator = LinearInterpolator() },
                         )
                         start()
                     }

@@ -8,10 +8,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
 
 /**
  * Focus light: when a tile gains focus, one soft band of light glides across it once and
@@ -35,17 +36,21 @@ fun rememberTilt(focused: Boolean): Tilt {
 @Suppress("UNUSED_PARAMETER")
 fun Modifier.tilt(t: Tilt, degrees: Float = 0f): Modifier = this
 
-fun Modifier.sheen(t: Tilt): Modifier = drawWithContent {
-    drawContent()
-    val p = t.sweep.value
-    if (p >= 1f) return@drawWithContent
-    val x = -size.width * 0.6f + p * size.width * 2.2f
-    val alpha = 0.22f * (1f - p)
-    drawRect(
-        Brush.linearGradient(
-            listOf(Color.Transparent, Color.White.copy(alpha = alpha), Color.Transparent),
-            start = Offset(x, 0f),
-            end = Offset(x + size.width * 0.5f, size.height),
-        )
+fun Modifier.sheen(t: Tilt): Modifier = drawWithCache {
+    // One band-shaped brush per tile size; the sweep only translates it and scales its alpha,
+    // so the 900 ms glide allocates nothing per frame.
+    val band = Brush.linearGradient(
+        listOf(Color.Transparent, Color.White, Color.Transparent),
+        start = Offset.Zero,
+        end = Offset(size.width * 0.5f, size.height),
     )
+    onDrawWithContent {
+        drawContent()
+        val p = t.sweep.value
+        if (p >= 1f) return@onDrawWithContent
+        val x = -size.width * 0.6f + p * size.width * 2.2f
+        translate(left = x) {
+            drawRect(band, topLeft = Offset(-x, 0f), size = size, alpha = 0.22f * (1f - p))
+        }
+    }
 }
