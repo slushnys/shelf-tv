@@ -81,7 +81,7 @@ Verification levels used below:
 - Start timing log: `preload=hit:home|hit:title|miss|off` (was `hit`); `hit:home` = a Home tile's preload was played directly, `hit:title` = a title page's (adopted ones included). `preloadReady=yes|no` follows any hit.
 - App version `versionName 1.5.0` / `versionCode 9`.
 
-Verification: built, installed, checked on the TV over adb. Resting on the Up Next card started `preload start key=2617`, ready 1.6 s later. OK then logged `preload=hit:home preloadReady=yes ready=287 firstFrame=1637`. The starttrace: Dolby Vision decoder (dvhe.08.06, 4K, PQ) initialised in 57 ms, at 349 ms; DTS-HD passthrough plus tunneled audio track at 285 ms; first frame 1637 ms; audio playout 1759 ms. So about 1.3 s of the start is the TV between decoder init and first frame (Dolby Vision mode switch, tunneled pipeline), not the app. Commits: 4b7abb4 (Cut to Black default), 35acbea (Home preload, start trace).
+Verification: built, installed, checked on the TV over adb. Resting on the Up Next card started `preload start key=2617`, ready 1.6 s later. OK then logged `preload=hit:home preloadReady=yes ready=287 firstFrame=1637`. The starttrace: Dolby Vision decoder (dvhe.08.06, 4K, PQ) initialised in 57 ms, at 349 ms; DTS-HD passthrough plus tunneled audio track at 285 ms; first frame 1637 ms; audio playout 1759 ms. So about 1.3 s of the start is the TV between decoder init and first frame (Dolby Vision mode switch, tunneled pipeline), not the app. Commits: c56fea5 (Cut to Black default), 39655fe (Home preload, start trace).
 
 ## [1.4.1] - 2026-12-02
 
@@ -90,7 +90,7 @@ Verification: built, installed, checked on the TV over adb. Resting on the Up Ne
 - **Focus stayed on the Home tile under a title page that had no Play button**: Left/Right moved through the hidden Home row, so the background changed while the header didn't. Once loading has settled with nothing to play, Mark Watched takes the page's focus.
 - `loadOrNull` now logs failures (`adb logcat -s Shelf`), so a screen that comes up empty says why.
 
-Verification: built, installed, checked on the TV over adb (screenshots). South Park's page showed the full metadata, Play S29 · E1 focused, season pills and episodes; Right stopped at Mark Watched. Commit: ab0b727.
+Verification: built, installed, checked on the TV over adb (screenshots). South Park's page showed the full metadata, Play S29 · E1 focused, season pills and episodes; Right stopped at Mark Watched. Commit: 1ca6cd6.
 
 ## [1.4.0] - 2026-12-02
 
@@ -106,7 +106,7 @@ Verification: built, installed, checked on the TV over adb (screenshots). South 
 ### Changed
 - `createPlayer`, `RateMeter` and the data source factories moved from `PlayerScreen.kt` to `PlayEngine.kt`; one load control and one `RateMeter` now serve every player. App version `versionName 1.4.0` / `versionCode 7`.
 
-Verification: built, installed. Measured on the TV from its log, 2 plays from movie pages (4K direct play, 69-80 Mbps), both `preload=hit preloadReady=yes`: ready at 413 and 332 ms, first frame at 1940 and 1522 ms, against 4-5 s before. `preload dropped` was logged on leaving the page. Commit: fa3ee47.
+Verification: built, installed. Measured on the TV from its log, 2 plays from movie pages (4K direct play, 69-80 Mbps), both `preload=hit preloadReady=yes`: ready at 413 and 332 ms, first frame at 1940 and 1522 ms, against 4-5 s before. `preload dropped` was logged on leaving the page. Commit: 8bd9e39.
 
 ## [1.3.1] - 2026-12-02
 
@@ -125,7 +125,7 @@ Verification: built, installed. Measured on the TV from its log, 2 plays from mo
   (`-` = not reported; logged 3 s after playing at the latest.)
 - App version `versionName 1.3.1` / `versionCode 6`.
 
-Verification: built, installed (launch, no crash; fixes awaiting eyeball). Commit: 683d449.
+Verification: built, installed (launch, no crash; fixes awaiting eyeball). Commit: a6bcc6a.
 
 ## [1.3.0] - 2026-12-02
 
@@ -143,7 +143,7 @@ Verification: built, installed (launch, no crash; fixes awaiting eyeball). Commi
 - `fadeWithoutBuffer` moved from MainActivity.kt to ui/Motion.kt; AGENTS.md rules updated.
 - App version `versionName 1.3.0` / `versionCode 5`.
 
-Verification: built, installed (launch, no crash; TV in standby, not eyeballed). Commits: e9b7304 (features), 7fee0f0 (dissolve fallback).
+Verification: built, installed (launch, no crash; TV in standby, not eyeballed). Commits: 429926b (features), 7493e18 (dissolve fallback).
 
 ## [1.2.1] - 2026-12-02
 
@@ -193,13 +193,13 @@ Verification: built, installed (fix awaiting eyeball).
   - Coil stays 2.7.0.
   - `kotlinOptions` → `kotlin { compilerOptions }`; `FocusProperties.enter/exit` → `onEnter/onExit`.
 
-Verification: built, installed. Commits `cc8c214` (fixes), `723f17f` (upgrade, revertable on its own).
+Verification: built, installed. Commits `2291d51` (fixes), `f516188` (upgrade, revertable on its own).
 
 ## [1.1.0] - 2026-12-02
 
-Fluency and performance pass, delivered as five packages, each merged separately. A pre-step commit `859c5e1` added the shared contracts: `net/Http.kt` and `Backdrop(tintUrl)`.
+Fluency and performance pass, delivered as five packages, each merged separately. A pre-step commit `73fc222` added the shared contracts: `net/Http.kt` and `Backdrop(tintUrl)`.
 
-### Playback (`5e76d57`)
+### Playback (`cbf8058`)
 - `ParallelHttpDataSource` streams chunks as they arrive into pooled buffers.
   - Chunk sizes ramp 256 KB → 4 MB after every open.
   - The file length comes from the first chunk's `Content-Range`, so no probe request.
@@ -212,7 +212,7 @@ Fluency and performance pass, delivered as five packages, each merged separately
 - The controls fade uses ModulateAlpha.
 - `playable()` metadata is prefetched while focus rests on a title (60 s TTL; never a stale resume position).
 
-### Shell / transitions (`fb86013`)
+### Shell / transitions (`215490f`)
 - Every full-screen layer fade uses ModulateAlpha (no offscreen buffers).
 - Per-screen dimming is baked into the backdrop scrim; the overlays' black fills are removed.
 - The context menu animates in and out.
@@ -222,7 +222,7 @@ Fluency and performance pass, delivered as five packages, each merged separately
 - Held D-pad repeats are throttled (90 ms, off in the player).
 - Search: the speech check runs off the main thread, and results animate.
 
-### Browse (`e13b6dc`)
+### Browse (`ce52caf`)
 - Focus memory no longer pulls focus back after the user has moved it.
 - Rows prefetch more items, and Coil is warmed for upcoming rows and grid rows.
 - Hero:
@@ -241,7 +241,7 @@ Fluency and performance pass, delivered as five packages, each merged separately
   - detail pages are always seeded (shows and episodes)
 - HOME glides back to the top.
 
-### Visuals (`e34d85f`)
+### Visuals (`75470ec`)
 - Trailer: released off the main thread, and it cross-fades from the still, which is drawn above the SurfaceView.
 - Backdrop:
   - art is decoded before the fade
@@ -258,7 +258,7 @@ Fluency and performance pass, delivered as five packages, each merged separately
 - The clock ticks on minute boundaries and follows the 12/24 h setting.
 - Screensaver: loads off the main thread, and the Ken Burns drift is linear.
 
-### Data / startup (`4471fdb`)
+### Data / startup (`c1e1b9f`)
 - `home.json` is decoded off the main thread, and the first frame is held up to 400 ms so cached Home paints at once.
 - App Baseline Profile (`app/src/main/baseline-prof.txt`), and `install.sh` AOT-compiles after install (`cmd package compile -m speed`).
 - `dataVersion` bumps only on a real content change, and `home.json` is rewritten only when it changed.
@@ -266,7 +266,7 @@ Fluency and performance pass, delivered as five packages, each merged separately
 - Calls cancel together with their coroutine.
 - Server discovery returns as soon as the best-ranked connection answers.
 
-### Integration (`97b043b`)
+### Integration (`66bb6b7`)
 - Spotlight-dwell `playable()` prefetch wired in the VM init, and the no-op `Modifier.tilt` removed.
 
 Verification: built, installed (Home renders, backdrop and scrim draw, focus moves, no crashes).
