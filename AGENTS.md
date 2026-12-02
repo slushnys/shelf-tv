@@ -58,3 +58,4 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 3. Commit, with a subject line and at most 1-2 body lines.
 4. Create an annotated tag: `git tag -a vX.Y.Z -m "Shelf X.Y.Z: <summary>"`.
 5. Build the release APK, install it, check the crash log, and record the verification level.
+6. Publish: `git push origin main --tags`. Then create a GitHub release for the new version (`gh release create vX.Y.Z shelf.apk --title "Shelf X.Y.Z" --notes-file <notes>`), with the APK attached under the exact name `shelf.apk` (copy `app-release.apk` to that name). The README and INSTALL_WITH_AI.md link to `releases/latest/download/shelf.apk`. Versions before 1.5.1 were never public: they have tags but no releases.

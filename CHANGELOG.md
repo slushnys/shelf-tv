@@ -64,8 +64,22 @@ Verification levels used below:
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
 
-### Docs
-- README.md, INSTALL_WITH_AI.md (an install prompt for an AI agent) and docs/screenshots/ (nine TV captures). No app change, so no version bump. Not tested: the install steps in INSTALL_WITH_AI.md for Linux, Windows, Wireless debugging and a downloaded APK, and the README's claims about TVs other than the A80J.
+## [1.5.1] - 2026-12-02
+
+The first public release, on GitHub (https://github.com/slushnys/shelf-tv). The app is unchanged since 1.5.0.
+
+### Added
+- MIT `LICENSE`.
+- README.md: a light-hearted intro for regular people, then a technical part.
+- INSTALL_WITH_AI.md: an install prompt for an AI agent that knows nothing about Shelf.
+- docs/screenshots/: nine TV captures.
+- Not tested: the INSTALL_WITH_AI.md steps for Linux, Windows and Wireless debugging, and the README's claims about TVs other than the A80J.
+- A GitHub release with the APK attached as `shelf.apk`, so `releases/latest/download/shelf.apk` always serves the newest build. The README and INSTALL_WITH_AI.md link to it, and AGENTS.md's release steps gain a publish step (step 6).
+
+### Changed
+- `versionName 1.5.1` / `versionCode 10`.
+
+Verification: built, installed on the TV (1.5.1 running, no crash). SHA-256 of the released `shelf.apk`: 2f2b52ffa9341c1ec8731058af018f1415e3e4c59972bdae0d533b343fe444c5. Tag: v1.5.1.
 
 ## [1.5.0] - 2026-12-02
 

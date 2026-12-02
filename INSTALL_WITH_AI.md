@@ -99,7 +99,12 @@ Persist `ANDROID_HOME` only if the person wants that. `export` for the current s
 
 The script installs `app/build/outputs/apk/release/app-release.apk` (relative to the repository root). Get that file in one of two ways.
 
-**Option A: a prebuilt APK.** If the repository has a **Releases** page with an `.apk`, download it and save it as `app/build/outputs/apk/release/app-release.apk` (create the folders). Prefer this: it needs no build tools. Check the version in the release notes against `versionName` in `app/build.gradle.kts`. If the repository has no releases, use option B.
+**Option A: a prebuilt APK.** Download it from the latest release (no build tools needed, so prefer this):
+```sh
+mkdir -p app/build/outputs/apk/release
+curl -L -o app/build/outputs/apk/release/app-release.apk https://github.com/slushnys/shelf-tv/releases/latest/download/shelf.apk
+```
+(PowerShell: `curl.exe` instead of `curl`.) The release notes on https://github.com/slushnys/shelf-tv/releases/latest give the version. The APK is signed with the maintainer's debug key: if the TV already has a Shelf the person built themselves, it must be uninstalled first (ask). If the download fails, use option B.
 
 **Option B: build it.** You need **JDK 17 or newer** and the **Android SDK** with its licences accepted. Gradle downloads the platform and build-tools it needs.
 ```sh

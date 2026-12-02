@@ -77,7 +77,7 @@ You are probably on speaking terms with an AI already. Put it to work. Open this
 
 For people who read the manual before assembling the furniture:
 
-1. **Get the APK.** Check the repository's Releases page, if the project has one. Otherwise build it (see [Building](#building)): `./gradlew :app:assembleRelease` writes `app/build/outputs/apk/release/app-release.apk`. It is signed with the debug key, which is fine for installing it yourself.
+1. **Get the APK.** Download [`shelf.apk`](https://github.com/slushnys/shelf-tv/releases/latest/download/shelf.apk) from the [latest release](https://github.com/slushnys/shelf-tv/releases/latest) and save it as `app/build/outputs/apk/release/app-release.apk`, which is where the script looks (create the folders). Or build it yourself (see [Building](#building)): `./gradlew :app:assembleRelease` puts it there for you. Both are signed with a debug key, which is fine for installing it yourself. Switching between the released APK and your own build means uninstalling Shelf first, because the keys differ.
 2. **Prepare the TV.**
    1. Settings > System > About: click **Android TV OS build** (or **Build**, the name varies) seven times to unlock Developer options.
    2. Settings > System > Developer options: turn on **USB debugging**, and **Network debugging** if the TV lists it. The names differ a little between TVs and software versions.
@@ -178,6 +178,10 @@ There are no automated tests. A change is verified by building it, installing it
 ### Contributing, and coding agents
 
 Read [`AGENTS.md`](AGENTS.md) first. It has the code map, the target device, and the rules that keep the UI fluent (fades, focus, threading, the player). Then read the `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) for the open items and the deliberate trade-offs. Every delivered change bumps the version and adds a dated changelog entry.
+
+## License
+
+[MIT](LICENSE). Do what you like with it, just keep the copyright notice. Telling us what you built is optional, but it would make our day.
 
 ## Disclaimer
 
