@@ -28,9 +28,9 @@ Verification levels used below:
   - `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`)
   - `BasicTextField(value, onValueChange)` (SearchScreen)
 - **Held back on purpose:** Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
-- **Eyeball 1.4.0 on the TV.** Not installed or eyeballed yet:
-  - Play from a title page (a movie, and a show's Resume/Play) after a few seconds on it starts faster than from Home: `adb logcat -s ShelfPlayer | grep -E "start kind=|preload"`; `preload=hit` and a shorter `ready`/`firstFrame` than `preload=miss` (Start Over, or Play from a Home row)
-  - the preload is dropped on leaving the page: Back, another title's page, HOME, screensaver or standby (`preload dropped` in the log); opening the page again, or coming back from the player, preloads again (`preload start`)
+- **Eyeball 1.4.1 on the TV:** Rick and Morty's page (seasons, episodes, Resume); hold OK on an Up Next episode → its show's page; a show page while Plex is unreachable (Mark Watched takes focus, `load failed` in `adb logcat -s Shelf`).
+- **Still to check from 1.4.0** (preload hit and drop-on-leave are confirmed by the TV's log, see the 1.4.0 verification line):
+  - Play from a show's page (only movie pages were measured), and `preload=miss` timings for comparison (Start Over, or Play from a Home row)
   - the page's background trailer is unaffected while a preload runs (no stutter, no audio glitch), and Play with tunneling + passthrough audio still starts cleanly
   - lingering minutes on the page, then Play: it still starts (a dropped idle connection must recover through the normal retry)
   - Settings → Playback → Preload on Title Page off: `preload=off`, behaviour as 1.3.1
@@ -57,6 +57,15 @@ Verification levels used below:
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
 
+## [1.4.1] - 2026-12-02
+
+### Fixed
+- **Every show page was empty**: only Mark Watched, with no Play, seasons or episodes. Plex's JSON sends `OnDeck.Metadata` (from `includeOnDeck=1`) as one object, not an array, so the show's full metadata failed to decode and the page stayed on its seed. `PlexOnDeck.metadata` now takes either shape (`OneOrManyItems` in PlexModels.kt). A show's seasons also load from the seed if the full metadata ever fails.
+- **Focus stayed on the Home tile under a title page that had no Play button**: Left/Right moved through the hidden Home row, so the background changed while the header didn't. Once loading has settled with nothing to play, Mark Watched takes the page's focus.
+- `loadOrNull` now logs failures (`adb logcat -s Shelf`), so a screen that comes up empty says why.
+
+Verification: built, installed, checked on the TV over adb (screenshots). South Park's page showed the full metadata, Play S29 · E1 focused, season pills and episodes; Right stopped at Mark Watched. Commit: ab0b727.
+
 ## [1.4.0] - 2026-12-02
 
 ### Added
@@ -71,7 +80,7 @@ Verification levels used below:
 ### Changed
 - `createPlayer`, `RateMeter` and the data source factories moved from `PlayerScreen.kt` to `PlayEngine.kt`; one load control and one `RateMeter` now serve every player. App version `versionName 1.4.0` / `versionCode 7`.
 
-Verification: built, installed (launch, no crash; preload awaiting eyeball). Commit: fa3ee47.
+Verification: built, installed. Measured on the TV from its log, 2 plays from movie pages (4K direct play, 69-80 Mbps), both `preload=hit preloadReady=yes`: ready at 413 and 332 ms, first frame at 1940 and 1522 ms, against 4-5 s before. `preload dropped` was logged on leaving the page. Commit: fa3ee47.
 
 ## [1.3.1] - 2026-12-02
 
