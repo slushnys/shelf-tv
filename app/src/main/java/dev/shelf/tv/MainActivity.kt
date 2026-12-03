@@ -405,8 +405,9 @@ private fun Root(vm: ShelfViewModel) {
                         scaleX = zoom.value; scaleY = zoom.value
                         fadeWithoutBuffer(if (l == Layer.Cut || l == Layer.Page) 1f else presence.value)
                     }
-                    // Only the layer on top traps focus; a layer animating away must let it go home.
-                    .focusProperties { onExit = { if (vm.screen.toString() == s.toString()) cancelFocusChange() } }
+                    // Only the layer on top traps focus; a layer animating away must let it go home,
+                    // and the hold-OK menu (drawn above every layer) must be able to take it.
+                    .focusProperties { onExit = { if (vm.screen.toString() == s.toString() && vm.menuFor == null) cancelFocusChange() } }
                     .focusGroup()
             ) {
                 androidx.compose.runtime.CompositionLocalProvider(

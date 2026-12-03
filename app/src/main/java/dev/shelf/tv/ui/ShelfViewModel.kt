@@ -796,8 +796,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             list += MenuAction(if (resume) "Resume" else "Play") { menuFor = null; play(item) }
             if (resume) list += MenuAction("Play from Beginning") { menuFor = null; play(item, fromStart = true) }
         }
-        if (item.isEpisode) list += MenuAction("Go to Show") { menuFor = null; details(item) }
-        else if (screen !is Screen.Detail) list += MenuAction("Details") { menuFor = null; details(item) }
+        // On a title page the item is already shown there (or is one of its episodes): no way-there action.
+        if (screen !is Screen.Detail) {
+            list += if (item.isEpisode) MenuAction("Go to Show") { menuFor = null; details(item) }
+            else MenuAction("Details") { menuFor = null; details(item) }
+        }
         list += if (item.watched) MenuAction("Mark as Unwatched") { act { plex.markUnwatched(s, item.ratingKey) } }
         else MenuAction("Mark as Watched") { act { plex.markWatched(s, item.ratingKey) } }
         if (continueWatching.any { it.ratingKey == item.ratingKey }) {
