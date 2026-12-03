@@ -11,7 +11,7 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
-- **Eyeball 1.5.2 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on an Up Next card: menu only, nothing plays until a fresh OK; hold OK on a show-page episode: D-pad stays in the menu, Back returns to the episode.
+- **Eyeball 1.5.2-1.5.3 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on an Up Next card: menu only, nothing plays until a fresh OK; hold OK on a show-page episode: D-pad moves through the menu, no "Go to Show", Back returns to the episode.
 - **Eyeball 1.1–1.2 on the TV.** Nothing below has been eyeballed yet. Checklist:
   - hold the D-pad on a row; switch tabs and press Down right away; go Home → Detail → Back (the title must not dim or move)
   - background trailer fade-in; context menu (hold OK)
@@ -64,6 +64,17 @@ Verification levels used below:
   - Library-grid watched marks refresh lazily: the visible window is patched after a data change.
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
+
+## [1.5.3] - 2026-12-03
+
+### Fixed
+- Context menu on a show page still did not take focus (1.5.2's re-request was not enough): the Detail layer's `onExit` focus trap cancelled the menu's focus request. The trap now lets go while the menu is open.
+
+### Changed
+- Context menu on a title page no longer offers "Go to Show" / "Details" (you are already there).
+- `versionName 1.5.3` / `versionCode 12`.
+
+Verification: built, installed on the TV, no new crash-log entries. Not eyeballed. Commit: 2922b0e.
 
 ## [1.5.2] - 2026-12-03
 
