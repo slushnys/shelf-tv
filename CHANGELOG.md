@@ -11,7 +11,7 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
-- **Eyeball 1.5.4 on the TV:** during an episode press Up: Episode section above Audio with Previous/Next rows (season boundaries too, never into Specials); OK switches episode and closes the panel; focus still lands on the first audio row. Show page: episode cards show their own IMDb chip (inferred, not checked against the server, that batched metadata carries episode `Rating[]`); no row jump when scores arrive.
+- **1.5.4 still to check:** Previous/Next across a season boundary (never into Specials) and with Artwork Dissolve; MediaPrevious on a remote that has it.
 - **Eyeball 1.5.2-1.5.3 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on an Up Next card: menu only, nothing plays until a fresh OK; hold OK on a show-page episode: D-pad moves through the menu, no "Go to Show", Back returns to the episode.
 - **Eyeball 1.1–1.2 on the TV.** Nothing below has been eyeballed yet. Checklist:
   - hold the D-pad on a row; switch tabs and press Down right away; go Home → Detail → Back (the title must not dim or move)
@@ -69,13 +69,20 @@ Verification levels used below:
 ## [1.5.4] - 2026-12-04
 
 ### Added
-- Player: Previous / Next Episode rows at the top of the Up panel during episodes (the Sony remote has no media next/prev keys). Both neighbours are prefetched while the panel is open. `MediaPrevious` plays the previous episode.
-- Show page: each episode card shows the episode's own IMDb score (batched `/library/metadata/{k1,k2,…}` lookups, 10 per request, for the visible season only). The page header and Home keep the series score.
+- Player: Previous / Next Episode buttons under the progress bar during episodes (the Sony remote has no media next/prev keys). Down with the controls up focuses them, ←/→ moves between them without scrubbing, OK plays, Up/Back returns to scrubbing. Neighbours prefetch while the controls show. `MediaPrevious` plays the previous episode.
+- Show page: the focused episode gets an info line above its summary: its own IMDb score, runtime and air date (batched `/library/metadata/{k1,k2,…}`, 10 per request, visible season only).
+- Home hero: an episode in a row shows its own IMDb score (prefetched with the row), falling back to the series score.
 
 ### Changed
+- IMDb mark is quieter everywhere: muted gold wordmark, no filled chip.
 - `versionName 1.5.4` / `versionCode 13`.
 
-Verification: built. Not installed or eyeballed yet. Commits: 281fd2d, 2ae7067, 7bdf3c7.
+### Fixed
+- Show page: focusing an episode now scrolls its title and the summary into view (they sat below the screen).
+- Show page: the episode row returns fully to its start after scrolling right (it stopped 48 px short).
+- `scripts/install.sh` keeps Settings on top while installing, so Sony's TV app no longer surfaces and switches to HDMI 3.
+
+Verification: built, installed on the TV, no crash-log entries. Eyeballed: Previous/Next Episode in the player (user), episode info line and row return (screenshots), Home hero episode score (South Park S29E1 7.6 vs series 8.7), install without HDMI switch (TV log). Commits: 281fd2d..fa1b189.
 
 ## [1.5.3] - 2026-12-03
 
