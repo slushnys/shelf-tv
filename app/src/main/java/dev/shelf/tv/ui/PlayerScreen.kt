@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.spring
@@ -51,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -88,6 +91,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
@@ -678,9 +682,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         nextEpisode?.let { n -> switchTo(n) }
     }
 
-    // Panel open: warm both neighbours' metadata, so picking one starts as fast as the credits' Next does.
-    LaunchedEffect(panel, previousEpisode, nextEpisode) {
-        if (!panel) return@LaunchedEffect
+    // Controls up: warm both neighbours' metadata, so picking one starts as fast as the credits' Next does.
+    LaunchedEffect(controlsVisible, previousEpisode, nextEpisode) {
+        if (!controlsVisible) return@LaunchedEffect
         previousEpisode?.let { p -> vm.prefetchPlayable(p) }
         nextEpisode?.let { n -> vm.prefetchPlayable(n) }
     }
@@ -691,14 +695,31 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // The root itself holds focus (not just a descendant such as a panel row).
     val rootFocused = remember { booleanArrayOf(false) }
     val panelFocus = remember { FocusRequester() }
+    // The Previous/Next Episode buttons under the progress bar. While one has focus the key handler owns the D-pad
+    // (←/→ between them, Up/Back to the root), so nothing scrubs and focus never leaves for Home underneath.
+    val prevButton = remember { FocusRequester() }
+    val nextButton = remember { FocusRequester() }
+    val prevButtonFocused = remember { booleanArrayOf(false) }
+    val nextButtonFocused = remember { booleanArrayOf(false) }
+    var barFocused by remember { mutableStateOf(false) }
 
-    // Restarts on any input, and when the track panel closes, so the bar never sticks.
+    // Restarts on any input, and when the track panel closes or the episode buttons let go, so the bar never sticks.
     // (A flow, not a keyed effect: reading lastInput in composition would recompose per key press.)
     LaunchedEffect(Unit) {
-        snapshotFlow { listOf(lastInput, isPlaying, panel, panelInput) }.collectLatest {
-            if (panel) return@collectLatest
+        snapshotFlow { listOf(lastInput, isPlaying, panel, panelInput, barFocused) }.collectLatest {
+            if (panel || barFocused) return@collectLatest
             delay(4000)
             if (isPlaying) controls = false
+        }
+    }
+    // The controls leave (switching, exit) with a button still focused: take focus back before its node is gone,
+    // or no node holds it and every key is dead (the 1.5.2 panel trap).
+    LaunchedEffect(controlsVisible) {
+        if (controlsVisible) return@LaunchedEffect
+        var tries = 0
+        while (barFocused && !exiting && tries++ < 20) {
+            runCatching { rootFocus.requestFocus() }
+            delay(50)
         }
     }
     // The track panel quietly closes after a few seconds without input.
@@ -851,6 +872,25 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     return@onPreviewKeyEvent e.key == Key.Back // handled on KeyDown
                 }
                 lastInput = System.currentTimeMillis()
+                if (barFocused) {
+                    // A Previous/Next button has focus: the D-pad belongs to it. Everything else (media keys) falls through.
+                    when (e.key) {
+                        Key.DirectionLeft -> {
+                            if (nextButtonFocused[0] && previousEpisode != null) runCatching { prevButton.requestFocus() }
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.DirectionRight -> {
+                            if (prevButtonFocused[0] && nextEpisode != null) runCatching { nextButton.requestFocus() }
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.DirectionDown -> return@onPreviewKeyEvent true
+                        Key.DirectionUp, Key.Back, Key.Escape -> {
+                            runCatching { rootFocus.requestFocus() }
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> return@onPreviewKeyEvent false // the button's own click
+                    }
+                }
                 val wasHidden = !controls
                 when (e.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
@@ -872,10 +912,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.MediaPrevious -> previousEpisode?.let { p -> switchTo(p) }
                     Key.DirectionUp -> { if (wasHidden) controls = true else panel = true }
                     Key.DirectionDown -> {
-                        // Toggles: shows the controls, or hides them when they are up and nothing needs them
-                        // (not paused or buffering, not scrubbing; controlsVisible already excludes exit/switch/cover).
-                        // A held key does not flicker them.
-                        if (e.nativeKeyEvent.repeatCount == 0) {
+                        if (controlsVisible && it.isEpisode && (previousEpisode != null || nextEpisode != null)) {
+                            // Controls up in an episode: onto the Previous/Next buttons (Next first).
+                            runCatching { (if (nextEpisode != null) nextButton else prevButton).requestFocus() }
+                        } else if (e.nativeKeyEvent.repeatCount == 0) {
+                            // Toggles: shows the controls, or hides them when they are up and nothing needs them
+                            // (not paused or buffering, not scrubbing; controlsVisible already excludes exit/switch/cover).
+                            // A held key does not flicker them.
                             controls = !(controlsVisible && controls && isPlaying && scrubTarget == null)
                         }
                     }
@@ -974,6 +1017,16 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     }
                 },
                 fade = { fade.value },
+                episodeBar = {
+                    if (it.isEpisode) EpisodeBar(
+                        previousEpisode, nextEpisode, prevButton, nextButton,
+                        onFocus = { isPrev, focused ->
+                            (if (isPrev) prevButtonFocused else nextButtonFocused)[0] = focused
+                            barFocused = prevButtonFocused[0] || nextButtonFocused[0]
+                        },
+                        onPick = { n -> switchTo(n) },
+                    )
+                },
             )
         }
 
@@ -1016,27 +1069,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                // Episodes only. The remote has no Previous/Next keys, so the panel offers them.
-                val prev = previousEpisode
-                val next = nextEpisode
-                val hasAudio = trackChoices.first.isNotEmpty()
-                val episodes = it.isEpisode && (prev != null || next != null)
-                if (episodes) {
-                    item { TrackHeader("Episode") }
-                    if (prev != null) item {
-                        TrackRow(
-                            TrackChoice("Previous: " + prev.episodeText(), false) { switchTo(prev) },
-                            if (!hasAudio) Modifier.focusRequester(panelFocus) else Modifier,
-                        )
-                    }
-                    if (next != null) item {
-                        TrackRow(
-                            TrackChoice("Next: " + next.episodeText(), false) { switchTo(next) },
-                            if (!hasAudio && prev == null) Modifier.focusRequester(panelFocus) else Modifier,
-                        )
-                    }
-                }
-                item { TrackHeader("Audio", top = if (episodes) 10.dp else 2.dp) }
+                item { TrackHeader("Audio") }
                 items(trackChoices.first.size) { i ->
                     TrackRow(trackChoices.first[i], if (i == 0) Modifier.focusRequester(panelFocus) else Modifier)
                 }
@@ -1193,6 +1226,7 @@ private fun ControlsOverlay(
     bif: dev.shelf.tv.plex.BifIndex?,
     status: () -> String,
     fade: () -> Float,
+    episodeBar: @Composable () -> Unit,
 ) {
     Box(
         Modifier.fillMaxSize().graphicsLayer {
@@ -1218,7 +1252,7 @@ private fun ControlsOverlay(
             Spacer(Modifier.height(10.dp))
             QualityBadges(item.qualityBadges() + if (transcoding) "Converted by server" else "Original quality")
         }
-        Scrubber(pos, scrubTarget, duration, bif, status, Modifier.align(Alignment.BottomStart))
+        Scrubber(pos, scrubTarget, duration, bif, status, episodeBar, Modifier.align(Alignment.BottomStart))
     }
 }
 
@@ -1229,6 +1263,7 @@ private fun Scrubber(
     duration: () -> Long,
     bif: dev.shelf.tv.plex.BifIndex?,
     status: () -> String,
+    episodeBar: @Composable () -> Unit,
     modifier: Modifier,
 ) {
     val target = scrubTarget()
@@ -1254,6 +1289,78 @@ private fun Scrubber(
             Spacer(Modifier.weight(1f))
             Text("-" + clock(d - shown), color = Tok.Text2, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
+        episodeBar()
+    }
+}
+
+/**
+ * "⏮ S2E3 · Title" left, "S2E5 · Title ⏭" right, under the progress bar. Focus is driven by the player's key handler
+ * (Down onto the bar, ←/→ between the buttons); [onFocus] reports it back. A missing neighbour leaves its side empty.
+ */
+@Composable
+private fun EpisodeBar(
+    previous: PlexItem?,
+    next: PlexItem?,
+    prevFocus: FocusRequester,
+    nextFocus: FocusRequester,
+    onFocus: (prev: Boolean, focused: Boolean) -> Unit,
+    onPick: (PlexItem) -> Unit,
+) {
+    if (previous == null && next == null) return
+    Spacer(Modifier.height(12.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        // Offset by the button's own padding, so the text lines up with the clock and the bar's edge.
+        if (previous != null) EpisodeButton(previous.episodeText(), false, prevFocus, { f -> onFocus(true, f) }, { onPick(previous) }, Modifier.offset(x = (-14).dp))
+        Spacer(Modifier.weight(1f))
+        if (next != null) EpisodeButton(next.episodeText(), true, nextFocus, { f -> onFocus(false, f) }, { onPick(next) }, Modifier.offset(x = 14.dp))
+    }
+}
+
+@Composable
+private fun EpisodeButton(
+    text: String,
+    forward: Boolean,
+    focus: FocusRequester,
+    onFocus: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    // A node that goes (controls hidden, episode switched) must not leave the bar marked as focused.
+    DisposableEffect(Unit) { onDispose { onFocus(false) } }
+    Surface(
+        onClick = onClick,
+        modifier = modifier.focusRequester(focus).onFocusChanged { onFocus(it.isFocused) },
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Color.Transparent, contentColor = Tok.Text2,
+            focusedContainerColor = Color.White, focusedContentColor = Color.Black,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 0.96f),
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!forward) { SkipGlyph(false); Spacer(Modifier.width(9.dp)) }
+            Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 560.dp))
+            if (forward) { Spacer(Modifier.width(9.dp)); SkipGlyph(true) }
+        }
+    }
+}
+
+/** ⏮ / ⏭ drawn, not typed: the TV's font may render those code points as colour emoji, and material-icons-extended is not a dependency. */
+@Composable
+private fun SkipGlyph(forward: Boolean) {
+    val color = LocalContentColor.current
+    androidx.compose.foundation.Canvas(Modifier.width(13.dp).height(13.dp)) {
+        val w = size.width
+        val h = size.height
+        val bar = w * 0.16f
+        val tip = bar * 1.6f
+        val triangle = androidx.compose.ui.graphics.Path().apply {
+            if (forward) { moveTo(0f, 0f); lineTo(w - tip, h / 2f); lineTo(0f, h) }
+            else { moveTo(w, 0f); lineTo(tip, h / 2f); lineTo(w, h) }
+            close()
+        }
+        drawPath(triangle, color)
+        drawRect(color, topLeft = Offset(if (forward) w - bar else 0f, 0f), size = Size(bar, h))
     }
 }
 

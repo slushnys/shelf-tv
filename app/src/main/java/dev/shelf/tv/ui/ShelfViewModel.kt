@@ -788,7 +788,17 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Log.w("Shelf", "episode scores: batch failed: ${e.javaClass.simpleName}: ${e.message}")
                 continue
+            }
+            // Diagnostic (episode chips missing on the TV): what the server returned, never URLs or tokens.
+            Log.i("Shelf", "episode scores: requested=${chunk.size} returned=${byKey.size} withImdb=${byKey.values.count { it.imdbRating != null }}")
+            byKey.values.firstOrNull()?.let { f ->
+                Log.i(
+                    "Shelf",
+                    "episode scores: first ratings=${f.ratings.map { r -> r.image }} ratingImage=${f.ratingImage} " +
+                        "audienceRatingImage=${f.audienceRatingImage} rating=${f.rating} audienceRating=${f.audienceRating}",
+                )
             }
             for (e in chunk) episodeScores[e.ratingKey] = byKey[e.ratingKey]?.imdbRating ?: Double.NaN
         }
