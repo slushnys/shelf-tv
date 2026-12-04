@@ -723,6 +723,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     private val metaQueue = ArrayDeque<String>()
     private var metaWorker: Job? = null
+    /** Episodes' own scores for the rows (Up Next etc.), one batch run after another. */
+    private var episodeWorker: Job? = null
 
     /**
      * Looks up logo + IMDb for the titles of loaded rows ahead of time, three at a time and in
@@ -734,6 +736,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             val owner = item.titleOwnerKey
             val known = (owner == item.ratingKey && item.clearLogo != null) || logos.containsKey(owner)
             if (!known && owner !in logoRequests && owner !in metaQueue) metaQueue.addLast(owner)
+        }
+        val eps = items.filter { it.isEpisode }
+        if (eps.isNotEmpty()) {
+            val prev = episodeWorker
+            episodeWorker = viewModelScope.launch { prev?.join(); loadEpisodeScores(eps) }
         }
         if (metaWorker?.isActive == true) return
         metaWorker = viewModelScope.launch {
@@ -761,8 +768,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** IMDb score for the show/movie (episodes show their series' score). */
+    /** IMDb score: an episode's own once known (see [prefetchTitleMeta]), else its series'; a show's or movie's own. */
     fun imdb(item: PlexItem): Double? {
+        if (item.isEpisode) episodeImdb(item)?.let { return it }
         val owner = item.titleOwnerKey
         if (owner == item.ratingKey) item.imdbRating?.let { return it }
         imdbScores[owner]?.let { return if (it.isNaN()) null else it }
@@ -790,15 +798,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 Log.w("Shelf", "episode scores: batch failed: ${e.javaClass.simpleName}: ${e.message}")
                 continue
-            }
-            // Diagnostic (episode chips missing on the TV): what the server returned, never URLs or tokens.
-            Log.i("Shelf", "episode scores: requested=${chunk.size} returned=${byKey.size} withImdb=${byKey.values.count { it.imdbRating != null }}")
-            byKey.values.firstOrNull()?.let { f ->
-                Log.i(
-                    "Shelf",
-                    "episode scores: first ratings=${f.ratings.map { r -> r.image }} ratingImage=${f.ratingImage} " +
-                        "audienceRatingImage=${f.audienceRatingImage} rating=${f.rating} audienceRating=${f.audienceRating}",
-                )
             }
             for (e in chunk) episodeScores[e.ratingKey] = byKey[e.ratingKey]?.imdbRating ?: Double.NaN
         }
