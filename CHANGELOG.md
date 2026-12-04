@@ -11,6 +11,7 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
+- **Eyeball 1.5.4 on the TV:** during an episode press Up: Episode section above Audio with Previous/Next rows (season boundaries too, never into Specials); OK switches episode and closes the panel; focus still lands on the first audio row.
 - **Eyeball 1.5.2-1.5.3 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on an Up Next card: menu only, nothing plays until a fresh OK; hold OK on a show-page episode: D-pad moves through the menu, no "Go to Show", Back returns to the episode.
 - **Eyeball 1.1–1.2 on the TV.** Nothing below has been eyeballed yet. Checklist:
   - hold the D-pad on a row; switch tabs and press Down right away; go Home → Detail → Back (the title must not dim or move)
@@ -64,6 +65,16 @@ Verification levels used below:
   - Library-grid watched marks refresh lazily: the visible window is patched after a data change.
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
   - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
+
+## [1.5.4] - 2026-12-04
+
+### Added
+- Player: Previous / Next Episode rows at the top of the Up panel during episodes (the Sony remote has no media next/prev keys). Both neighbours are prefetched while the panel is open. `MediaPrevious` plays the previous episode.
+
+### Changed
+- `versionName 1.5.4` / `versionCode 13`.
+
+Verification: built. Not installed or eyeballed yet. Commits: 281fd2d, 2ae7067.
 
 ## [1.5.3] - 2026-12-03
 
