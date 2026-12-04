@@ -357,6 +357,9 @@ internal fun EpisodeCard(
     caption: String = remaining(e) ?: "",
     captionColor: Color = Tok.Text3,
     marks: Boolean = true,
+    /** Reserve a fixed-height caption line for an IMDb score ([imdb], which may arrive late): the player's strip. */
+    imdbSlot: Boolean = false,
+    imdb: Double? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val tilt = rememberTilt(focused)
@@ -399,7 +402,15 @@ internal fun EpisodeCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(caption, color = captionColor, fontSize = 13.sp)
+        if (imdbSlot) {
+            // Fixed height: the score arriving late moves nothing.
+            Box(Modifier.height(20.dp), contentAlignment = Alignment.CenterStart) {
+                if (imdb != null) MetaRow(imdb, caption, fontSize = 13.sp)
+                else Text(caption, color = captionColor, fontSize = 13.sp)
+            }
+        } else {
+            Text(caption, color = captionColor, fontSize = 13.sp)
+        }
     }
 }
 

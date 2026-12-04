@@ -548,7 +548,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // The episode strip's cards (null while loading, empty when there is nothing to show), once per episode and off the
     // main thread: pressing Down never waits on the network.
     var stripEntries by remember(epKey) { mutableStateOf<List<StripEntry>?>(null) }
-    LaunchedEffect(epKey) { if (it.isEpisode) stripEntries = loadEpisodeStrip(vm, it) }
+    LaunchedEffect(epKey) {
+        if (!it.isEpisode) return@LaunchedEffect
+        val entries = loadEpisodeStrip(vm, it)
+        stripEntries = entries
+        vm.loadEpisodeScores(entries.map { s -> s.item }) // the cards' IMDb scores, before the strip is opened
+    }
     var countdown by remember(epKey) { mutableStateOf<Int?>(null) }
     var dismissedNext by remember(epKey) { mutableStateOf(false) }
     val showNext by remember(epKey) { derivedStateOf { inCredits && nextEpisode != null && !dismissedNext } }
@@ -579,10 +584,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var panelInput by remember { mutableLongStateOf(0L) }
     /** The episode strip is open under the progress bar (see the key handler). */
     var stripOpen by remember { mutableStateOf(false) }
+    /** Up or Back hid the controls of a paused picture: it stays clean until the next key. */
+    var pausedHidden by remember { mutableStateOf(false) }
     // Booleans derived from the fast-changing state above: a scrub step or a key press must not
     // recompose the whole screen, only the parts that show it.
     val scrubbing by remember { derivedStateOf { scrubTarget != null } }
-    val controlsVisible by remember { derivedStateOf { !exiting && !switching && !cover.waiting && (controls || !isPlaying || scrubbing) } }
+    val controlsVisible by remember {
+        derivedStateOf { !exiting && !switching && !cover.waiting && (controls || (!isPlaying && !pausedHidden) || scrubbing) }
+    }
     // Back: the movie dissolves to black (a black veil drawn over the paused picture; the video
     // itself never moves - moving the hardware video layer costs 100-200 ms a frame on this TV).
     // On black, the video is parked out of sight and Home's first frames render; then the black
@@ -936,6 +945,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     return@onPreviewKeyEvent e.key == Key.Back // handled on KeyDown
                 }
                 lastInput = System.currentTimeMillis()
+                // What was on screen before this key; any key brings a paused picture's controls back, unless it hides them again below.
+                val shown = controlsVisible
+                pausedHidden = false
                 if (stripOpen) {
                     // The strip is open: the D-pad belongs to it. Everything else (media keys) falls through.
                     when (e.key) {
@@ -943,10 +955,10 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         Key.DirectionLeft, Key.DirectionRight -> return@onPreviewKeyEvent !stripFocused[0]
                         Key.DirectionDown -> return@onPreviewKeyEvent true
                         Key.DirectionUp -> {
-                            // The clean picture: strip and controls leave together (paused or scrubbing keep the controls up).
+                            // The clean picture: strip and controls leave together (a scrub keeps the controls up).
                             if (e.nativeKeyEvent.repeatCount == 0) {
                                 stripOpen = false
-                                if (isPlaying && scrubTarget == null) controls = false
+                                if (scrubTarget == null) { controls = false; if (!isPlaying) pausedHidden = true }
                             }
                             return@onPreviewKeyEvent true
                         }
@@ -977,16 +989,16 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.DirectionUp -> if (e.nativeKeyEvent.repeatCount == 0) {
                         when {
                             // Hidden: the panel (not while the picture is still coming or going).
-                            !controlsVisible -> if (!exiting && !switching && !cover.waiting) panel = true
-                            // Controls up and nothing needs them (not paused or buffering, not scrubbing): back to the clean picture.
-                            controls && isPlaying && scrubTarget == null -> controls = false
+                            !shown -> if (!exiting && !switching && !cover.waiting) panel = true
+                            // Controls up (paused too) and no scrub pending: back to the clean picture.
+                            scrubTarget == null -> { controls = false; if (!isPlaying) pausedHidden = true }
                             else -> panel = true
                         }
                     }
                     Key.DirectionDown -> if (e.nativeKeyEvent.repeatCount == 0) {
                         val entries = stripEntries
                         when {
-                            !controlsVisible -> controls = true
+                            !shown -> controls = true
                             // An episode whose strip is still loading: nothing yet (no hiding on the way to it).
                             it.isEpisode && entries == null -> Unit
                             it.isEpisode && entries != null && entries.size > 1 -> { stripOpen = true; controls = true }
@@ -998,7 +1010,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         when {
                             scrubTarget != null -> scrubTarget = null
                             showNext -> dismissedNext = true
-                            controls && player.isPlaying -> controls = false
+                            // Controls up (paused too): Back hides them; Back on the clean picture leaves.
+                            shown -> { controls = false; if (!isPlaying) pausedHidden = true }
                             else -> exit()
                         }
                     }

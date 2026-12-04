@@ -135,6 +135,8 @@ internal fun EpisodeStrip(
                     caption = if (playing) "Now Playing" else remaining(e) ?: "",
                     captionColor = if (playing) Tok.Text else Tok.Text3,
                     marks = !playing,
+                    imdbSlot = true,
+                    imdb = if (playing) null else vm.episodeImdb(e), // loaded with the strip (see PlayerScreen)
                 )
             }
         }
