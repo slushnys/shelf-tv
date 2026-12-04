@@ -63,6 +63,16 @@ Verification levels used below:
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
 
+## [1.5.6] - 2026-12-04
+
+### Fixed
+- Player episode strip: the IMDb score was larger than the runtime beside it (15 sp against 13 sp). The mark now takes the size of the line it sits in, the wordmark at 80%; the hero and the show page keep their 15 sp.
+
+### Changed
+- `versionName 1.5.6` / `versionCode 15`.
+
+Verification: built, installed on the TV, no crash-log entries; strip screenshot: "IMDb 7.0 · 22 min" at one size. Hero and show page unchanged (default 15 sp).
+
 ## [1.5.5] - 2026-12-04
 
 ### Added

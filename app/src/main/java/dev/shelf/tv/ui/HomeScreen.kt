@@ -89,18 +89,18 @@ val LIBRARY_HERO_HEIGHT = 228.dp
 
 /** Minimal IMDb mark: the yellow wordmark chip followed by the score. */
 @Composable
-fun ImdbRating(value: Double) {
+fun ImdbRating(value: Double, fontSize: androidx.compose.ui.unit.TextUnit = 15.sp) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        // Quiet: the wordmark as muted gold text, no filled chip.
+        // Quiet: the wordmark as muted gold text, no filled chip. Both sized by the line it sits in.
         Text(
             "IMDb",
             color = androidx.compose.ui.graphics.Color(0xFFF5C518).copy(alpha = 0.85f),
-            fontSize = 12.sp,
+            fontSize = fontSize * 0.8f,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.3.sp,
         )
         Spacer(Modifier.width(5.dp))
-        Text(String.format(java.util.Locale.US, "%.1f", value), color = Tok.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(String.format(java.util.Locale.US, "%.1f", value), color = Tok.Text, fontSize = fontSize, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -109,7 +109,7 @@ fun MetaRow(imdb: Double?, meta: String, fontSize: androidx.compose.ui.unit.Text
     if (imdb == null && meta.isBlank()) return
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (imdb != null) {
-            ImdbRating(imdb)
+            ImdbRating(imdb, fontSize)
             if (meta.isNotBlank()) Text("   ·  ", color = Tok.Text2, fontSize = fontSize)
         }
         if (meta.isNotBlank()) Text(meta, color = Tok.Text2, fontSize = fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
