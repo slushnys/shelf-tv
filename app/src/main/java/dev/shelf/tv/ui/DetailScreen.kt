@@ -301,15 +301,18 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                                     onFocus = { focusedEp = e; scope.launch { blockView.bringIntoView() } },
                                     onClick = { vm.play(e) },
                                     onLongClick = { vm.menuFor = e },
+                                    // The same card as the player's strip: the episode's IMDb score beside its time.
+                                    imdbSlot = true,
+                                    imdb = vm.episodeImdb(e),
                                 )
                             }
                         }
                     }
                     val f = focusedEp
-                    // The focused episode's quiet info line (IMDb · runtime · air date); fixed height, so nothing moves.
+                    // The focused episode's air date (its score and time are on the card); fixed height, so nothing moves.
                     val shown = f?.takeIf { x -> x.parentRatingKey == episodesSeason }
                     Box(Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).height(24.dp), contentAlignment = Alignment.CenterStart) {
-                        if (shown != null) MetaRow(vm.episodeImdb(shown), episodeInfo(shown))
+                        if (shown != null) MetaRow(null, airDate(shown))
                     }
                     // Fixed height (3 lines): the summary coming and going moves nothing.
                     Box(Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).width(760.dp).height(63.dp)) {
@@ -331,13 +334,10 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     }
 }
 
-/** "23 min · Jun 20, 2021" for the focused episode's info line. */
-private fun episodeInfo(e: PlexItem): String = listOfNotNull(
-    e.duration?.let { d -> formatMinutes((d / 60_000).toInt()) },
-    e.originallyAvailableAt?.let { d ->
-        runCatching { java.time.LocalDate.parse(d).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)) }.getOrNull()
-    },
-).joinToString("  ·  ")
+/** "Jun 20, 2021" for the focused episode's info line. */
+private fun airDate(e: PlexItem): String = e.originallyAvailableAt?.let { d ->
+    runCatching { java.time.LocalDate.parse(d).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)) }.getOrNull()
+}.orEmpty()
 
 /**
  * The show page's episode card; the player's episode strip uses it too (smaller, with its own label and caption).
@@ -405,7 +405,7 @@ internal fun EpisodeCard(
         if (imdbSlot) {
             // Fixed height: the score arriving late moves nothing.
             Box(Modifier.height(20.dp), contentAlignment = Alignment.CenterStart) {
-                if (imdb != null) MetaRow(imdb, caption, fontSize = 13.sp)
+                if (imdb != null) MetaRow(imdb, caption, fontSize = 13.sp, color = captionColor)
                 else Text(caption, color = captionColor, fontSize = 13.sp)
             }
         } else {
