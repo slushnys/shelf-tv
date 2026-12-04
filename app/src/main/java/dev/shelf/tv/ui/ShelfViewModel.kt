@@ -687,8 +687,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             val eps = plex.children(s, season)
             eps.lastOrNull { (it.index ?: 0) < (ep.index ?: 0) } ?: run {
                 val show = ep.grandparentRatingKey ?: return null
+                // Season 0 is Specials: never step back into it from Season 1.
                 val prevSeason = plex.children(s, show)
-                    .filter { it.isSeason }
+                    .filter { it.isSeason && (it.index ?: 0) > 0 }
                     .lastOrNull { (it.index ?: 0) < (ep.parentIndex ?: 0) } ?: return null
                 plex.children(s, prevSeason.ratingKey).lastOrNull()
             }
