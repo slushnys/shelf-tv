@@ -11,6 +11,7 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
+- **Audio track switch:** once, a switch made ~1.5 s after a seek (English E-AC3 → Russian AC3) left the new track unstarted: the video ran on without sound, and switching back showed the spinner. A clean switch plays sound both ways (TV, 2026-12-04, AudioFlinger tracks active); watch for it after a seek.
 - **Eyeball 1.5.5 on the TV:** the episode strip's feel (slide, scrim, card size, the progress bar rising with it); a switch from a card, then every key still responds; Artwork Dissolve with the sound gate; a season's first/last episode shows the other season's card ("S6 · E1 · Title"); subtitles with two lines in each layer (hidden, controls, strip); MediaPrevious on a remote that has it.
 - **Eyeball 1.5.2-1.5.3 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on a show-page episode: D-pad moves through the menu, no "Go to Show", Back returns to the episode.
 - **Eyeball 1.1–1.2 on the TV.** Checklist:
@@ -66,9 +67,10 @@ Verification levels used below:
 
 ### Added
 - Player: an episode strip replaces 1.5.4's Previous/Next buttons. Down from the controls slides up the season's episodes under the progress bar (thumbnail, progress, watched mark, "Now Playing"), focused on the next one; ←/→ browse without scrubbing, OK plays. At a season's first/last episode the other season's neighbour is included (never Specials), like Previous/Next.
+- The strip's cards show each episode's IMDb score next to its runtime (quiet style; the season's scores load with the strip).
 
 ### Changed
-- Player layers: Up from the controls or the strip hides them; Up from the clean picture opens Audio & Subtitles (it used to show the controls). Down shows the controls, a second Down the strip; Back closes the strip only. The status line hints "↓ Episodes".
+- Player layers: Up from the controls or the strip hides them; Up from the clean picture opens Audio & Subtitles (it used to show the controls). Down shows the controls, a second Down the strip; Back closes the strip; with the controls up (paused too) Back hides them, and only Back on the clean picture leaves the episode. Up hides them while paused too. The status line hints "↓ Episodes".
 - The Audio & Subtitles panel opens on the playing audio track: an OK straight after Up no longer switches the show to its first track (it picked a Russian dub).
 - Subtitles move above the controls and the strip while those show (they sat on the progress bar).
 - Home: every row, Up Next included, returns to its last tile after scrolling away and back. The row's memory is saveable and pins nothing (the `focusRestorer` it replaces restored a stale tile, and was off for Up Next because its pinned item broke focus once a title left the row).
@@ -80,7 +82,7 @@ Verification levels used below:
   - Media3 sizes a passthrough buffer as 250 ms at the stream's bitrate, but Plex's MKVs carry none, so E-AC3 got 250 ms at the codec's 6 Mbit/s maximum: 192000 bytes, ~2 s of a real track, and an AudioTrack only starts once its start threshold (by default the whole buffer) is written. Passthrough tracks now start after 24 kB (`setStartThresholdInFrames`, API 31+); the big buffer stays as the cushion.
   - The tunneled video shows its first frame as soon as it is decoded, before the audio plays. The picture (black for Cut to Black, the artwork for Artwork Dissolve) now waits for the audio to start, with a 3 s fallback; `starttrace` logs when and why (`picture=<ms>:sound`).
 
-Verification: built, installed on the TV, no crash-log entries. Measured over adb: picture and sound start within 1 ms of each other on Play, resume and switch (were 0.74-2.2 s apart), 0 AudioFlinger underruns; focus restore on Recently Added and Up Next (stale tile reproduced on 1.5.4, gone on 1.5.5); strip opens on the next episode, ←/→ walk it without scrubbing, Up hides all, a second Up opens the panel, keys respond after; hero summary 2 lines. Not yet eyeballed: see Open items. Commits: ff19173..433b7f9.
+Verification: built, installed on the TV, no crash-log entries. Measured over adb: picture and sound start within 1 ms of each other on Play, resume and switch (were 0.74-2.2 s apart), 0 AudioFlinger underruns; focus restore on Recently Added and Up Next (stale tile reproduced on 1.5.4, gone on 1.5.5); strip opens on the next episode with IMDb scores, ←/→ walk it without scrubbing, Up hides all, a second Up opens the panel (on the playing track), keys respond after; Back hides the controls playing and paused, a second Back leaves; English → Russian → English audio plays both ways; hero summary 2 lines. Not yet eyeballed: see Open items. Commits: ff19173..6615b25.
 
 ## [1.5.4] - 2026-12-04
 
