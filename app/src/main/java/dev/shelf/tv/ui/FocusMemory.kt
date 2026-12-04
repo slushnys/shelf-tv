@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.focusGroup
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -86,6 +88,11 @@ fun Modifier.remembersFocus(key: String, memory: FocusMemory, isDefault: Boolean
     val owner = LocalFocusScope.current
     val focusable = LocalTilesFocusable.current
     val default by rememberUpdatedState(isDefault)
+    val row = LocalRowFocus.current
+    if (row != null) DisposableEffect(row, key) {
+        row.requesters[key] = requester
+        onDispose { if (row.requesters[key] === requester) row.requesters.remove(key) }
+    }
     // Non-null only while this tile is the one asked to take focus. Derived, so a pending change
     // recomposes just the tile it concerns instead of every tile on the screen.
     val request by remember(key, owner) {
@@ -116,7 +123,7 @@ fun Modifier.remembersFocus(key: String, memory: FocusMemory, isDefault: Boolean
         // Only ever sets false: an enclosing canFocus = true would override a tile that is disabled itself.
         .focusProperties { if (!focusable()) canFocus = false }
         .focusRequester(requester)
-        .onFocusChanged { hasFocus[0] = it.isFocused; if (it.isFocused) memory.focused(key) }
+        .onFocusChanged { hasFocus[0] = it.isFocused; if (it.isFocused) { memory.focused(key); row?.last?.value = key } }
         .onPreviewKeyEvent { e ->
             if (e.type == KeyEventType.KeyDown && owner == memory.current) memory.pressed()
             false
@@ -134,3 +141,24 @@ fun FocusFallback(memory: FocusMemory) {
         }
     }
 }
+
+/** One row's last focused tile: its key (saveable, owned by the row) and the live tiles' requesters. */
+class RowFocus(val last: androidx.compose.runtime.MutableState<String?>) {
+    val requesters = HashMap<String, FocusRequester>()
+}
+
+/** The row the tiles below sit in, if it restores focus ([remembersFocus] reports to it). */
+val LocalRowFocus = androidx.compose.runtime.staticCompositionLocalOf<RowFocus?> { null }
+
+/** Up/Down into the row lands on its last focused tile; if that tile is gone, the default search goes on. */
+fun Modifier.restoresRowFocus(row: RowFocus): Modifier = this
+    .focusProperties {
+        onEnter = {
+            if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up ||
+                requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Down
+            ) {
+                row.last.value?.let { row.requesters[it] }?.let { r -> runCatching { r.requestFocus() } }
+            }
+        }
+    }
+    .focusGroup()

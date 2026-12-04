@@ -596,6 +596,10 @@ fun ShelfRow(
     restoreFocus: Boolean = true,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
+    // Not focusRestorer: once the row scrolls off Home (its item leaves composition) it comes back
+    // restoring a stale tile. The key is saveable, so it survives that.
+    val lastKey = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val rowFocus = remember { RowFocus(lastKey) }
     Column(modifier.padding(bottom = 26.dp)) {
         Text(
             title,
@@ -605,11 +609,12 @@ fun ShelfRow(
             fontWeight = FontWeight.SemiBold,
         )
         androidx.compose.runtime.CompositionLocalProvider(
-            androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides EdgeGlide
+            androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides EdgeGlide,
+            LocalRowFocus provides if (restoreFocus) rowFocus else null,
         ) {
             LazyRow(
                 state = state,
-                modifier = if (restoreFocus) Modifier.focusRestorer() else Modifier,
+                modifier = if (restoreFocus) Modifier.restoresRowFocus(rowFocus) else Modifier,
                 contentPadding = PaddingValues(horizontal = Tok.Edge, vertical = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
                 content = content,
