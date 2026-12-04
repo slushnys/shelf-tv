@@ -292,7 +292,6 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                             EpisodeCard(
                                 e,
                                 vm.image(e.thumb, 560, 316),
-                                vm.episodeImdb(e),
                                 Modifier
                                     .then(if (e == entry) Modifier.focusRequester(episodeFR).attachedFlag(episodeAttached) else Modifier)
                                     .remembersFocus("e" + e.ratingKey, mem),
@@ -303,6 +302,11 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                         }
                     }
                     val f = focusedEp
+                    // The focused episode's quiet info line (IMDb · runtime · air date); fixed height, so nothing moves.
+                    val shown = f?.takeIf { x -> x.parentRatingKey == episodesSeason }
+                    Box(Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).height(24.dp), contentAlignment = Alignment.CenterStart) {
+                        if (shown != null) MetaRow(vm.episodeImdb(shown), episodeInfo(shown))
+                    }
                     // Fixed height (3 lines): the summary coming and going moves nothing.
                     Box(Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).width(760.dp).height(63.dp)) {
                         if (f != null && f.parentRatingKey == episodesSeason && !f.summary.isNullOrBlank()) {
@@ -335,7 +339,6 @@ private fun episodeInfo(e: PlexItem): String = listOfNotNull(
 private fun EpisodeCard(
     e: PlexItem,
     imageUrl: String?,
-    imdb: Double?,
     modifier: Modifier,
     onFocus: () -> Unit,
     onClick: () -> Unit,
@@ -382,10 +385,7 @@ private fun EpisodeCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        // Fixed height: the score arriving late moves nothing.
-        Box(Modifier.height(22.dp), contentAlignment = Alignment.CenterStart) {
-            MetaRow(imdb, remaining(e) ?: "", fontSize = 13.sp)
-        }
+        Text(remaining(e) ?: "", color = Tok.Text3, fontSize = 13.sp)
     }
 }
 
