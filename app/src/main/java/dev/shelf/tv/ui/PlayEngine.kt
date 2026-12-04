@@ -1,13 +1,19 @@
 package dev.shelf.tv.ui
 
 import android.content.Context
+import android.media.AudioTrack
+import android.os.Build
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackProvider
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -79,6 +85,40 @@ internal fun trackParamsFor(base: TrackSelectionParameters, prefs: Prefs, item: 
         .build()
 }
 
+/** How much passthrough audio must be written before it starts playing: ~250 ms of a 768 kbps E-AC3 track. */
+private const val PASSTHROUGH_START_BYTES = 24_000
+
+/**
+ * Passthrough audio (E-AC3 to the soundbar) starts once [PASSTHROUGH_START_BYTES] are written, not when its whole buffer is.
+ *
+ * Media3 sizes a passthrough buffer as 250 ms at the stream's bitrate, but Plex's MKV files carry none, so E-AC3 gets
+ * 250 ms at the codec's 6 Mbit/s maximum: 192000 bytes, about 2 s of a real track. An AudioTrack starts only once its
+ * start threshold is written, and that defaults to the whole buffer. Tunneled video meanwhile shows its first frame as
+ * soon as it is decoded, so on a resume or an episode switch the sound came 0.7-2.2 s after the picture (measured:
+ * `starttrace` audioPlayout vs firstFrame). The big buffer stays as the cushion; only the start threshold drops (API 31+).
+ */
+private class QuickStartAudioTracks : DefaultAudioSink.AudioTrackProvider {
+    private val base = DefaultAudioTrackProvider()
+
+    override fun getAudioTrack(
+        config: AudioSink.AudioTrackConfig,
+        audioAttributes: androidx.media3.common.AudioAttributes,
+        audioSessionId: Int,
+        context: Context?,
+    ): AudioTrack {
+        val track = base.getAudioTrack(config, audioAttributes, audioSessionId, context)
+        if (Build.VERSION.SDK_INT >= 31 && !Util.isEncodingLinearPcm(config.encoding)) {
+            try {
+                val actual = track.setStartThresholdInFrames(minOf(config.bufferSize, PASSTHROUGH_START_BYTES))
+                Log.i(TAG, "audio start threshold $actual/${config.bufferSize} enc=${config.encoding}")
+            } catch (e: Exception) {
+                Log.w(TAG, "audio start threshold not set", e) // the track still plays, just starts later
+            }
+        }
+        return track
+    }
+}
+
 /** What [PlayEngine.take] hands the player: the preloaded source, whether the whole target range was loaded yet, and whose preload it was ([HOME_PRELOAD] or a title page). */
 class Handover(val source: MediaSource, val ready: Boolean, val owner: String)
 
@@ -115,7 +155,15 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
 
     init {
         // No decoder-extension module is in the build: EXTENSION_RENDERER_MODE_ON would only probe for them by reflection.
-        val renderers = DefaultRenderersFactory(app)
+        val renderers = object : DefaultRenderersFactory(app) {
+            // Media3's own sink (same two flags), with passthrough tracks that start early: see QuickStartAudioTracks.
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+                    .setAudioTrackProvider(QuickStartAudioTracks())
+                    .build()
+        }
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
         // 4K remuxes peak at 60-80 Mbps; Exo's default byte cap (~140 MB) holds only ~13 s of that,

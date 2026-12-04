@@ -143,6 +143,8 @@ private class StartTrace : AnalyticsListener {
     private var audioTrack = ""; private var trackAt = -1L
     private var audioStart = -1L; private var firstFrame = -1L
     private var video = "-"; private var audio = "-"
+    /** When the picture was let through (see `awaitingSound` in PlayerScreen), and what let it. */
+    var gateAt = -1L; var gateBy = "-"
     var logged = false
     /** A line is already due (3 s after playing): one pending log per start. */
     var scheduled = false
@@ -150,6 +152,7 @@ private class StartTrace : AnalyticsListener {
     fun reset() {
         vdec = ""; vdecAt = -1; adec = ""; adecAt = -1; audioTrack = ""; trackAt = -1
         audioStart = -1; firstFrame = -1; video = "-"; audio = "-"
+        gateAt = -1; gateBy = "-"
         logged = false; scheduled = false
     }
 
@@ -193,7 +196,7 @@ private class StartTrace : AnalyticsListener {
             TAG,
             "starttrace kind=$kind key=$ratingKey vdec=${vdec.ifEmpty { "-" }}@${at(vdecAt)} adec=${adec.ifEmpty { "-" }}@${at(adecAt)} " +
                 "audioTrack=${audioTrack.ifEmpty { "-" }}@${at(trackAt)} audioPlayout=${at(audioStart)} firstFrame=${at(firstFrame)} " +
-                "video=$video audio=$audio",
+                "picture=${at(gateAt)}:$gateBy video=$video audio=$audio",
         )
     }
 }
@@ -276,6 +279,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // "Play Transition" setting: the artwork cover (see CoverState); off = the old cut to black.
     val dissolve = remember { vm.prefs.playDissolve }
     val cover = remember { CoverState(vm.playPreview?.takeIf { p -> p.ratingKey == ratingKey }, covered = dissolve) }
+    // The picture waits for the sound, at Play and at each episode switch. Tunneled video shows its first frame as soon as
+    // it is decoded, while the passthrough audio starts up to ~1 s later on a resume or a switch (starttrace: audioPlayout
+    // vs firstFrame), so the black (Cut to Black) or the artwork (Artwork Dissolve) lifts only once the sound plays.
+    var awaitingSound by remember { mutableStateOf(true) }
+    /** A frame of the current start has been rendered (the dissolve also waits for it). */
+    var frameSeen by remember { mutableStateOf(false) }
     // One instance whether the title is still loading or already playing: the logo and spinner keep their state.
     val coverLayer = remember { movableContentOf { PlayCover(vm, cover) } }
     LaunchedEffect(cover.waiting, error) {
@@ -474,6 +483,34 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         player.addListener(l)
         onDispose { player.removeListener(l) }
     }
+
+    // ---------- picture waits for sound (see awaitingSound) ----------
+    fun letPictureThrough(by: String) {
+        if (!awaitingSound) return
+        awaitingSound = false
+        timing.trace.gateAt = android.os.SystemClock.elapsedRealtime(); timing.trace.gateBy = by
+    }
+    DisposableEffect(player) {
+        val sound = object : AnalyticsListener {
+            override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) =
+                letPictureThrough("sound")
+        }
+        val frame = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                frameSeen = true
+                // Nothing to wait for: no audio track is playing.
+                if (!player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) letPictureThrough("silent")
+            }
+        }
+        player.addAnalyticsListener(sound)
+        player.addListener(frame)
+        onDispose { player.removeAnalyticsListener(sound); player.removeListener(frame) }
+    }
+    // Never holds the picture for long: a sound that does not report is let go after 3 s of playing.
+    LaunchedEffect(awaitingSound, isPlaying) {
+        if (awaitingSound && isPlaying) { delay(3000); letPictureThrough("timeout") }
+    }
+
     LaunchedEffect(player, epKey) {
         var tick = 0
         while (isActive) {
@@ -600,6 +637,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         stoppedKey = it.ratingKey
         vm.reportStopped(it, at, d)
         timing.reset("switch")
+        // Cut to Black cuts at once; the artwork fades in below. Either lifts with the new episode's sound.
+        awaitingSound = true
+        frameSeen = false
         if (dissolve) {
             // The next episode gets the same artwork-then-dissolve as the first title: the art fades
             // in over the paused last frame, and dissolves away at the new episode's first frame.
@@ -622,37 +662,39 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
 
-    // First frame under the artwork: dissolve it away once frames are steady.
-    if (dissolve) DisposableEffect(player) {
-        fun startDissolve() {
-                if (!cover.armed || exiting) return
-                cover.armed = false
-                scope.launch {
-                    // The TV's HDR mode switch stalls frames right after the first one (see exit()): wait for steady
-                    // ones, but never longer than the stall lasts (~400 ms). Already steady: two frames, no more.
-                    val start = androidx.compose.runtime.withFrameNanos { t -> t }
-                    var prev = start
-                    var steady = 0
-                    while (!exiting) {
-                        val t = androidx.compose.runtime.withFrameNanos { f -> f }
-                        steady = if (t - prev < 22_000_000L) steady + 1 else 0
-                        prev = t
-                        if (steady >= 2 || t - start > 500_000_000L) break
-                    }
-                    if (exiting) return@launch
-                    cover.waiting = false
-                    controls = true // the controls show for their usual moment as the picture arrives
-                    lastInput = System.currentTimeMillis()
-                    cover.alpha.animateTo(0f, tween(450, easing = Glide))
-                    cover.gone = true
-                }
+    // First frame under the artwork and the sound playing: dissolve it away once frames are steady.
+    fun startDissolveIfArmed() {
+        if (!cover.armed || exiting) return
+        cover.armed = false
+        scope.launch {
+            // The TV's HDR mode switch stalls frames right after the first one (see exit()): wait for steady
+            // ones, but never longer than the stall lasts (~400 ms). Already steady: two frames, no more.
+            val start = androidx.compose.runtime.withFrameNanos { t -> t }
+            var prev = start
+            var steady = 0
+            while (!exiting) {
+                val t = androidx.compose.runtime.withFrameNanos { f -> f }
+                steady = if (t - prev < 22_000_000L) steady + 1 else 0
+                prev = t
+                if (steady >= 2 || t - start > 500_000_000L) break
+            }
+            if (exiting) return@launch
+            cover.waiting = false
+            controls = true // the controls show for their usual moment as the picture arrives
+            lastInput = System.currentTimeMillis()
+            cover.alpha.animateTo(0f, tween(450, easing = Glide))
+            cover.gone = true
         }
+    }
+    if (dissolve) LaunchedEffect(player) {
+        snapshotFlow { frameSeen && !awaitingSound }.collect { ready -> if (ready) startDissolveIfArmed() }
+    }
+    if (dissolve) DisposableEffect(player) {
         val l = object : Player.Listener {
-            override fun onRenderedFirstFrame() = startDissolve()
             // Safety net: a tunneled decoder may never report a rendered frame. Once playback has really
-            // run for a moment, dissolve anyway, so the artwork can never cover a playing movie.
+            // run for a moment (as long as the sound may take, see awaitingSound), dissolve anyway.
             override fun onIsPlayingChanged(playing: Boolean) {
-                if (playing && cover.armed) scope.launch { delay(1500); if (player.isPlaying) startDissolve() }
+                if (playing && cover.armed) scope.launch { delay(3000); if (player.isPlaying) startDissolveIfArmed() }
             }
         }
         player.addListener(l)
@@ -980,8 +1022,16 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         )
         // The artwork over the video until its first frame (gone once the video is parked for the exit).
         if (!cover.gone && !videoParked) coverLayer()
-        // The veil the movie dissolves into (only needed until the video is parked).
-        Box(Modifier.fillMaxSize().drawBehind { val a = if (videoParked) 0f else dip.value; if (a > 0f) drawRect(Color.Black.copy(alpha = a)) })
+        // The veil the movie dissolves into (only needed until the video is parked). Cut to Black: also solid
+        // until the sound plays (see awaitingSound), read here in the draw phase only.
+        Box(Modifier.fillMaxSize().drawBehind {
+            val a = when {
+                videoParked -> 0f
+                !dissolve && awaitingSound -> 1f
+                else -> dip.value
+            }
+            if (a > 0f) drawRect(Color.Black.copy(alpha = a))
+        })
 
         var showSpinner by remember { mutableStateOf(false) }
         LaunchedEffect(buffering, switching) { if (buffering || switching) { delay(500); showSpinner = true } else showSpinner = false }
