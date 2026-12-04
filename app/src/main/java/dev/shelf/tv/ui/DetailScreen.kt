@@ -300,7 +300,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                                         .remembersFocus("e" + e.ratingKey, mem),
                                     onFocus = { focusedEp = e; scope.launch { blockView.bringIntoView() } },
                                     onClick = { vm.play(e) },
-                                    onLongClick = { vm.menuFor = e },
+                                    onLongClick = { vm.openMenu(e, okPlays = true) },
                                     // The same card as the player's strip: the episode's IMDb score beside its time.
                                     imdbSlot = true,
                                     imdb = vm.episodeImdb(e),

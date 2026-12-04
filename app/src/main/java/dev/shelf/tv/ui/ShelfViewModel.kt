@@ -224,8 +224,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     var introKey by mutableStateOf(1)
     var introPlaying by mutableStateOf(true)
 
-    /** Hold-OK menu target; null = closed. */
+    /** Hold-OK menu target; null = closed. Open it with [openMenu]. */
     var menuFor by mutableStateOf<PlexItem?>(null)
+    /** What a plain OK does on the tile the menu came from: plays it (true) or opens its page. The menu never repeats it. */
+    private var menuOkPlays = false
+
+    fun openMenu(item: PlexItem, okPlays: Boolean) {
+        menuOkPlays = okPlays
+        menuFor = item
+    }
 
     /** clearLogo path per title owner ("" = known to have none). */
     private val logos = androidx.compose.runtime.mutableStateMapOf<String, String>()
@@ -842,16 +849,20 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val list = mutableListOf<MenuAction>()
-        if (!item.isShow && !item.isSeason) {
-            val resume = (item.viewOffset ?: 0L) > 0L
+        val playable = !item.isShow && !item.isSeason
+        val resume = playable && (item.viewOffset ?: 0L) > 0L
+        // The menu never repeats what a plain OK does on the tile (see openMenu), and leads with the likeliest other step:
+        // where OK plays, the way to the page (on Home) or Play from Beginning (on a title page); where OK opens the page, Play.
+        if (menuOkPlays) {
+            // On a title page the item is already shown there (or is one of its episodes): no way-there action.
+            if (screen !is Screen.Detail) {
+                list += if (item.isEpisode) MenuAction("Go to Show") { menuFor = null; details(item) }
+                else MenuAction("Details") { menuFor = null; details(item) }
+            }
+        } else if (playable) {
             list += MenuAction(if (resume) "Resume" else "Play") { menuFor = null; play(item) }
-            if (resume) list += MenuAction("Play from Beginning") { menuFor = null; play(item, fromStart = true) }
         }
-        // On a title page the item is already shown there (or is one of its episodes): no way-there action.
-        if (screen !is Screen.Detail) {
-            list += if (item.isEpisode) MenuAction("Go to Show") { menuFor = null; details(item) }
-            else MenuAction("Details") { menuFor = null; details(item) }
-        }
+        if (resume) list += MenuAction("Play from Beginning") { menuFor = null; play(item, fromStart = true) }
         list += if (item.watched) MenuAction("Mark as Unwatched") { act { plex.markUnwatched(s, item.ratingKey) } }
         else MenuAction("Mark as Watched") { act { plex.markWatched(s, item.ratingKey) } }
         if (continueWatching.any { it.ratingKey == item.ratingKey }) {

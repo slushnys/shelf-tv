@@ -455,7 +455,7 @@ fun HomeTab(vm: ShelfViewModel) {
                             ),
                             onFocus = { vm.spotlight = item },
                             onClick = { vm.open(item) },
-                            onLongClick = { vm.menuFor = item },
+                            onLongClick = { vm.openMenu(item, okPlays = !item.isShow && !item.isSeason) },
                         )
                     }
                 }
@@ -498,7 +498,7 @@ fun HomeTab(vm: ShelfViewModel) {
                             modifier = Modifier.remembersFocus("r" + shelf.section.key + item.ratingKey, mem),
                             onFocus = { vm.spotlight = item },
                             onClick = { vm.details(item) },
-                            onLongClick = { vm.menuFor = item },
+                            onLongClick = { vm.openMenu(item, okPlays = false) },
                         )
                     }
                 }
@@ -677,7 +677,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
                     modifier = motion(gridAdded, "g" + item.ratingKey).remembersFocus("g" + item.ratingKey, mem, isDefault = item == items.first()),
                     onFocus = { vm.spotlight = item },
                     onClick = { vm.details(item) },
-                    onLongClick = { vm.menuFor = item },
+                    onLongClick = { vm.openMenu(item, okPlays = false) },
                 )
             }
             error != null -> item("err", span = { GridItemSpan(maxLineSpan) }) {

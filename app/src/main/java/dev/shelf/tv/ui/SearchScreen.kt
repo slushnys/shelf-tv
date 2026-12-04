@@ -160,7 +160,7 @@ fun SearchScreen(vm: ShelfViewModel) {
                         modifier = Modifier.remembersFocus("q" + item.ratingKey, mem),
                         onFocus = { vm.spotlight = item },
                         onClick = { if (item.isEpisode) vm.play(item) else vm.details(item) },
-                        onLongClick = { vm.menuFor = item },
+                        onLongClick = { vm.openMenu(item, okPlays = item.isEpisode) },
                     )
                 }
             }
