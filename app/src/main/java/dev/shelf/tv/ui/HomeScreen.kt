@@ -431,8 +431,9 @@ fun HomeTab(vm: ShelfViewModel) {
 
         if (vm.continueWatching.isNotEmpty()) {
             item("cw") {
-                // No focus-restorer here: its pinned item breaks focus once that title leaves Up Next.
-                ShelfRow("Up Next", cwState, Modifier.introRise(vm, 1), restoreFocus = false) {
+                // Restores its last card like the other rows. The row's memory pins nothing (unlike focusRestorer, whose
+                // pinned item broke focus once that title left Up Next): a card that is gone just falls back to the nearest.
+                ShelfRow("Up Next", cwState, Modifier.introRise(vm, 1)) {
                     items(vm.continueWatching, key = { "cw" + it.ratingKey }) { item ->
                         val thumb = if (item.isEpisode) item.thumb else item.art ?: item.thumb
                         ContinueCard(
