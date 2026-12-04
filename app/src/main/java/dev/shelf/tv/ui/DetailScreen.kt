@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -270,7 +272,12 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                     val idx = episodes?.indexOfFirst { e -> e.ratingKey == next?.ratingKey } ?: -1
                     rowState.scrollToItem(idx.coerceAtLeast(0))
                 }
-                Column(Modifier.rise(5).padding(top = if (seasons.size > 1) 8.dp else 40.dp)) {
+                // A focused card alone is "visible" while its title and the summary sit below the screen:
+                // bring the whole block (cards, titles, summary) into view instead.
+                val blockView = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                Column(Modifier.rise(5).padding(top = if (seasons.size > 1) 8.dp else 40.dp)
+                    .bringIntoViewRequester(blockView)) {
                     LazyRow(
                         state = rowState,
                         // Room for the cards before they arrive: the page below does not collapse and regrow.
@@ -289,7 +296,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                                 Modifier
                                     .then(if (e == entry) Modifier.focusRequester(episodeFR).attachedFlag(episodeAttached) else Modifier)
                                     .remembersFocus("e" + e.ratingKey, mem),
-                                onFocus = { focusedEp = e },
+                                onFocus = { focusedEp = e; scope.launch { blockView.bringIntoView() } },
                                 onClick = { vm.play(e) },
                                 onLongClick = { vm.menuFor = e },
                             )
@@ -352,9 +359,9 @@ private fun EpisodeCard(
                 // On the art, not below it: the text under the row sits off the bottom of the screen.
                 if (imdb != null) {
                     Box(
-                        Modifier.align(Alignment.TopStart).padding(8.dp)
-                            .background(Color.Black.copy(alpha = 0.6f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                        Modifier.align(Alignment.TopStart).padding(10.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), androidx.compose.foundation.shape.RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
                     ) { ImdbRating(imdb) }
                 }
                 if (e.progress > 0f) {

@@ -91,14 +91,15 @@ val LIBRARY_HERO_HEIGHT = 228.dp
 @Composable
 fun ImdbRating(value: Double) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .background(androidx.compose.ui.graphics.Color(0xFFF5C518), androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
-                .padding(horizontal = 4.dp, vertical = 0.dp)
-        ) {
-            Text("IMDb", color = androidx.compose.ui.graphics.Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Black)
-        }
-        Spacer(Modifier.width(6.dp))
+        // Quiet: the wordmark as muted gold text, no filled chip.
+        Text(
+            "IMDb",
+            color = androidx.compose.ui.graphics.Color(0xFFF5C518).copy(alpha = 0.85f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.3.sp,
+        )
+        Spacer(Modifier.width(5.dp))
         Text(String.format(java.util.Locale.US, "%.1f", value), color = Tok.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 }

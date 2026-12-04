@@ -36,15 +36,13 @@ if [[ "${2:-}" == "--undo" ]]; then
 fi
 
 echo "Device: $(a shell getprop ro.product.model | tr -d '\r') / Android $(a shell getprop ro.build.version.release | tr -d '\r')"
+# Installing (and the forced compile below) kills Shelf; Sony's TV app sits under it and would surface,
+# switching to the last HDMI input. Keep Settings on top meanwhile; the HOME at the end brings Shelf back.
+a shell am start -a android.settings.SETTINGS >/dev/null 2>&1 || true
 a install -r "$APK"
-# Installing (and the forced compile below) kills Shelf; with no home running, Sony's TV app takes over
-# and switches to the last HDMI input. Bring Shelf straight back after each.
-relaunch() { a shell am start -n dev.shelf.tv/.MainActivity >/dev/null 2>&1 || true; }
-relaunch
 # Sideloaded apps are only dexopted lazily (up to a day later): compile now so the first cold start is fast.
 echo "Compiling ahead-of-time (takes a moment)..."
 a shell cmd package compile -m speed -f dev.shelf.tv || echo "WARNING: ahead-of-time compile failed; the app still works, just starts slower at first."
-relaunch
 
 for p in "${STOCK[@]}"; do
   if installed "$p"; then a shell pm disable-user --user 0 "$p" >/dev/null && echo "disabled $p"; fi
