@@ -349,6 +349,14 @@ private fun EpisodeCard(
             Box(Modifier.fillMaxSize().sheen(tilt)) {
                 AsyncImage(imageUrl, e.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if (e.watched) WatchedMark(Modifier.align(Alignment.TopEnd).padding(8.dp))
+                // On the art, not below it: the text under the row sits off the bottom of the screen.
+                if (imdb != null) {
+                    Box(
+                        Modifier.align(Alignment.TopStart).padding(8.dp)
+                            .background(Color.Black.copy(alpha = 0.6f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    ) { ImdbRating(imdb) }
+                }
                 if (e.progress > 0f) {
                     Box(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(40.dp)
@@ -367,14 +375,7 @@ private fun EpisodeCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        // Fixed height: the score arriving late moves nothing.
-        Row(Modifier.height(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (imdb != null) {
-                ImdbRating(imdb)
-                Spacer(Modifier.width(10.dp))
-            }
-            Text(remaining(e) ?: "", color = Tok.Text3, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Text(remaining(e) ?: "", color = Tok.Text3, fontSize = 13.sp)
     }
 }
 
