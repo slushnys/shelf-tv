@@ -136,6 +136,9 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         }
     }
 
+    // The visible season's episodes get their own IMDb scores; a season or page change cancels what is still running.
+    LaunchedEffect(episodes) { episodes?.let { vm.loadEpisodeScores(it) } }
+
     val it = item
     if (it == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -282,6 +285,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                             EpisodeCard(
                                 e,
                                 vm.image(e.thumb, 560, 316),
+                                vm.episodeImdb(e),
                                 Modifier
                                     .then(if (e == entry) Modifier.focusRequester(episodeFR).attachedFlag(episodeAttached) else Modifier)
                                     .remembersFocus("e" + e.ratingKey, mem),
@@ -316,6 +320,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
 private fun EpisodeCard(
     e: PlexItem,
     imageUrl: String?,
+    imdb: Double?,
     modifier: Modifier,
     onFocus: () -> Unit,
     onClick: () -> Unit,
@@ -362,7 +367,14 @@ private fun EpisodeCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(remaining(e) ?: "", color = Tok.Text3, fontSize = 13.sp)
+        // Fixed height: the score arriving late moves nothing.
+        Row(Modifier.height(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (imdb != null) {
+                ImdbRating(imdb)
+                Spacer(Modifier.width(10.dp))
+            }
+            Text(remaining(e) ?: "", color = Tok.Text3, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

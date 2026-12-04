@@ -231,6 +231,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     private val logos = androidx.compose.runtime.mutableStateMapOf<String, String>()
     /** IMDb score per title owner (NaN = known to have none). */
     private val imdbScores = androidx.compose.runtime.mutableStateMapOf<String, Double>()
+    /** An episode's own IMDb score per episode ratingKey (NaN = known to have none). */
+    private val episodeScores = androidx.compose.runtime.mutableStateMapOf<String, Double>()
     private val logoRequests = HashSet<String>()
 
     /** Muted background trailer currently playing (direct URL), if any. */
@@ -768,6 +770,30 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
+    /** The episode's own IMDb score (unlike [imdb]), from the list itself or from [loadEpisodeScores]; never starts a lookup. */
+    fun episodeImdb(episode: PlexItem): Double? =
+        episode.imdbRating ?: episodeScores[episode.ratingKey]?.takeUnless { it.isNaN() }
+
+    /**
+     * Fills the episode score cache for one season's list, [EPISODE_SCORE_BATCH] episodes per request and one
+     * request at a time. Children lists may omit the ratings, so the full metadata is asked for. Runs in the
+     * caller's scope: leaving the page or the season cancels it. A failed request leaves its episodes unknown.
+     */
+    suspend fun loadEpisodeScores(episodes: List<PlexItem>) {
+        val s = server ?: return
+        val todo = episodes.filter { it.imdbRating == null && !episodeScores.containsKey(it.ratingKey) }
+        for (chunk in todo.chunked(EPISODE_SCORE_BATCH)) {
+            val byKey = try {
+                plex.metadataBatch(s, chunk.map { it.ratingKey }).associateBy { it.ratingKey }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                continue
+            }
+            for (e in chunk) episodeScores[e.ratingKey] = byKey[e.ratingKey]?.imdbRating ?: Double.NaN
+        }
+    }
+
     // ---------------- trailers ----------------
 
     suspend fun trailerUrl(item: PlexItem): String? {
@@ -921,6 +947,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         private const val HOME_PRELOAD_DWELL_MS = 1_000L
         /** How long a title page may take to decide whether its Play target is the preload it opened over. */
         private const val ADOPT_WINDOW_MS = 4_000L
+        /** Episodes per metadata request when fetching their IMDb scores. */
+        private const val EPISODE_SCORE_BATCH = 10
         private val NEVER_DEFAULT = setOf(
             "com.amazon.amazonvideo.livingroom",
             "com.google.android.play.games",

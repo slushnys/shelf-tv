@@ -169,6 +169,10 @@ class PlexClient(private val clientId: String) {
     suspend fun metadata(server: PlexServer, ratingKey: String): PlexItem? =
         container(server, "/library/metadata/$ratingKey?includeOnDeck=1").metadata.firstOrNull()
 
+    /** Full metadata of several items in one request: Plex takes a comma-separated list of ratingKeys. */
+    suspend fun metadataBatch(server: PlexServer, ratingKeys: List<String>): List<PlexItem> =
+        container(server, "/library/metadata/${ratingKeys.joinToString(",")}").metadata
+
     suspend fun children(server: PlexServer, ratingKey: String): List<PlexItem> =
         container(server, "/library/metadata/$ratingKey/children").metadata
 
