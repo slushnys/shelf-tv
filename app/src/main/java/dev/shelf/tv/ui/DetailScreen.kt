@@ -278,27 +278,30 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
                 Column(Modifier.rise(5).padding(top = if (seasons.size > 1) 8.dp else 40.dp)
                     .bringIntoViewRequester(blockView)) {
-                    LazyRow(
-                        state = rowState,
-                        // Room for the cards before they arrive: the page below does not collapse and regrow.
-                        modifier = Modifier.heightIn(min = EPISODE_ROW_HEIGHT)
-                            .focusRestorerLazy { if (episodeAttached[0]) episodeFR else FocusRequester.Default },
-                        contentPadding = PaddingValues(horizontal = Tok.Edge, vertical = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    ) {
-                        val eps = episodes ?: emptyList()
-                        val entry = eps.firstOrNull { e -> e.ratingKey == next?.ratingKey } ?: eps.firstOrNull()
-                        items(eps, key = { e -> "e" + e.ratingKey }) { e ->
-                            EpisodeCard(
-                                e,
-                                vm.image(e.thumb, 560, 316),
-                                Modifier
-                                    .then(if (e == entry) Modifier.focusRequester(episodeFR).attachedFlag(episodeAttached) else Modifier)
-                                    .remembersFocus("e" + e.ratingKey, mem),
-                                onFocus = { focusedEp = e; scope.launch { blockView.bringIntoView() } },
-                                onClick = { vm.play(e) },
-                                onLongClick = { vm.menuFor = e },
-                            )
+                    // The page's CalmScroll stops 48px short of the row start on the way back; rows glide like Home's.
+                    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides EdgeGlide) {
+                        LazyRow(
+                            state = rowState,
+                            // Room for the cards before they arrive: the page below does not collapse and regrow.
+                            modifier = Modifier.heightIn(min = EPISODE_ROW_HEIGHT)
+                                .focusRestorerLazy { if (episodeAttached[0]) episodeFR else FocusRequester.Default },
+                            contentPadding = PaddingValues(horizontal = Tok.Edge, vertical = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        ) {
+                            val eps = episodes ?: emptyList()
+                            val entry = eps.firstOrNull { e -> e.ratingKey == next?.ratingKey } ?: eps.firstOrNull()
+                            items(eps, key = { e -> "e" + e.ratingKey }) { e ->
+                                EpisodeCard(
+                                    e,
+                                    vm.image(e.thumb, 560, 316),
+                                    Modifier
+                                        .then(if (e == entry) Modifier.focusRequester(episodeFR).attachedFlag(episodeAttached) else Modifier)
+                                        .remembersFocus("e" + e.ratingKey, mem),
+                                    onFocus = { focusedEp = e; scope.launch { blockView.bringIntoView() } },
+                                    onClick = { vm.play(e) },
+                                    onLongClick = { vm.menuFor = e },
+                                )
+                            }
                         }
                     }
                     val f = focusedEp
