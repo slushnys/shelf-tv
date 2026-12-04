@@ -309,11 +309,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                         }
                     }
                     val f = focusedEp
-                    // The focused episode's air date (its score and time are on the card); fixed height, so nothing moves.
-                    val shown = f?.takeIf { x -> x.parentRatingKey == episodesSeason }
-                    Box(Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).height(24.dp), contentAlignment = Alignment.CenterStart) {
-                        if (shown != null) MetaRow(null, airDate(shown))
-                    }
+                    // The focused episode's summary (its score and time are on the card).
                     // Fixed height (3 lines): the summary coming and going moves nothing.
                     Box(Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).width(760.dp).height(63.dp)) {
                         if (f != null && f.parentRatingKey == episodesSeason && !f.summary.isNullOrBlank()) {
@@ -333,11 +329,6 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     }
     }
 }
-
-/** "Jun 20, 2021" for the focused episode's info line. */
-private fun airDate(e: PlexItem): String = e.originallyAvailableAt?.let { d ->
-    runCatching { java.time.LocalDate.parse(d).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)) }.getOrNull()
-}.orEmpty()
 
 /**
  * The show page's episode card; the player's episode strip uses it too (smaller, with its own label and caption).
