@@ -11,60 +11,76 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
-- **1.5.4 still to check:** Previous/Next across a season boundary (never into Specials) and with Artwork Dissolve; MediaPrevious on a remote that has it.
-- **Eyeball 1.5.2-1.5.3 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on an Up Next card: menu only, nothing plays until a fresh OK; hold OK on a show-page episode: D-pad moves through the menu, no "Go to Show", Back returns to the episode.
-- **Eyeball 1.1–1.2 on the TV.** Nothing below has been eyeballed yet. Checklist:
+- **Eyeball 1.5.5 on the TV:** the episode strip's feel (slide, scrim, card size, the progress bar rising with it); a switch from a card, then every key still responds; Artwork Dissolve with the sound gate; a season's first/last episode shows the other season's card ("S6 · E1 · Title"); subtitles with two lines in each layer (hidden, controls, strip); MediaPrevious on a remote that has it.
+- **Eyeball 1.5.2-1.5.3 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on a show-page episode: D-pad moves through the menu, no "Go to Show", Back returns to the episode.
+- **Eyeball 1.1–1.2 on the TV.** Checklist:
   - hold the D-pad on a row; switch tabs and press Down right away; go Home → Detail → Back (the title must not dim or move)
-  - background trailer fade-in; context menu (hold OK)
-  - playback: start, seek far into a 4K remux, next-episode auto-advance, HOME during a movie, end of a movie, scrubbing thumbnails
-  - Detail: season pills; Movies tab: sort switch
+  - background trailer fade-in
+  - playback: seek far into a 4K remux, next-episode auto-advance, HOME during a movie, end of a movie, scrubbing thumbnails
+  - Movies tab: sort switch
   - launching an app (zoom from the tile); screensaver
 - **Upstream behaviour changes from the 1.2.0 upgrade to check:**
   - Compose 1.13 click sounds on `clickable` (follows the TV's system sound setting; opt out with `SoundEffectOnInteraction(enabled = false)`)
   - Media3 stuck-player detection: an error after 10 s in READY with no progress
   - tv-material 1.1 card rendering (edges, text sharpness on focus)
   - the Search keyboard
-- **Deprecated APIs kept with suppressed warnings.** The replacements change behaviour, so migrate only with on-device checks:
-  - `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt): still honoured by Compose 1.13
-  - `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`)
-  - `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`)
-  - `BasicTextField(value, onValueChange)` (SearchScreen)
-- **Held back on purpose:** Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
-- **Eyeball 1.5.0 on the TV** (Home preload hit and the start trace confirmed by the TV log, see the 1.5.0 verification line):
-  - rest ~1 s on an Up Next card, press OK: `preload start` then `start kind=play … preload=hit:home preloadReady=yes` (`adb logcat -s ShelfPlayer`); hold a direction across a row: no `preload start`
+- **Eyeball 1.5.0 on the TV:**
+  - hold a direction across a Home row: no `preload start`
   - rest on a Recently Added movie, OK: page opens, `preload=hit:title` on Play with no second `preload start`; a Recently Added episode whose show page plays a different episode: the Home preload is replaced
   - leave Home for Settings/Search/a page that does not adopt, HOME, screensaver: `preload dropped`
   - browsing Home with preload on: no dropped frames, no network churn (the SoC is slow)
   - Play Transition reads Cut to Black on first launch after the upgrade; Artwork Dissolve still works when selected
-  - `starttrace` line: which of decoder init, audio track init, audio playout fills ready -> firstFrame; decide the image cache, keyframe-aligned resume and tunneling questions after that
-- **Eyeball 1.4.1 on the TV:** Rick and Morty's page (seasons, episodes, Resume); hold OK on an Up Next episode → its show's page; a show page while Plex is unreachable (Mark Watched takes focus, `load failed` in `adb logcat -s Shelf`).
+- **Eyeball 1.4.1 on the TV:** a show page while Plex is unreachable (Mark Watched takes focus, `load failed` in `adb logcat -s Shelf`).
 - **Still to check from 1.4.0** (preload hit and drop-on-leave are confirmed by the TV's log, see the 1.4.0 verification line):
   - Play from a show's page (only movie pages were measured), and `preload=miss` timings for comparison (Start Over, or Play from a Home row)
-  - the page's background trailer is unaffected while a preload runs (no stutter, no audio glitch), and Play with tunneling + passthrough audio still starts cleanly
+  - the page's background trailer is unaffected while a preload runs (no stutter, no audio glitch)
   - lingering minutes on the page, then Play: it still starts (a dropped idle connection must recover through the normal retry)
   - Settings → Playback → Preload on Title Page off: `preload=off`, behaviour as 1.3.1
   - a title page for a title that only transcodes: nothing is preloaded
-- **Eyeball 1.3.1 on the TV.** Not installed or eyeballed yet:
+- **Eyeball 1.3.1 on the TV:**
   - screensaver (or standby) over a paused movie, then wake: seek, play and Back must work at once; same with the track panel open; same on Detail and Home (a tile must be focused)
-  - Down: shows the controls, a second Down hides them; not while paused, scrubbing, or with the panel open
   - time to first picture on a 4K remux: `adb logcat -s ShelfPlayer | grep "start kind="`; compare `ready` and `firstFrame` with the old 4-5 s, and `prefetch=hit` when playing from Detail
   - dissolve: no visible early pop at the first frame on an HDR title (steady-frame wait is now at most 500 ms); watch for a re-stall at the 1 s start threshold on a slow link
   - the focus restore is not proven on the TV: if keys still die after a wake, `adb logcat | grep -i "no window has focus"` and check whether the window focus regain arrives at all
-- **Eyeball 1.3.0 on the TV.** Not eyeballed yet:
-  - Play from Up Next, Detail and a library grid: the artwork must be on screen at once (no black), with the title and a spinner after ~0.5 s, then dissolve into the film at the first frame; try an HDR/4K remux (the dissolve should wait out the HDR switch)
+- **Eyeball 1.3.0 on the TV:**
+  - Play from Up Next, Detail and a library grid: the artwork must be on screen at once (no black), with the title and a spinner after ~0.5 s, then dissolve into the film (since 1.5.5: once the sound plays); try an HDR/4K remux (the dissolve should wait out the HDR switch)
   - Play with the title's art not yet loaded (first launch, or straight from Search): black until the art arrives
   - Back and HOME while loading and mid-dissolve; a playback error (message over the artwork)
   - next-episode switch (auto and the Next Episode pill): artwork fades over the last frame, dissolves at the new first frame
-  - Settings → Playback → Play Transition set to "Cut to Black": must behave exactly as 1.2.x
-  - Skip Intro/Credits pill (text over the white plate looks lighter mid-fade), track panel (↑), buffering spinner
+  - Skip Intro/Credits pill (text over the white plate looks lighter mid-fade), buffering spinner
   - new rows/tiles fading in (pin an app, search results, a sort change in the library grid)
 - **Known small gaps:**
+  - A resume or an episode switch takes ~2 s to picture and sound: the TV's passthrough audio starts with the tunneled video's first in-time frame, and the picture now waits for it. Resuming at the keyframe before the saved position could save ~1 s, but the title-page/Home preload would have to start at that keyframe too.
   - `animateItem`'s fade-*out* (removed tiles, replaced search results) still renders into an offscreen buffer: Compose 1.13 gives no compositing control for it, and nothing else keeps a removed item on screen. Fade-ins are buffer-free.
   - The artwork cover is drawn as two plain draws (art, scrim), so mid-dissolve the scrim fades with the art instead of staying under it. Visible only for the 0.45 s of the dissolve.
   - The artwork is instant only when Backdrop already showed it (the cover reuses its decoded bitmap, last 3 kept). Otherwise it is loaded from Coil, and the screen is black until then.
   - Library-grid watched marks refresh lazily: the visible window is patched after a data change.
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
-  - 11 Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
+  - Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
+
+### Decided, not doing (2026-12-04)
+- Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
+- Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.5.5] - 2026-12-04
+
+### Added
+- Player: an episode strip replaces 1.5.4's Previous/Next buttons. Down from the controls slides up the season's episodes under the progress bar (thumbnail, progress, watched mark, "Now Playing"), focused on the next one; ←/→ browse without scrubbing, OK plays. At a season's first/last episode the other season's neighbour is included (never Specials), like Previous/Next.
+
+### Changed
+- Player layers: Up from the controls or the strip hides them; Up from the clean picture opens Audio & Subtitles (it used to show the controls). Down shows the controls, a second Down the strip; Back closes the strip only. The status line hints "↓ Episodes".
+- The Audio & Subtitles panel opens on the playing audio track: an OK straight after Up no longer switches the show to its first track (it picked a Russian dub).
+- Subtitles move above the controls and the strip while those show (they sat on the progress bar).
+- Home: every row, Up Next included, returns to its last tile after scrolling away and back. The row's memory is saveable and pins nothing (the `focusRestorer` it replaces restored a stale tile, and was off for Up Next because its pinned item broke focus once a title left the row).
+- Home hero: an episode's summary is capped at 2 lines (3 crowded the Up Next label).
+- `versionName 1.5.5` / `versionCode 14`.
+
+### Fixed
+- Sound started 0.7-2.2 s after the picture on a resume or an episode switch (TV log, `starttrace` audioPlayout vs firstFrame). Two causes:
+  - Media3 sizes a passthrough buffer as 250 ms at the stream's bitrate, but Plex's MKVs carry none, so E-AC3 got 250 ms at the codec's 6 Mbit/s maximum: 192000 bytes, ~2 s of a real track, and an AudioTrack only starts once its start threshold (by default the whole buffer) is written. Passthrough tracks now start after 24 kB (`setStartThresholdInFrames`, API 31+); the big buffer stays as the cushion.
+  - The tunneled video shows its first frame as soon as it is decoded, before the audio plays. The picture (black for Cut to Black, the artwork for Artwork Dissolve) now waits for the audio to start, with a 3 s fallback; `starttrace` logs when and why (`picture=<ms>:sound`).
+
+Verification: built, installed on the TV, no crash-log entries. Measured over adb: picture and sound start within 1 ms of each other on Play, resume and switch (were 0.74-2.2 s apart), 0 AudioFlinger underruns; focus restore on Recently Added and Up Next (stale tile reproduced on 1.5.4, gone on 1.5.5); strip opens on the next episode, ←/→ walk it without scrubbing, Up hides all, a second Up opens the panel, keys respond after; hero summary 2 lines. Not yet eyeballed: see Open items. Commits: ff19173..433b7f9.
 
 ## [1.5.4] - 2026-12-04
 
