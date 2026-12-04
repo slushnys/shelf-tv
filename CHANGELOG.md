@@ -63,6 +63,15 @@ Verification levels used below:
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
 
+## [1.5.7] - 2026-12-04
+
+### Changed
+- The IMDb mark is quiet everywhere: a small grey wordmark and the score in the line's own colour and weight, no gold and no bold white. It drew the eye, most of all on the player's episode cards.
+- Show page: the episode cards carry the IMDb score beside their time ("IMDb 7.0 · 22 min"), the same card as the player's strip. The focused episode's info line above the summary is gone: its score and time are on the card, and the air date was not worth a row. The summary sits right under the cards.
+- `versionName 1.5.7` / `versionCode 16`.
+
+Verification: built, installed on the TV, no crash-log entries; screenshots of the Home hero, the show page's cards and the player's strip. Commits: 9cd709b, b419479 and the air-date removal.
+
 ## [1.5.6] - 2026-12-04
 
 ### Fixed
