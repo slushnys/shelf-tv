@@ -182,6 +182,8 @@ data class PlexItem(
     val viewOffset: Long? = null,
     val duration: Long? = null,
     val viewCount: Int? = null,
+    /** Air/release date, "yyyy-MM-dd". */
+    val originallyAvailableAt: String? = null,
     val leafCount: Int? = null,
     val viewedLeafCount: Int? = null,
     val childCount: Int? = null,

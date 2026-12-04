@@ -292,7 +292,6 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                             EpisodeCard(
                                 e,
                                 vm.image(e.thumb, 560, 316),
-                                vm.episodeImdb(e),
                                 Modifier
                                     .then(if (e == entry) Modifier.focusRequester(episodeFR).attachedFlag(episodeAttached) else Modifier)
                                     .remembersFocus("e" + e.ratingKey, mem),
@@ -303,6 +302,11 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                         }
                     }
                     val f = focusedEp
+                    // The focused episode's quiet info line (IMDb · runtime · air date); fixed height, so nothing moves.
+                    val shown = f?.takeIf { x -> x.parentRatingKey == episodesSeason }
+                    Box(Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).height(24.dp), contentAlignment = Alignment.CenterStart) {
+                        if (shown != null) MetaRow(vm.episodeImdb(shown), episodeInfo(shown))
+                    }
                     // Fixed height (3 lines): the summary coming and going moves nothing.
                     Box(Modifier.padding(start = Tok.Edge, end = Tok.Edge, top = 4.dp).width(760.dp).height(63.dp)) {
                         if (f != null && f.parentRatingKey == episodesSeason && !f.summary.isNullOrBlank()) {
@@ -323,11 +327,18 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     }
 }
 
+/** "23 min · Jun 20, 2021" for the focused episode's info line. */
+private fun episodeInfo(e: PlexItem): String = listOfNotNull(
+    e.duration?.let { d -> formatMinutes((d / 60_000).toInt()) },
+    e.originallyAvailableAt?.let { d ->
+        runCatching { java.time.LocalDate.parse(d).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)) }.getOrNull()
+    },
+).joinToString("  ·  ")
+
 @Composable
 private fun EpisodeCard(
     e: PlexItem,
     imageUrl: String?,
-    imdb: Double?,
     modifier: Modifier,
     onFocus: () -> Unit,
     onClick: () -> Unit,
@@ -356,14 +367,6 @@ private fun EpisodeCard(
             Box(Modifier.fillMaxSize().sheen(tilt)) {
                 AsyncImage(imageUrl, e.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if (e.watched) WatchedMark(Modifier.align(Alignment.TopEnd).padding(8.dp))
-                // On the art, not below it: the text under the row sits off the bottom of the screen.
-                if (imdb != null) {
-                    Box(
-                        Modifier.align(Alignment.TopStart).padding(10.dp)
-                            .background(Color.Black.copy(alpha = 0.45f), androidx.compose.foundation.shape.RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 2.dp)
-                    ) { ImdbRating(imdb) }
-                }
                 if (e.progress > 0f) {
                     Box(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(40.dp)
