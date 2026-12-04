@@ -89,30 +89,39 @@ val LIBRARY_HERO_HEIGHT = 228.dp
 
 /** Minimal IMDb mark: the yellow wordmark chip followed by the score. */
 @Composable
-fun ImdbRating(value: Double, fontSize: androidx.compose.ui.unit.TextUnit = 15.sp) {
+fun ImdbRating(
+    value: Double,
+    fontSize: androidx.compose.ui.unit.TextUnit = 15.sp,
+    color: androidx.compose.ui.graphics.Color = Tok.Text2,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        // Quiet: the wordmark as muted gold text, no filled chip. Both sized by the line it sits in.
+        // Quiet: a small grey wordmark and the score in the line's own colour and weight, so it reads as part of the line.
         Text(
             "IMDb",
-            color = androidx.compose.ui.graphics.Color(0xFFF5C518).copy(alpha = 0.85f),
+            color = Tok.Text3,
             fontSize = fontSize * 0.8f,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.3.sp,
         )
         Spacer(Modifier.width(5.dp))
-        Text(String.format(java.util.Locale.US, "%.1f", value), color = Tok.Text, fontSize = fontSize, fontWeight = FontWeight.SemiBold)
+        Text(String.format(java.util.Locale.US, "%.1f", value), color = color, fontSize = fontSize)
     }
 }
 
 @Composable
-fun MetaRow(imdb: Double?, meta: String, fontSize: androidx.compose.ui.unit.TextUnit = 15.sp) {
+fun MetaRow(
+    imdb: Double?,
+    meta: String,
+    fontSize: androidx.compose.ui.unit.TextUnit = 15.sp,
+    color: androidx.compose.ui.graphics.Color = Tok.Text2,
+) {
     if (imdb == null && meta.isBlank()) return
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (imdb != null) {
-            ImdbRating(imdb, fontSize)
-            if (meta.isNotBlank()) Text("   ·  ", color = Tok.Text2, fontSize = fontSize)
+            ImdbRating(imdb, fontSize, color)
+            if (meta.isNotBlank()) Text("   ·  ", color = color, fontSize = fontSize)
         }
-        if (meta.isNotBlank()) Text(meta, color = Tok.Text2, fontSize = fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (meta.isNotBlank()) Text(meta, color = color, fontSize = fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
