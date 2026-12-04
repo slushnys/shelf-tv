@@ -680,6 +680,21 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrNull()
     }
 
+    suspend fun previousEpisode(ep: PlexItem): PlexItem? {
+        val s = server ?: return null
+        return runCatching {
+            val season = ep.parentRatingKey ?: return null
+            val eps = plex.children(s, season)
+            eps.lastOrNull { (it.index ?: 0) < (ep.index ?: 0) } ?: run {
+                val show = ep.grandparentRatingKey ?: return null
+                val prevSeason = plex.children(s, show)
+                    .filter { it.isSeason }
+                    .lastOrNull { (it.index ?: 0) < (ep.parentIndex ?: 0) } ?: return null
+                plex.children(s, prevSeason.ratingKey).lastOrNull()
+            }
+        }.getOrNull()
+    }
+
     suspend fun search(query: String): List<PlexItem> {
         val s = server ?: return emptyList()
         return plex.search(s, query)

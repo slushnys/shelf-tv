@@ -501,6 +501,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     }
     var nextEpisode by remember(epKey) { mutableStateOf<PlexItem?>(null) }
     LaunchedEffect(epKey) { if (it.isEpisode) nextEpisode = vm.nextEpisode(it) }
+    var previousEpisode by remember(epKey) { mutableStateOf<PlexItem?>(null) }
+    LaunchedEffect(epKey) { if (it.isEpisode) previousEpisode = vm.previousEpisode(it) }
     var countdown by remember(epKey) { mutableStateOf<Int?>(null) }
     var dismissedNext by remember(epKey) { mutableStateOf(false) }
     val showNext by remember(epKey) { derivedStateOf { inCredits && nextEpisode != null && !dismissedNext } }
@@ -674,6 +676,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         nextEpisode?.let { n -> vm.prefetchPlayable(n) }
         for (s in 10 downTo 1) { countdown = s; delay(1000) }
         nextEpisode?.let { n -> switchTo(n) }
+    }
+
+    // Panel open: warm both neighbours' metadata, so picking one starts as fast as the credits' Next does.
+    LaunchedEffect(panel, previousEpisode, nextEpisode) {
+        if (!panel) return@LaunchedEffect
+        previousEpisode?.let { p -> vm.prefetchPlayable(p) }
+        nextEpisode?.let { n -> vm.prefetchPlayable(n) }
     }
 
     var trackChoices by remember { mutableStateOf<Pair<List<TrackChoice>, List<TrackChoice>>>(emptyList<TrackChoice>() to emptyList()) }
@@ -860,6 +869,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.DirectionLeft, Key.MediaRewind -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, -1)); controls = true }
                     Key.DirectionRight, Key.MediaFastForward -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, 1)); controls = true }
                     Key.MediaNext -> nextEpisode?.let { n -> switchTo(n) }
+                    Key.MediaPrevious -> previousEpisode?.let { p -> switchTo(p) }
                     Key.DirectionUp -> { if (wasHidden) controls = true else panel = true }
                     Key.DirectionDown -> {
                         // Toggles: shows the controls, or hides them when they are up and nothing needs them
@@ -1006,7 +1016,27 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                item { TrackHeader("Audio") }
+                // Episodes only. The remote has no Previous/Next keys, so the panel offers them.
+                val prev = previousEpisode
+                val next = nextEpisode
+                val hasAudio = trackChoices.first.isNotEmpty()
+                val episodes = it.isEpisode && (prev != null || next != null)
+                if (episodes) {
+                    item { TrackHeader("Episode") }
+                    if (prev != null) item {
+                        TrackRow(
+                            TrackChoice("Previous: " + prev.episodeText(), false) { switchTo(prev) },
+                            if (!hasAudio) Modifier.focusRequester(panelFocus) else Modifier,
+                        )
+                    }
+                    if (next != null) item {
+                        TrackRow(
+                            TrackChoice("Next: " + next.episodeText(), false) { switchTo(next) },
+                            if (!hasAudio && prev == null) Modifier.focusRequester(panelFocus) else Modifier,
+                        )
+                    }
+                }
+                item { TrackHeader("Audio", top = if (episodes) 10.dp else 2.dp) }
                 items(trackChoices.first.size) { i ->
                     TrackRow(trackChoices.first[i], if (i == 0) Modifier.focusRequester(panelFocus) else Modifier)
                 }
@@ -1043,6 +1073,11 @@ private fun PlayCover(vm: ShelfViewModel, cover: CoverState) {
         }
     }
 }
+
+/** "S1E3" for an episode with both numbers (episodeLabel's own dots would double up in a row). */
+private fun PlexItem.episodeTag(): String? = if (parentIndex != null && index != null) "S${parentIndex}E$index" else null
+
+private fun PlexItem.episodeText(): String = listOfNotNull(episodeTag(), title).joinToString(" · ")
 
 @Composable
 private fun TrackHeader(title: String, top: androidx.compose.ui.unit.Dp = 2.dp) {
