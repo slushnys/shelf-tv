@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.spring
@@ -53,7 +51,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -91,7 +88,6 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
-import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
@@ -109,6 +105,11 @@ import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "ShelfPlayer"
+
+// Subtitle bottom padding, as a fraction of the screen height: clear of the controls' time row, and of the strip above it.
+private const val SUBTITLES_NORMAL = 0.075f
+private const val SUBTITLES_ABOVE_CONTROLS = 0.14f
+private const val SUBTITLES_ABOVE_STRIP = 0.33f
 
 /**
  * Artwork Dissolve: the title's artwork covers the video from Play (or a next-episode switch) until the
@@ -544,6 +545,10 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     LaunchedEffect(epKey) { if (it.isEpisode) nextEpisode = vm.nextEpisode(it) }
     var previousEpisode by remember(epKey) { mutableStateOf<PlexItem?>(null) }
     LaunchedEffect(epKey) { if (it.isEpisode) previousEpisode = vm.previousEpisode(it) }
+    // The episode strip's cards (null while loading, empty when there is nothing to show), once per episode and off the
+    // main thread: pressing Down never waits on the network.
+    var stripEntries by remember(epKey) { mutableStateOf<List<StripEntry>?>(null) }
+    LaunchedEffect(epKey) { if (it.isEpisode) stripEntries = loadEpisodeStrip(vm, it) }
     var countdown by remember(epKey) { mutableStateOf<Int?>(null) }
     var dismissedNext by remember(epKey) { mutableStateOf(false) }
     val showNext by remember(epKey) { derivedStateOf { inCredits && nextEpisode != null && !dismissedNext } }
@@ -572,6 +577,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var lastInput by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var panel by remember { mutableStateOf(false) }
     var panelInput by remember { mutableLongStateOf(0L) }
+    /** The episode strip is open under the progress bar (see the key handler). */
+    var stripOpen by remember { mutableStateOf(false) }
     // Booleans derived from the fast-changing state above: a scrub step or a key press must not
     // recompose the whole screen, only the parts that show it.
     val scrubbing by remember { derivedStateOf { scrubTarget != null } }
@@ -593,6 +600,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         player.pause()
         controls = false
         panel = false
+        stripOpen = false
         scrubTarget = null
         val toHome = homeAfterExit || (vm.stack.size >= 2 && vm.stack[vm.stack.lastIndex - 1] == Screen.Home)
         if (toHome) {
@@ -631,6 +639,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         switching = true
         controls = false
         panel = false
+        stripOpen = false
         scrubTarget = null
         val at = position(); val d = duration()
         player.pause()
@@ -737,31 +746,44 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // The root itself holds focus (not just a descendant such as a panel row).
     val rootFocused = remember { booleanArrayOf(false) }
     val panelFocus = remember { FocusRequester() }
-    // The Previous/Next Episode buttons under the progress bar. While one has focus the key handler owns the D-pad
-    // (←/→ between them, Up/Back to the root), so nothing scrubs and focus never leaves for Home underneath.
-    val prevButton = remember { FocusRequester() }
-    val nextButton = remember { FocusRequester() }
-    val prevButtonFocused = remember { booleanArrayOf(false) }
-    val nextButtonFocused = remember { booleanArrayOf(false) }
-    var barFocused by remember { mutableStateOf(false) }
+    // The episode strip (stripOpen) under the progress bar (Down from the controls). While it is open the key handler owns the D-pad
+    // (←/→ walk the cards, Up/Back close it), so nothing scrubs and focus never leaves for Home underneath.
+    val stripFocus = remember { FocusRequester() }
+    // A card holds focus (the row is a focus group, so a card node going away reports false through onFocusChanged).
+    val stripFocused = remember { booleanArrayOf(false) }
+    // 0 = closed, 1 = open: the strip rises and the progress bar moves up by the same amount, read in the draw phase only.
+    val stripP = remember { Animatable(0f) }
+    var stripComposed by remember { mutableStateOf(false) }
+    LaunchedEffect(stripOpen) {
+        if (stripOpen) { stripComposed = true; stripP.animateTo(1f, EdgeGlideSpring) }
+        else { stripP.animateTo(0f, EdgeGlideSpring); stripComposed = false }
+    }
 
-    // Restarts on any input, and when the track panel closes or the episode buttons let go, so the bar never sticks.
+    // Restarts on any input, and when the track panel or the strip closes, so the bar never sticks.
     // (A flow, not a keyed effect: reading lastInput in composition would recompose per key press.)
     LaunchedEffect(Unit) {
-        snapshotFlow { listOf(lastInput, isPlaying, panel, panelInput, barFocused) }.collectLatest {
-            if (panel || barFocused) return@collectLatest
+        snapshotFlow { listOf(lastInput, isPlaying, panel, panelInput, stripOpen) }.collectLatest {
+            if (panel || stripOpen) return@collectLatest
             delay(4000)
             if (isPlaying) controls = false
         }
     }
-    // The controls leave (switching, exit) with a button still focused: take focus back before its node is gone,
-    // or no node holds it and every key is dead (the 1.5.2 panel trap).
-    LaunchedEffect(controlsVisible) {
-        if (controlsVisible) return@LaunchedEffect
+    // The controls leave (switching, exit, hidden) with the strip open: close it with them.
+    LaunchedEffect(controlsVisible) { if (!controlsVisible) stripOpen = false }
+    // Open: focus on the entry card, once its row is composed. Closed: take focus back before the card's node is gone,
+    // or no node holds it and every key is dead (the 1.5.2 panel trap); also after switchTo from a card.
+    LaunchedEffect(stripOpen) {
         var tries = 0
-        while (barFocused && !exiting && tries++ < 20) {
-            runCatching { rootFocus.requestFocus() }
-            delay(50)
+        if (stripOpen) {
+            while (stripOpen && !stripFocused[0] && tries++ < 20) {
+                runCatching { stripFocus.requestFocus() }
+                delay(50)
+            }
+        } else {
+            while (!rootFocused[0] && !exiting && tries++ < 20) {
+                runCatching { rootFocus.requestFocus() }
+                delay(50)
+            }
         }
     }
     // The track panel quietly closes after a few seconds without input.
@@ -914,26 +936,24 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     return@onPreviewKeyEvent e.key == Key.Back // handled on KeyDown
                 }
                 lastInput = System.currentTimeMillis()
-                if (barFocused) {
-                    // A Previous/Next button has focus: the D-pad belongs to it. Everything else (media keys) falls through.
+                if (stripOpen) {
+                    // The strip is open: the D-pad belongs to it. Everything else (media keys) falls through.
                     when (e.key) {
-                        Key.DirectionLeft -> {
-                            if (nextButtonFocused[0] && previousEpisode != null) runCatching { prevButton.requestFocus() }
-                            return@onPreviewKeyEvent true
-                        }
-                        Key.DirectionRight -> {
-                            if (prevButtonFocused[0] && nextEpisode != null) runCatching { nextButton.requestFocus() }
-                            return@onPreviewKeyEvent true
-                        }
+                        // The cards' own focus walk (the row never lets focus out); consumed until a card has focus.
+                        Key.DirectionLeft, Key.DirectionRight -> return@onPreviewKeyEvent !stripFocused[0]
                         Key.DirectionDown -> return@onPreviewKeyEvent true
-                        Key.DirectionUp, Key.Back, Key.Escape -> {
-                            runCatching { rootFocus.requestFocus() }
+                        Key.DirectionUp -> {
+                            // The clean picture: strip and controls leave together (paused or scrubbing keep the controls up).
+                            if (e.nativeKeyEvent.repeatCount == 0) {
+                                stripOpen = false
+                                if (isPlaying && scrubTarget == null) controls = false
+                            }
                             return@onPreviewKeyEvent true
                         }
-                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> return@onPreviewKeyEvent false // the button's own click
+                        Key.Back, Key.Escape -> { stripOpen = false; return@onPreviewKeyEvent true } // the controls stay
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> return@onPreviewKeyEvent !stripFocused[0] // the card's own click
                     }
                 }
-                val wasHidden = !controls
                 when (e.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         when {
@@ -952,16 +972,26 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.DirectionRight, Key.MediaFastForward -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, 1)); controls = true }
                     Key.MediaNext -> nextEpisode?.let { n -> switchTo(n) }
                     Key.MediaPrevious -> previousEpisode?.let { p -> switchTo(p) }
-                    Key.DirectionUp -> { if (wasHidden) controls = true else panel = true }
-                    Key.DirectionDown -> {
-                        if (controlsVisible && it.isEpisode && (previousEpisode != null || nextEpisode != null)) {
-                            // Controls up in an episode: onto the Previous/Next buttons (Next first).
-                            runCatching { (if (nextEpisode != null) nextButton else prevButton).requestFocus() }
-                        } else if (e.nativeKeyEvent.repeatCount == 0) {
-                            // Toggles: shows the controls, or hides them when they are up and nothing needs them
-                            // (not paused or buffering, not scrubbing; controlsVisible already excludes exit/switch/cover).
-                            // A held key does not flicker them.
-                            controls = !(controlsVisible && controls && isPlaying && scrubTarget == null)
+                    // Three layers: the panel above, the clean picture, the controls (and episodes) below.
+                    // A held key moves one layer, not several.
+                    Key.DirectionUp -> if (e.nativeKeyEvent.repeatCount == 0) {
+                        when {
+                            // Hidden: the panel (not while the picture is still coming or going).
+                            !controlsVisible -> if (!exiting && !switching && !cover.waiting) panel = true
+                            // Controls up and nothing needs them (not paused or buffering, not scrubbing): back to the clean picture.
+                            controls && isPlaying && scrubTarget == null -> controls = false
+                            else -> panel = true
+                        }
+                    }
+                    Key.DirectionDown -> if (e.nativeKeyEvent.repeatCount == 0) {
+                        val entries = stripEntries
+                        when {
+                            !controlsVisible -> controls = true
+                            // An episode whose strip is still loading: nothing yet (no hiding on the way to it).
+                            it.isEpisode && entries == null -> Unit
+                            it.isEpisode && entries != null && entries.size > 1 -> { stripOpen = true; controls = true }
+                            // A movie (or an episode alone in its season): hides the controls when nothing needs them.
+                            else -> controls = !(controls && isPlaying && scrubTarget == null)
                         }
                     }
                     Key.Back, Key.Escape -> {
@@ -1001,7 +1031,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         )
                         val scale = when (vm.prefs.subtitleSize) { 0 -> 0.85f; 2 -> 1.25f; else -> 1f }
                         setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 1.05f * scale)
-                        setBottomPaddingFraction(0.075f)
+                        setBottomPaddingFraction(SUBTITLES_NORMAL)
                     }
                     this.player = player
                 }
@@ -1018,6 +1048,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             update = { v ->
                 v.keepScreenOn = isPlaying || buffering
                 v.subtitleView?.visibility = if (exiting) android.view.View.GONE else android.view.View.VISIBLE
+                // Subtitles ride above the controls (and the strip), back to their normal place when those leave.
+                // Only on a state change: this block re-runs when what it reads changes, never per frame.
+                val lift = when {
+                    stripOpen -> SUBTITLES_ABOVE_STRIP
+                    controlsVisible -> SUBTITLES_ABOVE_CONTROLS
+                    else -> SUBTITLES_NORMAL
+                }
+                v.subtitleView?.let { sv -> if (sv.tag != lift) { sv.tag = lift; sv.setBottomPaddingFraction(lift) } }
             },
         )
         // The artwork over the video until its first frame (gone once the video is parked for the exit).
@@ -1060,6 +1098,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     buildString {
                         if (!isPlaying && !buffering) append("Paused  ·  ")
                         append("↑ Audio & Subtitles")
+                        if (it.isEpisode && (stripEntries?.size ?: 0) > 1) append("  ·  ↓ Episodes")
                         if (vm.prefs.playbackStats) {
                             append("     ")
                             append(stats)
@@ -1067,14 +1106,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     }
                 },
                 fade = { fade.value },
-                episodeBar = {
-                    if (it.isEpisode) EpisodeBar(
-                        previousEpisode, nextEpisode, prevButton, nextButton,
-                        onFocus = { isPrev, focused ->
-                            (if (isPrev) prevButtonFocused else nextButtonFocused)[0] = focused
-                            barFocused = prevButtonFocused[0] || nextButtonFocused[0]
-                        },
-                        onPick = { n -> switchTo(n) },
+                stripProgress = { stripP.value },
+                strip = {
+                    val entries = stripEntries
+                    if (stripComposed && entries != null && entries.size > 1) EpisodeStrip(
+                        vm, entries, epKey, stripFocus,
+                        onRowFocus = { focused -> stripFocused[0] = focused },
+                        // The playing episode: nothing to switch to, the strip just closes.
+                        onPick = { n -> if (n.ratingKey == epKey) stripOpen = false else switchTo(n) },
                     )
                 },
             )
@@ -1082,7 +1121,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
         // Skip Intro / Skip Credits / Next Episode — OK activates whichever is showing.
         val pill = when {
-            scrubbing || switching -> null
+            scrubbing || switching || stripOpen -> null
             showNext -> "Next Episode" + (countdown?.let { s -> "  ·  $s" } ?: "")
             inIntro -> "Skip Intro"
             inCredits && credits != null && nextEpisode == null -> "Skip Credits"
@@ -1156,11 +1195,6 @@ private fun PlayCover(vm: ShelfViewModel, cover: CoverState) {
         }
     }
 }
-
-/** "S1E3" for an episode with both numbers (episodeLabel's own dots would double up in a row). */
-private fun PlexItem.episodeTag(): String? = if (parentIndex != null && index != null) "S${parentIndex}E$index" else null
-
-private fun PlexItem.episodeText(): String = listOfNotNull(episodeTag(), title).joinToString(" · ")
 
 @Composable
 private fun TrackHeader(title: String, top: androidx.compose.ui.unit.Dp = 2.dp) {
@@ -1276,7 +1310,8 @@ private fun ControlsOverlay(
     bif: dev.shelf.tv.plex.BifIndex?,
     status: () -> String,
     fade: () -> Float,
-    episodeBar: @Composable () -> Unit,
+    stripProgress: () -> Float,
+    strip: @Composable () -> Unit,
 ) {
     Box(
         Modifier.fillMaxSize().graphicsLayer {
@@ -1302,7 +1337,27 @@ private fun ControlsOverlay(
             Spacer(Modifier.height(10.dp))
             QualityBadges(item.qualityBadges() + if (transcoding) "Converted by server" else "Original quality")
         }
-        Scrubber(pos, scrubTarget, duration, bif, status, episodeBar, Modifier.align(Alignment.BottomStart))
+        // The strip's own scrim, only as it rises (draw phase: no recomposition per frame of the slide).
+        Box(
+            Modifier.fillMaxWidth().height(STRIP_HEIGHT + 120.dp).align(Alignment.BottomStart)
+                .drawBehind {
+                    val p = stripProgress()
+                    if (p > 0f) drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f * p))))
+                }
+        )
+        // The progress bar makes room: it moves up by the strip's height while the strip rises into the space it leaves.
+        Scrubber(
+            pos, scrubTarget, duration, bif, status,
+            Modifier.align(Alignment.BottomStart).graphicsLayer { translationY = -stripProgress() * (STRIP_HEIGHT - 24.dp).toPx() },
+        )
+        Box(
+            Modifier.align(Alignment.BottomStart).padding(bottom = 12.dp)
+                .graphicsLayer {
+                    val p = stripProgress()
+                    translationY = (1f - p) * 48.dp.toPx()
+                    fadeWithoutBuffer(p)
+                }
+        ) { strip() }
     }
 }
 
@@ -1313,7 +1368,6 @@ private fun Scrubber(
     duration: () -> Long,
     bif: dev.shelf.tv.plex.BifIndex?,
     status: () -> String,
-    episodeBar: @Composable () -> Unit,
     modifier: Modifier,
 ) {
     val target = scrubTarget()
@@ -1339,78 +1393,6 @@ private fun Scrubber(
             Spacer(Modifier.weight(1f))
             Text("-" + clock(d - shown), color = Tok.Text2, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
-        episodeBar()
-    }
-}
-
-/**
- * "⏮ S2E3 · Title" left, "S2E5 · Title ⏭" right, under the progress bar. Focus is driven by the player's key handler
- * (Down onto the bar, ←/→ between the buttons); [onFocus] reports it back. A missing neighbour leaves its side empty.
- */
-@Composable
-private fun EpisodeBar(
-    previous: PlexItem?,
-    next: PlexItem?,
-    prevFocus: FocusRequester,
-    nextFocus: FocusRequester,
-    onFocus: (prev: Boolean, focused: Boolean) -> Unit,
-    onPick: (PlexItem) -> Unit,
-) {
-    if (previous == null && next == null) return
-    Spacer(Modifier.height(12.dp))
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        // Offset by the button's own padding, so the text lines up with the clock and the bar's edge.
-        if (previous != null) EpisodeButton(previous.episodeText(), false, prevFocus, { f -> onFocus(true, f) }, { onPick(previous) }, Modifier.offset(x = (-14).dp))
-        Spacer(Modifier.weight(1f))
-        if (next != null) EpisodeButton(next.episodeText(), true, nextFocus, { f -> onFocus(false, f) }, { onPick(next) }, Modifier.offset(x = 14.dp))
-    }
-}
-
-@Composable
-private fun EpisodeButton(
-    text: String,
-    forward: Boolean,
-    focus: FocusRequester,
-    onFocus: (Boolean) -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier,
-) {
-    // A node that goes (controls hidden, episode switched) must not leave the bar marked as focused.
-    DisposableEffect(Unit) { onDispose { onFocus(false) } }
-    Surface(
-        onClick = onClick,
-        modifier = modifier.focusRequester(focus).onFocusChanged { onFocus(it.isFocused) },
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent, contentColor = Tok.Text2,
-            focusedContainerColor = Color.White, focusedContentColor = Color.Black,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 0.96f),
-    ) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!forward) { SkipGlyph(false); Spacer(Modifier.width(9.dp)) }
-            Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 560.dp))
-            if (forward) { Spacer(Modifier.width(9.dp)); SkipGlyph(true) }
-        }
-    }
-}
-
-/** ⏮ / ⏭ drawn, not typed: the TV's font may render those code points as colour emoji, and material-icons-extended is not a dependency. */
-@Composable
-private fun SkipGlyph(forward: Boolean) {
-    val color = LocalContentColor.current
-    androidx.compose.foundation.Canvas(Modifier.width(13.dp).height(13.dp)) {
-        val w = size.width
-        val h = size.height
-        val bar = w * 0.16f
-        val tip = bar * 1.6f
-        val triangle = androidx.compose.ui.graphics.Path().apply {
-            if (forward) { moveTo(0f, 0f); lineTo(w - tip, h / 2f); lineTo(0f, h) }
-            else { moveTo(w, 0f); lineTo(tip, h / 2f); lineTo(w, h) }
-            close()
-        }
-        drawPath(triangle, color)
-        drawRect(color, topLeft = Offset(if (forward) w - bar else 0f, 0f), size = Size(bar, h))
     }
 }
 

@@ -276,7 +276,8 @@ fun Hero(
                         color = Tok.Text2,
                         fontSize = 16.sp,
                         lineHeight = 23.sp,
-                        maxLines = summaryLines,
+                        // An episode adds its own "S5 · E2 Title" line above: two lines of summary keep the gap to the row below.
+                        maxLines = if (it.isEpisode) minOf(summaryLines, 2) else summaryLines,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Card
@@ -338,24 +339,34 @@ private fun episodeInfo(e: PlexItem): String = listOfNotNull(
     },
 ).joinToString("  ·  ")
 
+/**
+ * The show page's episode card; the player's episode strip uses it too (smaller, with its own label and caption).
+ * [marks] = the watched mark and progress bar (off for the episode that is playing).
+ */
 @Composable
-private fun EpisodeCard(
+internal fun EpisodeCard(
     e: PlexItem,
     imageUrl: String?,
     modifier: Modifier,
     onFocus: () -> Unit,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+    width: Dp = 280.dp,
+    height: Dp = 158.dp,
+    label: String = "${e.index ?: ""}. ${e.title}",
+    caption: String = remaining(e) ?: "",
+    captionColor: Color = Tok.Text3,
+    marks: Boolean = true,
 ) {
     var focused by remember { mutableStateOf(false) }
     val tilt = rememberTilt(focused)
-    Column(Modifier.width(280.dp)) {
+    Column(Modifier.width(width)) {
         Card(
             onClick = onClick,
             onLongClick = onLongClick,
             modifier = modifier
-                .width(280.dp)
-                .height(158.dp)
+                .width(width)
+                .height(height)
                 .onFocusChanged { f -> focused = f.isFocused; if (f.isFocused) onFocus() },
             shape = CardDefaults.shape(Tok.CardShape),
             colors = CardDefaults.colors(containerColor = Tok.Card, focusedContainerColor = Tok.Card),
@@ -369,8 +380,8 @@ private fun EpisodeCard(
         ) {
             Box(Modifier.fillMaxSize().sheen(tilt)) {
                 AsyncImage(imageUrl, e.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                if (e.watched) WatchedMark(Modifier.align(Alignment.TopEnd).padding(8.dp))
-                if (e.progress > 0f) {
+                if (marks && e.watched) WatchedMark(Modifier.align(Alignment.TopEnd).padding(8.dp))
+                if (marks && e.progress > 0f) {
                     Box(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(40.dp)
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
@@ -381,14 +392,14 @@ private fun EpisodeCard(
         }
         Spacer(Modifier.height(12.dp))
         Text(
-            "${e.index ?: ""}. ${e.title}",
+            label,
             color = if (focused) Tok.Text else Tok.Text2,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(remaining(e) ?: "", color = Tok.Text3, fontSize = 13.sp)
+        Text(caption, color = captionColor, fontSize = 13.sp)
     }
 }
 
