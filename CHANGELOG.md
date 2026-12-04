@@ -63,6 +63,17 @@ Verification levels used below:
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
 
+## [1.5.8] - 2026-12-04
+
+### Changed
+- The hold-OK menu never repeats what a plain OK does on that tile, and leads with the likeliest other step:
+  - Up Next (OK plays): Go to Show / Details, Play from Beginning, Mark as Watched, Remove from Up Next. "Resume" is gone.
+  - A show page's episode (OK plays): Play from Beginning first, then Mark as Watched.
+  - A poster whose OK opens its page (Recently Added, the library grids, Search): Play / Resume first; "Details" is gone.
+- `versionName 1.5.8` / `versionCode 17`.
+
+Verification: built, installed on the TV, no crash-log entries; screenshots of the menu on an Up Next episode, a show page episode and a Recently Added movie.
+
 ## [1.5.7] - 2026-12-04
 
 ### Changed
