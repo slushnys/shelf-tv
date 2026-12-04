@@ -11,7 +11,7 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
-- **Eyeball 1.5.4 on the TV:** during an episode press Up: Episode section above Audio with Previous/Next rows (season boundaries too, never into Specials); OK switches episode and closes the panel; focus still lands on the first audio row.
+- **Eyeball 1.5.4 on the TV:** during an episode press Up: Episode section above Audio with Previous/Next rows (season boundaries too, never into Specials); OK switches episode and closes the panel; focus still lands on the first audio row. Show page: episode cards show their own IMDb chip (inferred, not checked against the server, that batched metadata carries episode `Rating[]`); no row jump when scores arrive.
 - **Eyeball 1.5.2-1.5.3 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on an Up Next card: menu only, nothing plays until a fresh OK; hold OK on a show-page episode: D-pad moves through the menu, no "Go to Show", Back returns to the episode.
 - **Eyeball 1.1–1.2 on the TV.** Nothing below has been eyeballed yet. Checklist:
   - hold the D-pad on a row; switch tabs and press Down right away; go Home → Detail → Back (the title must not dim or move)
@@ -70,11 +70,12 @@ Verification levels used below:
 
 ### Added
 - Player: Previous / Next Episode rows at the top of the Up panel during episodes (the Sony remote has no media next/prev keys). Both neighbours are prefetched while the panel is open. `MediaPrevious` plays the previous episode.
+- Show page: each episode card shows the episode's own IMDb score (batched `/library/metadata/{k1,k2,…}` lookups, 10 per request, for the visible season only). The page header and Home keep the series score.
 
 ### Changed
 - `versionName 1.5.4` / `versionCode 13`.
 
-Verification: built. Not installed or eyeballed yet. Commits: 281fd2d, 2ae7067.
+Verification: built. Not installed or eyeballed yet. Commits: 281fd2d, 2ae7067, 7bdf3c7.
 
 ## [1.5.3] - 2026-12-03
 
