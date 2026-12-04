@@ -109,7 +109,7 @@ private const val TAG = "ShelfPlayer"
 // Subtitle bottom padding, as a fraction of the screen height: clear of the controls' time row, and of the strip above it.
 private const val SUBTITLES_NORMAL = 0.075f
 private const val SUBTITLES_ABOVE_CONTROLS = 0.14f
-private const val SUBTITLES_ABOVE_STRIP = 0.33f
+private const val SUBTITLES_ABOVE_STRIP = 0.43f // 0.33 sat on the raised time row (TV screenshot)
 
 /**
  * Artwork Dissolve: the title's artwork covers the video from Play (or a next-episode switch) until the
@@ -1159,8 +1159,11 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 item { TrackHeader("Audio") }
+                // Focus opens on the audio track that is playing, so an OK straight after Up changes nothing
+                // (on the first row it switched a show to its Russian dub).
+                val entry = trackChoices.first.indexOfFirst { c -> c.selected }.coerceAtLeast(0)
                 items(trackChoices.first.size) { i ->
-                    TrackRow(trackChoices.first[i], if (i == 0) Modifier.focusRequester(panelFocus) else Modifier)
+                    TrackRow(trackChoices.first[i], if (i == entry) Modifier.focusRequester(panelFocus) else Modifier)
                 }
                 item { TrackHeader("Subtitles", top = 10.dp) }
                 items(trackChoices.second.size) { i -> TrackRow(trackChoices.second[i], Modifier) }
