@@ -361,7 +361,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Debug builds: point straight at a server, skipping plex.tv (used for UI testing). */
     fun debugConnect(url: String, token: String) {
-        connectJob?.cancel()
+        cancelReconnect(); connectJob?.cancel()
         prefs.plexToken = token
         servers = listOf(PlexServer("debug", "Debug Server", url.trimEnd('/'), token))
         if (screen == Screen.Login) back()
@@ -370,26 +370,85 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     private var lastDiscovery = 0L
 
+    /** Pending automatic reconnect (see [scheduleReconnect]); null when none is waiting. */
+    private var retryJob: Job? = null
+    private var retryAttempt = 0
+
+    /** True after a refresh failed: the next successful connect refreshes at once instead of waiting for the throttle. */
+    private var refreshFailed = false
+
+    private val netCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            viewModelScope.launch { onNetworkAvailable() } // binder thread -> main
+        }
+    }
+
+    /** Wi-Fi coming up late at boot or wake: reconnect (or refresh) as soon as a network appears. */
+    private fun watchNetwork() {
+        runCatching {
+            val cm = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)
+            cm.registerDefaultNetworkCallback(netCallback)
+        }.onFailure { Log.w(TAG, "network watch", it) }
+    }
+
+    private fun onNetworkAvailable() {
+        if (prefs.plexToken == null) return
+        // The callback also fires for the network already up when it is registered: that connect is under way.
+        if (System.currentTimeMillis() - lastDiscovery < 3_000) return
+        if (plexState is PlexState.Ready && retryJob?.isActive != true && !refreshFailed) refresh() else connect()
+    }
+
+    /** Tries [connect] again later, backing off 4 s, 8 s ... capped at 60 s. Started by [connect]'s outcome; cancelled by a sign-out. */
+    private fun scheduleReconnect() {
+        val wait = minOf(RETRY_MAX_MS, RETRY_BASE_MS shl minOf(retryAttempt, 4))
+        retryAttempt++
+        retryJob?.cancel()
+        retryJob = viewModelScope.launch {
+            delay(wait)
+            if (prefs.plexToken != null) startConnect(quiet = true)
+        }
+    }
+
+    private fun cancelReconnect() {
+        retryJob?.cancel(); retryJob = null
+        retryAttempt = 0
+    }
+
     private fun connect() {
+        cancelReconnect()
+        startConnect(quiet = false)
+    }
+
+    /** [quiet]: an automatic retry, which leaves the visible state (an error with its Retry button) alone until it has an answer. */
+    private fun startConnect(quiet: Boolean) {
         val token = prefs.plexToken
         if (token == null) {
             plexState = PlexState.SignedOut
             if (!prefs.plexSkipped) push(Screen.Login)
             return
         }
-        if (plexState !is PlexState.Ready) plexState = PlexState.Connecting
+        if (!quiet && plexState !is PlexState.Ready) plexState = PlexState.Connecting
         connectJob?.cancel()
         lastDiscovery = System.currentTimeMillis()
         connectJob = viewModelScope.launch {
             try {
                 servers = plex.discoverServers(token)
-                val chosen = servers.firstOrNull { it.id == prefs.serverId } ?: servers.firstOrNull()
+                // The saved server wins whenever it answers. Another one may stand in for this session only (see selectServer).
+                val saved = prefs.serverId
+                val preferred = servers.firstOrNull { it.id == saved }
+                val chosen = preferred ?: servers.firstOrNull()
                 if (chosen == null) {
                     if (plexState !is PlexState.Ready) plexState = PlexState.Error("No reachable Plex server found")
-                } else if (chosen != server) {
-                    selectServer(chosen)
+                    scheduleReconnect()
                 } else {
-                    openNotifications(chosen)
+                    if (chosen != server) {
+                        selectServer(chosen, persist = saved == null || preferred != null)
+                    } else {
+                        openNotifications(chosen)
+                        if (refreshFailed) refresh(force = true)
+                    }
+                    if (saved != null && preferred == null) scheduleReconnect() // on a stand-in: look for the saved server again
+                    else cancelReconnect()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -398,13 +457,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 Log.w(TAG, "connect", e)
                 if (e is dev.shelf.tv.plex.PlexHttpException && e.code == 401) {
                     // Token revoked or expired: ask to link again.
+                    cancelReconnect()
                     prefs.signOut()
                     cache.clear()
                     savedSnapshot = null
                     plexState = PlexState.SignedOut
                     push(Screen.Login)
-                } else if (plexState !is PlexState.Ready) {
-                    plexState = PlexState.Error(e.message ?: "Could not reach Plex")
+                } else {
+                    if (plexState !is PlexState.Ready) plexState = PlexState.Error(e.message ?: "Could not reach Plex")
+                    scheduleReconnect()
                 }
             }
         }
@@ -412,8 +473,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retry() = connect()
 
-    fun selectServer(s: PlexServer) {
-        prefs.serverId = s.id
+    /**
+     * [persist] = false uses [s] for this session only: a stand-in while the saved server is unreachable must not
+     * replace the saved choice. Only an explicit pick (Settings) or the first link saves it.
+     */
+    fun selectServer(s: PlexServer, persist: Boolean = true) {
+        if (persist) prefs.serverId = s.id
         plexState = PlexState.Ready(s)
         libraryCache.clear()
         refresh(force = true)
@@ -516,7 +581,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOut() {
-        connectJob?.cancel(); refreshJob?.cancel(); liveRefreshJob?.cancel()
+        cancelReconnect(); connectJob?.cancel(); refreshJob?.cancel(); liveRefreshJob?.cancel()
+        refreshFailed = false
         prefs.signOut()
         cache.clear()
         savedSnapshot = null
@@ -561,6 +627,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     launch(kotlinx.coroutines.Dispatchers.IO) { cache.save(snap) }
                 }
                 loadedOnce = true
+                refreshFailed = false
                 // Open screens reload on this: only when Home actually changed.
                 if (changed) dataVersion++
                 // The tile acted on may be gone now; land on the row's first tile, not the top bar.
@@ -573,6 +640,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 loadedOnce = true
+                refreshFailed = true
                 Log.w(TAG, "refresh", e)
                 // Server unreachable at its saved address (IP changed, or a relay was picked
                 // while the LAN probe timed out): look it up again, at most once a minute.
@@ -872,6 +940,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(netCallback) }
         socket?.cancel()
         engine?.release()
         super.onCleared()
@@ -959,10 +1028,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         connect()
+        watchNetwork()
     }
 
     companion object {
         private const val TAG = "Shelf"
+        /** Automatic reconnect backoff: first wait, and the cap it doubles up to. */
+        private const val RETRY_BASE_MS = 4_000L
+        private const val RETRY_MAX_MS = 60_000L
         /** Resting this long on a Home tile starts its preload. */
         private const val HOME_PRELOAD_DWELL_MS = 1_000L
         /** How long a title page may take to decide whether its Play target is the preload it opened over. */
