@@ -22,6 +22,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -408,6 +409,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         retryJob?.cancel()
         retryJob = viewModelScope.launch {
             delay(wait)
+            // Screensaver, standby, another app: wait until the TV is in use again instead of polling plex.tv all night.
+            snapshotFlow { foreground }.first { it }
             if (prefs.plexToken != null) startConnect(quiet = true)
         }
     }
