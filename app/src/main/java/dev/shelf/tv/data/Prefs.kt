@@ -88,6 +88,11 @@ class Prefs(context: Context) {
     fun saveTrackChoice(ownerKey: String, audioLang: String?, subLang: String?) =
         sp.edit().putString("tracks_$ownerKey", "${audioLang ?: ""}\t${subLang ?: ""}").apply()
 
+    /** Time of the newest crash already logged at startup (see CrashLog), so each is logged once. */
+    var crashSeen: Long
+        get() = sp.getLong("crash_seen", 0L)
+        set(v) = sp.edit().putLong("crash_seen", v).apply()
+
     fun signOut() = sp.edit().remove(KEY_TOKEN).remove(KEY_SERVER).apply()
 
     private companion object {

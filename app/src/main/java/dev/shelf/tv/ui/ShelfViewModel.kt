@@ -338,7 +338,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 // Reading and decoding the file is the slow part: keep it off the main thread.
-                val snap = withContext(kotlinx.coroutines.Dispatchers.IO) { cache.load() }
+                val snap = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    // A start that follows a crash seconds after launch may be crashing on the cached Home: drop it, rebuild from the network.
+                    if (dev.shelf.tv.data.CrashLog.previousRunCrashedEarly()) { cache.clear(); null } else cache.load()
+                }
                 val s = snap?.server ?: return@launch
                 // A connect/sign-out that finished meanwhile knows better than the file.
                 if (plexState is PlexState.Ready || prefs.plexToken == null) return@launch

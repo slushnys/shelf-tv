@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -38,6 +39,8 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------- login
 
@@ -96,6 +99,10 @@ fun LoginScreen(vm: ShelfViewModel) {
 @Composable
 fun SettingsScreen(vm: ShelfViewModel) {
     val mem = vm.focus
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val crash by produceState<dev.shelf.tv.data.CrashLog.Report?>(null) {
+        value = withContext(Dispatchers.IO) { dev.shelf.tv.data.CrashLog.last(ctx) }
+    }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 220.dp),
@@ -228,6 +235,15 @@ fun SettingsScreen(vm: ShelfViewModel) {
                 }
             }
             item { SettingRow("Android TV Settings", "Network, display, sound, inputs", Modifier.remembersFocus("sys", mem)) { vm.apps.openSettings() } }
+            crash?.let { c ->
+                item {
+                    val time = remember(c.time) { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(c.time)) }
+                    // OK writes the whole stack trace to logcat (adb logcat -s Shelf).
+                    SettingRow("Last Crash", "$time (Shelf ${c.version}) - ${c.firstLine.take(120)}", Modifier.remembersFocus("crash", mem)) {
+                        dev.shelf.tv.data.CrashLog.log(c)
+                    }
+                }
+            }
             item { Text("Shelf ${dev.shelf.tv.BuildConfig.VERSION_NAME}", color = Tok.Text3, fontSize = 14.sp, modifier = Modifier.padding(top = 20.dp)) }
         }
     }

@@ -5,15 +5,18 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import dev.shelf.tv.apps.AppsRepo
+import dev.shelf.tv.data.CrashLog
 import dev.shelf.tv.net.Http
 
 /**
- * Process-wide setup, shared by the launcher UI and the screensaver (same process): the image
+ * Process-wide setup, shared by the launcher UI and the screensaver (same process): the crash log, the image
  * loader and the package watcher that keeps the apps row from rescanning on every resume.
  */
 class ShelfApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
+        Thread({ CrashLog.reportPrevious(this) }, "crash-report").start() // reads files: not on the main thread
         AppsRepo.watchPackages(this)
     }
 
