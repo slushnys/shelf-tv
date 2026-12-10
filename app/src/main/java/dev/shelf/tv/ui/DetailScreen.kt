@@ -72,7 +72,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     fun Modifier.rise(i: Int) = this.graphicsLayer {
         val t = (reveal.value * 1.8f - i * 0.16f).coerceIn(0f, 1f)
         // Handing back to Home: everything but the title gives way at once to Home's own header.
-        alpha = if (handoff?.leaving?.invoke() == true) 0f else t
+        fadeWithoutBuffer(if (handoff?.leaving?.invoke() == true) 0f else t)
         translationY = (1f - t) * 24.dp.toPx()
     }
     var seasons by remember(ratingKey) { mutableStateOf<List<PlexItem>>(emptyList()) }

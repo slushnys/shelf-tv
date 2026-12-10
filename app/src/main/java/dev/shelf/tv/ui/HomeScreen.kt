@@ -3,13 +3,13 @@
 package dev.shelf.tv.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -204,7 +205,7 @@ fun Modifier.introRise(vm: ShelfViewModel, index: Int): Modifier {
         p.animateTo(1f, tween(700, easing = Glide))
     }
     return this.graphicsLayer {
-        alpha = p.value
+        fadeWithoutBuffer(p.value)
         translationY = (1f - p.value) * 36.dp.toPx()
     }
 }
@@ -233,13 +234,17 @@ fun Hero(
     ) {
         val shownBefore = remember { booleanArrayOf(false) }
         var settled by remember { mutableStateOf(item) }
-        LaunchedEffect(item?.ratingKey) { delay(140); settled = item }
+        val latest by rememberUpdatedState(item)
+        // Another title settles after a beat (key repeat across tiles starts no transition); the same title's new data
+        // (position after playback, a refresh) goes straight in, and the transition does not replay for it.
+        LaunchedEffect(item?.ratingKey) { delay(140); settled = latest }
+        LaunchedEffect(item) { if (item?.ratingKey == settled?.ratingKey) settled = item }
         AnimatedContent(
             targetState = settled,
             contentKey = { it?.ratingKey },
             // Children animate themselves (staggered rise), the container just cross-fades out.
             // No size transition: it would relayout every frame and clip the rising children.
-            transitionSpec = { (EnterTransition.None togetherWith fadeOut(tween(HERO_OUT_MS))).using(null) },
+            transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(null) },
             label = "hero",
         ) { it ->
             if (it == null) return@AnimatedContent
@@ -248,12 +253,25 @@ fun Hero(
             // The new text starts only once the old one is gone, so the two never overlap
             // (nothing to wait for when the hero first appears).
             val wait = remember { (if (shownBefore[0]) HERO_OUT_MS else 0).also { shownBefore[0] = true } }
-            fun stagger(i: Int) = Modifier.animateEnterExit(
-                enter = fadeIn(tween(380, delayMillis = wait + 70 * i)) +
-                    slideInVertically(tween(600, delayMillis = wait + 70 * i, easing = Glide)) { rise },
-                exit = ExitTransition.None,
-            )
-            Column(Modifier.width(640.dp)) {
+            // The fades are ModulateAlpha ones (fadeWithoutBuffer): AnimatedContent's own fadeIn/fadeOut would render the
+            // hero into an offscreen buffer mid-fade. The leaving content fades as a whole; the lines fade in staggered.
+            val leaving = transition.animateFloat(transitionSpec = { tween(HERO_OUT_MS) }, label = "heroOut") {
+                if (it == EnterExitState.PostExit) 0f else 1f
+            }
+            @Composable
+            fun stagger(i: Int): Modifier {
+                val delayMs = wait + 70 * i
+                val shown = transition.animateFloat(transitionSpec = { tween(380, delayMillis = delayMs) }, label = "heroIn") {
+                    if (it == EnterExitState.PreEnter) 0f else 1f
+                }
+                return Modifier
+                    .animateEnterExit(
+                        enter = slideInVertically(tween(600, delayMillis = delayMs, easing = Glide)) { rise },
+                        exit = ExitTransition.None,
+                    )
+                    .graphicsLayer { fadeWithoutBuffer(shown.value) }
+            }
+            Column(Modifier.width(640.dp).graphicsLayer { fadeWithoutBuffer(leaving.value) }) {
                 if (kicker != null) {
                     Text(kicker.uppercase(), color = Tok.Text3, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Spacer(Modifier.height(8.dp))
