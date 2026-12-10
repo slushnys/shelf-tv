@@ -111,6 +111,7 @@ fun <T> rememberAddedKeys(items: List<T>, key: (T) -> Any): AddedKeys {
         val before = seen[0]
         seen[0] = now
         added.keys = if (before == null) emptySet() else now - before
+        now // remember must return a value (lint): the work above is the point
     }
     // The items that are on screen compose within the frame of the change.
     LaunchedEffect(items) {
