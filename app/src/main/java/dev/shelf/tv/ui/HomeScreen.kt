@@ -557,7 +557,9 @@ private const val WINDOW = 35
 @Composable
 fun LibraryTab(vm: ShelfViewModel, type: String) {
     val grid = rememberLazyGridState()
-    var sort by remember(type) { mutableStateOf(SORTS[0].second) }
+    // The sort per type outlives the tab and the app; the grid's scroll position is the one saved for that sort (see below).
+    var sort by remember(type) { mutableStateOf(SORTS.firstOrNull { it.second == vm.prefs.librarySort(type) }?.second ?: SORTS[0].second) }
+    val scope = rememberCoroutineScope()
     val cacheKey = "$type|$sort"
     val cached = vm.libraryCache[cacheKey]
     // The grid on screen: a sort change or a reload keeps showing the previous one until the new arrives.
@@ -661,7 +663,14 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
         item("sorts", span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)) {
                 SORTS.forEach { (label, key) ->
-                    Pill(label, selected = sort == key, modifier = Modifier.remembersFocus("sort$key", mem)) { sort = key }
+                    Pill(label, selected = sort == key, modifier = Modifier.remembersFocus("sort$key", mem)) {
+                        if (sort != key) {
+                            sort = key
+                            vm.prefs.saveLibrarySort(type, key)
+                            // The new order starts at its top: the position that was shown belonged to the old one.
+                            scope.launch { grid.scrollToItem(0) }
+                        }
+                    }
                 }
             }
         }

@@ -71,6 +71,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("playback_stats", true)
         set(v) = sp.edit().putBoolean("playback_stats", v).apply()
 
+    /** Library grid sort per library type ("movie", "show"): the Plex sort key last chosen; null = never chosen. */
+    fun librarySort(type: String): String? = sp.getString("library_sort_$type", null)
+
+    fun saveLibrarySort(type: String, sort: String) = sp.edit().putString("library_sort_$type", sort).apply()
+
     /** Subtitle size: 0 small, 1 medium, 2 large. */
     var subtitleSize: Int
         get() = sp.getInt("sub_size", 1)
