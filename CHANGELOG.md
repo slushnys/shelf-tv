@@ -11,6 +11,16 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
+- **Eyeball 1.5.9 on the TV** (only the crash log and Home after a restart were checked):
+  - fades: rows rising at power-on/wake, the title page's rise, the hero when focus moves across tiles (ModulateAlpha now: look for a progress bar or badge showing through its poster mid-fade, a hero line popping)
+  - hero "x min left" right after leaving playback
+  - Movies: pick A-Z, switch tabs and back, restart Shelf: still A-Z, grid position matches
+  - Wi-Fi off for more than 15 s mid-film: "Can't reach the server… Press OK", OK resumes in Original quality (no transcode)
+  - boot or wake with Wi-Fi late: Home refreshes by itself; two servers: the saved one unreachable, then back
+  - Search with the server off: "Search failed", not "No results"
+- **The 2026-12-05 22:43 crash of 1.5.8** (TV exit-info: APP CRASH during playback, 421 MB PSS) has no stack trace: cause unknown. 1.5.9 records the next one (Settings → Last Crash, `adb logcat -s Shelf`).
+- **Audit 2026-12-10, likely but not reproduced:** TV Recently Added sorts by the show's `addedAt` (new episodes of an old show may never surface); Mark as Watched on a title outside the Home rows may not update its tile/page; a file with no audio track the TV can play starts silent with no transcode fallback; Settings → Sign Out may leave no focused row; `animateItem` on the inner card (app reorder, Up Next) may be inert.
+- **Release signing:** the public APK is signed with this machine's debug key; a real key means one uninstall/reinstall for every existing install.
 - **Audio track switch:** once, a switch made ~1.5 s after a seek (English E-AC3 → Russian AC3) left the new track unstarted: the video ran on without sound, and switching back showed the spinner. A clean switch plays sound both ways (TV, 2026-12-04, AudioFlinger tracks active); watch for it after a seek.
 - **Eyeball 1.5.5 on the TV:** the episode strip's feel (slide, scrim, card size, the progress bar rising with it); a switch from a card, then every key still responds; Artwork Dissolve with the sound gate; a season's first/last episode shows the other season's card ("S6 · E1 · Title"); subtitles with two lines in each layer (hidden, controls, strip); MediaPrevious on a remote that has it.
 - **Eyeball 1.5.2-1.5.3 on the TV:** player track panel → Back (and after choosing a track): seek, Up and Back respond at once; hold OK on a show-page episode: D-pad moves through the menu, no "Go to Show", Back returns to the episode.
@@ -62,6 +72,26 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.5.9] - 2026-12-10
+
+### Added
+- Crash log: an uncaught exception's stack trace is written to app-private storage (last 3 kept), logged under `Shelf` at the next start and shown in Settings → Last Crash. A crash within 15 s of process start makes the next start skip (and clear) the cached Home once.
+
+### Fixed
+- Plex connection: a failed connect retries by itself (4 s doubling to 60 s, only while the TV is in use) and when the network comes up; Wi-Fi late at boot no longer leaves Home stale with live updates dead.
+- A stand-in server (the saved one unreachable) no longer replaces the saved choice; Shelf returns to the saved server when it answers. Only a pick in Settings changes it.
+- Player: a network error never falls back to a server transcode (more than ~15 s without network downgraded a remux). When the retries run out the error says so and OK tries again at the same position.
+- Search: a failed request says "Search failed" instead of "No results".
+- Home hero: "x min left" and progress update at once after playback or a refresh (they stayed stale until focus moved away and back).
+- Library: the chosen sort is saved per library (it reset to Recently Added on a tab switch while the old scroll position was restored).
+- Fades without an offscreen buffer (ModulateAlpha): Home rows rising at power-on/wake, the title page's rise, the hero's cross-fade.
+
+### Changed
+- `./gradlew :app:lintRelease` passes (was 168 errors: Media3 opt-ins, one `remember` returning Unit).
+- `versionName 1.5.9` / `versionCode 18`.
+
+Verification: built, lint clean, installed on the TV, Home renders (screenshot). Crash log checked with `am crash`: trace logged at the next start, Home back. Everything else is not eyeballed: see Open items. Commits: 514a174..23fc04a.
 
 ## [1.5.8] - 2026-12-04
 
