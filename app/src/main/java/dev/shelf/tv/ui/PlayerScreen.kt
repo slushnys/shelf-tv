@@ -434,20 +434,27 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         bif = vm.plex.scrubIndex(server, part)
     }
 
-    // Network errors: retry the same stream (a Wi-Fi blip must not downgrade a 4K remux).
-    // Anything else: fall back to a server transcode once if the TV can't play the file itself.
+    // Network errors: retry the same stream (a Wi-Fi blip must not downgrade a 4K remux); when the retries run out the
+    // error shows and OK tries again (below), never a transcode. Anything else (decoder, format): fall back to a server
+    // transcode once if the TV can't play the file itself.
     var netRetries by remember(epKey) { mutableStateOf(0) }
+    var netFailed by remember(epKey) { mutableStateOf(false) }
     DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { if (playing) netRetries = 0 }
             override fun onPlayerError(e: PlaybackException) {
                 Log.w(TAG, "playback error ${e.errorCodeName}", e)
-                if (e.errorCode in 2000..2999 && netRetries < 4) {
-                    netRetries++
-                    scope.launch {
-                        delay(1500L * netRetries)
-                        player.prepare()
-                        player.playWhenReady = true
+                if (e.errorCode in 2000..2999) {
+                    if (netRetries < 4) {
+                        netRetries++
+                        scope.launch {
+                            delay(1500L * netRetries)
+                            player.prepare()
+                            player.playWhenReady = true
+                        }
+                    } else {
+                        netFailed = true
+                        error = "Can't reach the server (${e.errorCodeName}). Press OK to try again."
                     }
                 } else if (!transcoding) {
                     transcoding = true
@@ -945,6 +952,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     return@onPreviewKeyEvent e.key == Key.Back // handled on KeyDown
                 }
                 lastInput = System.currentTimeMillis()
+                if (netFailed && (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter)) {
+                    // Same stream, same position: the player kept both through the error.
+                    netFailed = false; netRetries = 0; error = null
+                    player.prepare()
+                    player.playWhenReady = true
+                    return@onPreviewKeyEvent true
+                }
                 // What was on screen before this key; any key brings a paused picture's controls back, unless it hides them again below.
                 val shown = controlsVisible
                 pausedHidden = false
