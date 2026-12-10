@@ -62,6 +62,8 @@ fun SearchScreen(vm: ShelfViewModel) {
     val ctx = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     var results by remember { mutableStateOf<List<PlexItem>?>(null) }
+    /** The last request itself failed (not "nothing found"). */
+    var failed by remember { mutableStateOf(false) }
     val resultsAdded = rememberAddedKeys(results ?: emptyList()) { "q" + it.ratingKey }
     var fieldFocused by remember { mutableStateOf(false) }
     val mem = vm.focus
@@ -82,9 +84,11 @@ fun SearchScreen(vm: ShelfViewModel) {
     }
 
     LaunchedEffect(query, vm.server) {
-        if (query.isBlank()) { results = null; return@LaunchedEffect }
+        if (query.isBlank()) { results = null; failed = false; return@LaunchedEffect }
         delay(350)
-        results = loadOrNull { vm.search(query.trim()) } ?: emptyList()
+        val found = loadOrNull { vm.search(query.trim()) }
+        failed = found == null
+        results = found ?: emptyList()
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -143,6 +147,7 @@ fun SearchScreen(vm: ShelfViewModel) {
                         vm.server == null -> "Connect Plex to search your library."
                         query.isBlank() -> "Search everything on your Plex server."
                         r == null -> "Searching…"
+                        failed -> "Search failed. Check the connection, then edit the search to try again."
                         r.isEmpty() -> "No results for “$query”."
                         else -> "Results"
                     },
