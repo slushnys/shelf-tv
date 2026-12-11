@@ -84,6 +84,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -106,6 +107,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import java.util.Locale
 import java.util.UUID
@@ -232,6 +234,8 @@ private class StartTiming(var t0: Long, var kind: String) {
     var preload = "off"
     var preloadReady = false
     var meta = -1L; var prepare = -1L; var ready = -1L; var firstFrame = -1L; var playing = -1L
+    /** Where the start was asked to begin, and where playback really began (the keyframe before it, see the start's keyframe seek); -1 = not known. */
+    var requestedAt = -1L; var actualStart = -1L
     var logged = false
     /** Where the time goes (decoders, audio track): its own line, see [StartTrace]. */
     val trace = StartTrace()
@@ -241,6 +245,7 @@ private class StartTiming(var t0: Long, var kind: String) {
     fun reset(kind: String) {
         t0 = android.os.SystemClock.elapsedRealtime(); this.kind = kind; gen++
         prefetched = false; preload = "off"; preloadReady = false; meta = -1; prepare = -1; ready = -1; firstFrame = -1; playing = -1; logged = false
+        requestedAt = -1; actualStart = -1
         trace.reset()
     }
     fun onMeta(fromPrefetch: Boolean) { prefetched = fromPrefetch; meta = now() }
@@ -264,7 +269,8 @@ private class StartTiming(var t0: Long, var kind: String) {
                 "firstFrame=${ms(firstFrame)} playing=${ms(playing)} mode=$mode " +
                 "bitrate=${bitrateKbps ?: "-"}kbps prefetch=${if (prefetched) "hit" else "miss"} " +
                 "preload=$preload${if (preload.startsWith("hit")) " preloadReady=${if (preloadReady) "yes" else "no"}" else ""}" +
-                if (trueHd) " truehd=on" else "",
+                (if (trueHd) " truehd=on" else "") +
+                " startAt=${ms(requestedAt)}ms actualStart=${ms(if (actualStart >= 0) actualStart else requestedAt)}ms",
         )
     }
 }
@@ -403,6 +409,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
 
+    /** The saved position this start began at, until the keyframe seek (below) has been made for it; -1 = none to make. */
+    val keyframeStart = remember(epKey) { longArrayOf(-1L) }
+
     fun mediaItemFor(direct: Boolean, startMs: Long): MediaItem {
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
         return if (direct && part != null) {
@@ -446,6 +455,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             timing.preloadReady = handover?.ready == true
         }
         transcoding = part == null
+        timing.requestedAt = start
+        keyframeStart[0] = if (part != null && start > 0L) start else -1L
         player.prepare()
         timing.onPrepare()
         player.playWhenReady = true
@@ -476,6 +487,33 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         player.addListener(l)
         player.addAnalyticsListener(timing.trace)
         onDispose { player.removeListener(l); player.removeAnalyticsListener(timing.trace) }
+    }
+
+    // Resume and episode switch: a start at the saved position decodes from the keyframe before it and drops frames up to it, and
+    // tunneled video then waits for its first in-time frame (~2 s to picture). Once the stream's tracks are known (its period is
+    // prepared: a seek's keyframe adjustment only applies then) one seek to the same position with PREVIOUS_SYNC starts at that
+    // keyframe, inside what is buffered (a preload's too: it began at the same cue point). EXACT is set again in the same breath,
+    // so every later seek (scrubbing, the +-keys) is exact as before. The picture starts up to a few seconds before the saved position.
+    DisposableEffect(player, epKey) {
+        val l = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                val at = keyframeStart[0]
+                if (at <= 0L || transcoding || !tracks.containsType(C.TRACK_TYPE_VIDEO)) return
+                keyframeStart[0] = -1L
+                if (player.playbackState == Player.STATE_IDLE || abs(player.currentPosition - at) > 1500L) return // stopped, or already moved on
+                player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                player.seekTo(at)
+                player.setSeekParameters(SeekParameters.EXACT)
+            }
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT && timing.actualStart < 0) {
+                    timing.actualStart = newPosition.positionMs
+                    Log.i(TAG, "keyframe start key=$epKey asked=${timing.requestedAt}ms at=${newPosition.positionMs}ms")
+                }
+            }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
     }
 
     DisposableEffect(player, epKey) {
