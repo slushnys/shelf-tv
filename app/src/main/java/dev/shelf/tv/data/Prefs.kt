@@ -50,6 +50,14 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putBoolean("tunneling", v).apply()
 
     /**
+     * TrueHD Passthrough (experimental): Dolby TrueHD is offered and sent to the sound system as it is, although the TV
+     * does not list it (the A80J lists neither TrueHD nor MAT). Off by default.
+     */
+    var trueHdPassthrough: Boolean
+        get() = sp.getBoolean("truehd_passthrough", false)
+        set(v) = sp.edit().putBoolean("truehd_passthrough", v).apply()
+
+    /**
      * Play transition: true = the title's artwork dissolves into the film ("Artwork Dissolve"), false = straight to black
      * ("Cut to Black", the default). The key is new since 1.5.0, when the default flipped: a "play_dissolve" stored by
      * 1.3-1.4 (dissolve was the default, so it is mostly not a choice) is deliberately ignored: every install starts on Cut to Black.

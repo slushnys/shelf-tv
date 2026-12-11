@@ -16,9 +16,14 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutput
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackProvider
+import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -182,18 +187,83 @@ private class QuickStartAudioTracks : DefaultAudioSink.AudioTrackProvider {
         audioAttributes: androidx.media3.common.AudioAttributes,
         audioSessionId: Int,
         context: Context?,
-    ): AudioTrack {
-        val track = base.getAudioTrack(config, audioAttributes, audioSessionId, context)
-        if (Build.VERSION.SDK_INT >= 31 && !Util.isEncodingLinearPcm(config.encoding)) {
-            try {
-                val actual = track.setStartThresholdInFrames(minOf(config.bufferSize, PASSTHROUGH_START_BYTES))
-                Log.i(TAG, "audio start threshold $actual/${config.bufferSize} enc=${config.encoding}")
-            } catch (e: Exception) {
-                Log.w(TAG, "audio start threshold not set", e) // the track still plays, just starts later
-            }
-        }
-        return track
+    ): AudioTrack = base.getAudioTrack(config, audioAttributes, audioSessionId, context).also { track ->
+        startEarly(track, config.encoding, config.bufferSize)
     }
+}
+
+/** A passthrough [track] starts once [PASSTHROUGH_START_BYTES] are written (see [QuickStartAudioTracks]); PCM is left as it is. */
+private fun startEarly(track: AudioTrack, encoding: Int, bufferSize: Int) {
+    if (Build.VERSION.SDK_INT >= 31 && !Util.isEncodingLinearPcm(encoding)) {
+        try {
+            val actual = track.setStartThresholdInFrames(minOf(bufferSize, PASSTHROUGH_START_BYTES))
+            Log.i(TAG, "audio start threshold $actual/$bufferSize enc=$encoding")
+        } catch (e: Exception) {
+            Log.w(TAG, "audio start threshold not set", e) // the track still plays, just starts later
+        }
+    }
+}
+
+/**
+ * TrueHD Passthrough (experimental, [PlayEngine.trueHd]). The A80J lists neither Dolby TrueHD nor MAT on its HDMI
+ * output, so Media3 rates a TrueHD track unsupported and Shelf hides it. While [on] says so, this adds TrueHD
+ * passthrough to what [base] reports (Media3's own provider: the TV's real capabilities, still followed as they change)
+ * and configures its AudioTrack as Media3 would for a TV that lists TrueHD. The TV then takes it or refuses it
+ * (PlayerScreen's audio fallback). It also starts passthrough tracks early, as [QuickStartAudioTracks] does: Media3
+ * takes no AudioTrackProvider together with an AudioOutputProvider.
+ */
+private class TrueHdPassthrough(base: AudioOutputProvider, private val on: () -> Boolean) : ForwardingAudioOutputProvider(base) {
+    private fun forced(format: Format) = format.sampleMimeType == MimeTypes.AUDIO_TRUEHD && on()
+
+    override fun getFormatSupport(formatConfig: AudioOutputProvider.FormatConfig): AudioOutputProvider.FormatSupport {
+        val real = super.getFormatSupport(formatConfig)
+        return if (real.supportLevel == AudioOutputProvider.FORMAT_UNSUPPORTED && forced(formatConfig.format)) {
+            real.buildUpon().setFormatSupportLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY).build()
+        } else {
+            real
+        }
+    }
+
+    override fun getOutputConfig(formatConfig: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig =
+        try {
+            super.getOutputConfig(formatConfig) // Media3's own, also for TrueHD on a TV that lists it
+        } catch (e: AudioOutputProvider.ConfigurationException) {
+            if (!forced(formatConfig.format)) throw e
+            trueHdOutputConfig(formatConfig)
+        }
+
+    override fun getAudioOutput(outputConfig: AudioOutputProvider.OutputConfig): AudioOutput =
+        super.getAudioOutput(outputConfig).also { output ->
+            if (output is AudioTrackAudioOutput) startEarly(output.audioTrack, outputConfig.encoding, outputConfig.bufferSize)
+        }
+}
+
+/**
+ * The AudioTrack config Media3 1.11.1 gives a TrueHD stream when the TV lists TrueHD (the passthrough branch of
+ * AudioTrackAudioOutputProvider.getOutputConfig): the stream's rate and channels (7.1 if unknown), and 250 ms of
+ * TrueHD's peak rate as the buffer unless the stream states its bitrate.
+ */
+private fun trueHdOutputConfig(c: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig {
+    val f = c.format
+    val encoding = C.ENCODING_DOLBY_TRUEHD
+    val channelMask = Util.getAudioTrackChannelConfig(if (f.channelCount != Format.NO_VALUE) f.channelCount else 8)
+    val bufferSize = if (c.preferredBufferSize != C.LENGTH_UNSET) c.preferredBufferSize else {
+        DefaultAudioSink.AudioTrackBufferSizeProvider.DEFAULT.getBufferSizeInBytes(
+            AudioTrack.getMinBufferSize(f.sampleRate, channelMask, encoding), encoding, DefaultAudioSink.OUTPUT_MODE_PASSTHROUGH,
+            /* pcmFrameSize = */ 1, f.sampleRate, f.bitrate, /* maxAudioTrackPlaybackSpeed = */ 1.0,
+        )
+    }
+    return AudioOutputProvider.OutputConfig.Builder()
+        .setEncoding(encoding)
+        .setSampleRate(f.sampleRate)
+        .setChannelMask(channelMask)
+        .setBufferSize(bufferSize)
+        .setAudioSessionId(c.audioSessionId)
+        .setAudioAttributes(c.audioAttributes)
+        .setIsTunneling(c.enableTunneling)
+        .setUsePlaybackParameters(c.enablePlaybackParameters)
+        .setVirtualDeviceId(c.virtualDeviceId)
+        .build()
 }
 
 /** What [PlayEngine.take] hands the player: the preloaded source, whether the whole target range was loaded yet, and whose preload it was ([HOME_PRELOAD] or a title page). */
@@ -207,8 +277,11 @@ class Handover(val source: MediaSource, val ready: Boolean, val owner: String)
  * [DefaultPreloadManager] builder. The preload does the network, container parse and sample buffering of
  * [PreloadMediaSource] and nothing else: no codec, no audio sink, no audio focus (the manager only asks the
  * renderers what they could decode). At most one preload lives at a time. Main thread only, except construction.
+ *
+ * [tunneling] and [trueHd] (TrueHD Passthrough, experimental) are the settings it was built with: ShelfViewModel builds
+ * a new engine when either changes.
  */
-class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneling: Boolean) {
+class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneling: Boolean, val trueHd: Boolean) {
     /** Bytes received from the network, for the player's readout; shared because a preloaded source keeps its data source. */
     val rate = RateMeter()
 
@@ -228,6 +301,16 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
      */
     @Volatile var downmix = false
 
+    /**
+     * The TV refused [trueHd]'s TrueHD even untunneled (PlayerScreen's audio fallback). Kept for this engine's life, like
+     * [downmix]: later titles find TrueHD unsupported again (Media3's own verdict) instead of failing first. The
+     * preloader's renderers and the player's read it alike, so a preload still selects what the player will.
+     */
+    @Volatile var trueHdRefused = false
+
+    /** TrueHD is offered and sent to the sound system as it is (see [TrueHdPassthrough]). */
+    val passesTrueHd: Boolean get() = trueHd && !trueHdRefused
+
     private class Held(var owner: String, val ratingKey: String, val item: MediaItem, val startMs: Long) {
         var ready = false
         var failed = false
@@ -241,12 +324,16 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
         // No decoder-extension module is in the build: EXTENSION_RENDERER_MODE_ON would only probe for them by reflection.
         val renderers = object : DefaultRenderersFactory(app) {
             // Media3's own sink (same two flags), with passthrough tracks that start early (see QuickStartAudioTracks)
-            // and multichannel PCM as stereo once this TV needs it (see downmix).
+            // and multichannel PCM as stereo once this TV needs it (see downmix). With TrueHD Passthrough on, Media3's
+            // own audio output provider wrapped in TrueHdPassthrough, which starts the tracks early itself.
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
-                    .setAudioTrackProvider(QuickStartAudioTracks())
+                    .apply {
+                        if (trueHd) setAudioOutputProvider(TrueHdPassthrough(AudioTrackAudioOutputProvider.Builder(context).build()) { passesTrueHd })
+                        else setAudioTrackProvider(QuickStartAudioTracks())
+                    }
                     .setAudioProcessors(arrayOf<AudioProcessor>(StereoDownmix { downmix }))
                     .build()
         }

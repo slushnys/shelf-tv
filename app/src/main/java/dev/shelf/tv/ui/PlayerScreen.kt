@@ -238,8 +238,11 @@ private class StartTiming(var t0: Long, var kind: String) {
     fun onPlaying() { if (prepare >= 0 && playing < 0) playing = now() }
     val complete get() = ready >= 0 && firstFrame >= 0 && playing >= 0
 
-    /** Logs once per start. A missing mark (no first frame reported by a tunneled decoder) shows as "-". */
-    fun log(transcoding: Boolean, bitrateKbps: Int?, ratingKey: String) {
+    /**
+     * Logs once per start. A missing mark (no first frame reported by a tunneled decoder) shows as "-". [trueHd]: TrueHD
+     * Passthrough is on and not refused (PlayEngine.passesTrueHd).
+     */
+    fun log(transcoding: Boolean, bitrateKbps: Int?, ratingKey: String, trueHd: Boolean) {
         if (logged || prepare < 0) return
         logged = true
         fun ms(v: Long) = if (v >= 0) v.toString() else "-"
@@ -248,7 +251,8 @@ private class StartTiming(var t0: Long, var kind: String) {
             "start kind=$kind key=$ratingKey meta=${ms(meta)} prepare=${ms(prepare)} ready=${ms(ready)} " +
                 "firstFrame=${ms(firstFrame)} playing=${ms(playing)} mode=${if (transcoding) "transcode" else "direct"} " +
                 "bitrate=${bitrateKbps ?: "-"}kbps prefetch=${if (prefetched) "hit" else "miss"} " +
-                "preload=$preload${if (preload.startsWith("hit")) " preloadReady=${if (preloadReady) "yes" else "no"}" else ""}",
+                "preload=$preload${if (preload.startsWith("hit")) " preloadReady=${if (preloadReady) "yes" else "no"}" else ""}" +
+                if (trueHd) " truehd=on" else "",
         )
     }
 }
@@ -399,7 +403,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     // Start timing marks (see StartTiming). Per episode only for what it logs: the line names this title.
     DisposableEffect(player, epKey) {
-        fun emit() = timing.log(transcoding, it.media.firstOrNull()?.bitrate, it.ratingKey)
+        fun emit() = timing.log(transcoding, it.media.firstOrNull()?.bitrate, it.ratingKey, engine.passesTrueHd)
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) timing.onReady() }
             override fun onRenderedFirstFrame() { timing.onFirstFrame(); if (timing.playing >= 0) emit() }
@@ -474,7 +478,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         val sinkInput = generateSequence(e.cause) { c -> c.cause }.take(8).firstNotNullOfOrNull { c ->
             (c as? AudioSink.InitializationException)?.format ?: (c as? AudioSink.WriteException)?.format
         }
-        return when {
+        val step = when {
             !engine.downmix && sinkInput != null && downmixes(sinkInput) -> { engine.downmix = true; "downmix" }
             engine.tunneling && !untunneled -> {
                 untunneled = true
@@ -483,6 +487,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             }
             else -> null
         }
+        // TrueHD Passthrough (experimental): TrueHD the TV never listed takes the same steps. Refused with none left (the
+        // transcode is next), it is off for later titles too (PlayEngine.trueHdRefused), so they no longer fail first.
+        if (engine.passesTrueHd && sinkInput?.sampleMimeType == MimeTypes.AUDIO_TRUEHD) {
+            if (step == null) engine.trueHdRefused = true
+            Log.w(TAG, "truehd passthrough refused code=${e.errorCodeName} key=$epKey${if (step == null) ": off for later titles" else ""}")
+        }
+        return step
     }
 
     DisposableEffect(player, epKey) {

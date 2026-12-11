@@ -199,6 +199,15 @@ fun SettingsScreen(vm: ShelfViewModel) {
                 ) { tun = !tun; vm.prefs.tunneling = tun }
             }
             item {
+                var trueHd by remember { mutableStateOf(vm.prefs.trueHdPassthrough) }
+                SettingRow(
+                    "TrueHD Passthrough (experimental)",
+                    if (trueHd) "On - sends Dolby TrueHD to the sound system even though the TV doesn't list it. Turn off if a TrueHD track is silent" else "Off",
+                    Modifier.remembersFocus("truehd", mem),
+                    checked = trueHd,
+                ) { trueHd = !trueHd; vm.prefs.trueHdPassthrough = trueHd }
+            }
+            item {
                 var st by remember { mutableStateOf(vm.prefs.playbackStats) }
                 SettingRow(
                     "Playback Info",

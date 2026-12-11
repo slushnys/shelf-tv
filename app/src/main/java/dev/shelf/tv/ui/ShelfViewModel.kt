@@ -177,12 +177,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------- playback engine and preload ----------------
     @Volatile private var engine: PlayEngine? = null
 
-    /** The player factory and preloader, built on first use (and again when Tunneled Playback changes, which its parts depend on). */
+    /** The player factory and preloader, built on first use (and again when Tunneled Playback or TrueHD Passthrough changes, which its parts depend on). */
     @Synchronized
     fun playEngine(): PlayEngine {
-        engine?.takeIf { it.tunneling == prefs.tunneling }?.let { return it }
+        engine?.takeIf { it.tunneling == prefs.tunneling && it.trueHd == prefs.trueHdPassthrough }?.let { return it }
         engine?.release()
-        return PlayEngine(getApplication(), prefs, prefs.tunneling).also { engine = it }
+        return PlayEngine(getApplication(), prefs, prefs.tunneling, prefs.trueHdPassthrough).also { engine = it }
     }
 
     /** False between the Activity's stop and start (screensaver, standby, another app): nothing preloads then. */
