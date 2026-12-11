@@ -11,7 +11,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 ## Build, install, verify
 - Build: `./gradlew :app:assembleRelease`. R8 is on, and the APK is signed with the debug key.
 - Install on the TV: `./scripts/install.sh <tv-ip>`. It installs over adb, AOT-compiles, makes Shelf the home app and sets the screensaver. Undo with `./scripts/install.sh <tv-ip> --undo`.
-- There are no automated tests. Verification is building plus checking on the TV. To check whether the TV has crashed:
+- Unit tests: `./gradlew :app:testDebugUnitTest` (JVM, JUnit 4, `app/src/test`) cover the pure logic (request building and the `debug.shelf.ds` hook, the decision parser, the stereo downmix, track names, stream offsets). Lint: `./gradlew :app:lintRelease` (no `"level": "error"` in `app/build/reports/lint-results-release.sarif`). `.github/workflows/ci.yml` runs both and the release build. Everything else, the player and the UI, is verified by building plus checking on the TV. To check whether the TV has crashed:
   - crash log: `adb -s <ip>:5555 logcat -b crash -d`
   - screen: `adb exec-out screencap -p`. Video planes show as black, and so does a TV in standby (`dumpsys power | grep mWakefulness`).
 
@@ -24,6 +24,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/HomeScreen.kt` | hero, Home rows, library grids |
 | `ui/DetailScreen.kt` | title page |
 | `ui/PlayerScreen.kt` | player UI and logic |
+| `ui/DirectStream.kt` | pure helpers of the direct stream (embedded subtitle choice, stream offsets, decision key, multichannel-PCM test); unit tested |
 | `ui/PlayEngine.kt` | builds every player and preloads the stream a title page's Play would start (one `DefaultPreloadManager` shared with the player); direct-play MediaItem and track-choice helpers; the data source factories |
 | `ui/Components.kt` | Backdrop, TrailerVideo, cards, AppTile, TopBar, Clock |
 | `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile) |

@@ -11,23 +11,33 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
+- **Eyeball 1.6.0 on the TV** (built, lint clean, unit tests; none of it has run on the TV. `adb logcat -s ShelfPlayer`, `-s Shelf` where noted):
+  - **Embedded subtitles in the direct stream** (a title in direct stream: pick its TrueHD track, or play an AAC 5.1 title). Up lists Off, the sidecar files and the file's own streams, named as in direct play ("English (Full)"). Pick an embedded one:
+    - `direct stream subtitle stream=<id> lang=<l> codec=<c>`, then `direct stream params … subtitles=embedded … subtitleStreamID=<id> advancedSubtitles=text …` (its `X-Plex-Client-Profile-Extra` now ends the target with `subtitleCodec=srt,ass,pgs,dvbsub`), then `direct stream decision … video=copy … sub=copy|transcode <codec> stream=<id> container=mkv`, then `direct stream start … subtitle stream=<id>`. The text shows and is in sync; a seek keeps it (the next `start` names the same stream); Off hides it at once without a new session; a sidecar pick too.
+    - If the server would burn it in (`video=transcode` or `sub=burn`): `direct stream subtitle stream=<id> refused key=…: …: without it`, then a second decision with `video=copy sub=-`, and the picture plays without it. Settle it with `adb shell "setprop debug.shelf.ds '<k=v>'"` (read at each new session, max 91 chars, clear with `''`): `subtitles=sidecar`, `subtitles=segmented`, `subtitleCodec=srt` (replaces the codec list in the profile; not sent itself), `advancedSubtitles=` (removes it). Try an SRT, an ASS and a PGS stream once each.
+    - The choice is remembered: pick a subtitle, Back, play the next episode: the same language starts.
+  - **Faster direct stream seeks:** press →→→ and then → again within 0.7 s: one `direct stream start` for the burst. A second seek in the same title logs `direct stream decision … (reused) …` and `direct stream params` → `direct stream start` is shorter than in 1.5.16 (it had the decision round trip in it). While the session loads the last frame stays (no black), the spinner shows after 0.5 s, there is no "Paused" label, and picture and sound go on together when it starts.
+  - **AAC 5.1/7.1 as surround:** an AAC 5.1 title: `audio fallback step=directstream code=ERROR_CODE_AUDIO_TRACK_INIT_FAILED`, `multichannel PCM refused key=… stream=<id>: direct stream, stereo downmix if it fails`, `direct stream decision … audio=transcode eac3 ch=6`, `audio fallback step=directstream ok … passthrough=yes`; the sound system names Dolby Digital Plus 5.1, the badges say "Audio converted by server", the track's row says "converted". The next AAC 5.1 title (or episode) in the same run: `start audio stream=<id> … is multichannel PCM, refused here before … : direct stream`, with no refused start. Stereo AAC stays plain direct play (no such line).
+    - The fallback: `setprop debug.shelf.ds 'path='` (the decision fails), play an AAC 5.1 title: `direct stream not used key=…: …: stereo downmix`, `audio fallback step=downmix: direct stream unavailable key=…`, `audio fallback step=downmix ok … ch=2`; seeks stay in direct play (no flapping); badges read "Original quality". Clear the property and the next title tries the stream again. Server switched off: the same.
+  - **HLS in 4K** (reach the last resort: `setprop debug.shelf.ds 'path='` and a title the TV cannot play the audio of): `transcode request key=… quality=up to 4K (2160p, hevc accepted)` for a 4K source, and the Plex dashboard shows a transcode of 3840x2160 (HEVC or H.264) at up to 80 Mbps, the badges say "4K" and the real size; Settings → Playback → Conversion Quality "1080p": `quality=1080p`, as before. A 1080p source logs `quality=1080p` either way. If the server stalls or refuses the 4K request, switch to 1080p and report what the server answered.
+  - **Keyframe start:** resume a half-watched 4K title from Home, from its page and by an episode switch: `keyframe start key=… asked=<saved>ms at=<keyframe>ms` and `start kind=… startAt=<saved>ms actualStart=<ms>ms`; compare `ready` and `firstFrame` with a 1.5.16 resume (~2 s to picture; `adb logcat -s ShelfPlayer | grep "start kind="`); `preload=hit:title` or `hit:home` still appears with no second `preload start`. The ± seek keys still land exactly (10 s ahead is 10 s ahead). If it is worse or odd, revert 88607cb.
+  - **Audit fixes:** TV Recently Added: the show with the newest episode is first, and `adb logcat -s Shelf | grep "recently added"` is silent (a line there means the server did not take `episode.addedAt` and Shelf used the show's own date); Mark as Watched on an old movie's page and on an episode of a show page that is not in the Home rows: the button and the marks change at once; Settings → Sign Out: focus lands on "Connect Plex"; reordering an app (hold OK, ← →) and Up Next after playing: tiles glide to their new place instead of jumping.
+  - **CI:** the first run of `.github/workflows/ci.yml` on GitHub passes (Android SDK and licence step).
 - **Direct stream (1.5.14): the request works with the default parameters** (TV, 2026-12-11, key 2979, PMS decision `code=1001 video=copy hevc 3840x2160 audio=transcode eac3 ch=8 container=mkv`; played as `mode=directstream`, E-AC3 `ch=8 enc=6 passthrough=yes tunneling=yes`, HEVC 3840x2160; reached from a pick and from the audio fallback; a pick of the AC3 track returned to direct play). Still to check, `adb logcat -s ShelfPlayer`:
   - a title whose start language is only an unplayable track starts in direct stream by itself; badges "4K HDR10 Audio converted by server"; the sound system names Dolby Digital Plus 7.1
   - if the decision is not `video=copy`: `adb shell "setprop debug.shelf.ds '<k=v&k=v>'"` (read at each new session, a seek is enough; max 91 chars; clear with `''`), in this order: `maxVideoBitrate=200000`, `X-Plex-Client-Profile-Name=Chrome`, both, `videoQuality=99&maxVideoBitrate=200000`
   - seek (new session at the target), pause over a minute (`direct stream ping ok`), Back (`direct stream stop`), standby and wake, next episode, resume position, Skip Credits (a session at the very end)
   - a pick back to a directly playable track returns to direct play at the same position
-  - sidecar subtitles in sync after a start at an offset; subtitles embedded in the file are not offered in direct stream
+  - sidecar subtitles in sync after a start at an offset (the file's embedded ones: see the 1.6.0 list)
   - Dolby Vision titles play as HDR10 in direct stream (the server drops DV); a DV file without an HDR10 base layer is untested
   - plain direct play and the 1080p HLS transcode unchanged
 - **TrueHD (also as Dolby MAT or IEC61937) cannot leave this TV from an app**, on firmware S136 and S158, Digital audio out Auto 1 and Auto 2, eARC on, Sonos Arc Ultra: an AudioTrack for encodings 14, 19 and 13 is refused ("Cannot create AudioTrack"), E-AC3 5.1/7.1, E-AC3-JOC and DTS-HD are accepted, PCM is stereo (probe run with `app_process`, 2026-12-11). The official Plex app plays such a track as server-made E-AC3 (Sonos: "Dolby Digital Plus 7.1"). TrueHD reaches the sound system only from a device on an HDMI input. The TrueHD Passthrough setting stays for other TVs; with it on here a TrueHD pick costs two refused attempts first.
-- **AAC 5.1 still plays as a stereo downmix** (1.5.10): the direct stream could carry it as E-AC3 5.1 instead.
 - **Eyeball 1.5.10-1.5.11 on the TV** (`adb logcat -s ShelfPlayer`; the downmix step itself is confirmed, see 1.5.11):
   - track panel names: "English (Full)" style for titled tracks, sidecar subtitles unchanged
   - the downmix level: centre and surrounds at -3 dB, scaled so it cannot clip, so it is quieter than a passthrough track
   - a second 5.1 AAC title in the same run: no `audio fallback` line, `ch=2` in its starttrace
   - a title whose audio the TV can neither decode nor pass through: `no playable audio track … transcode`, not a silent film; a file with no audio stream still plays
   - any transcode: badges show the real resolution ("HD  Converted by server"); Up lists every audio language, a pick logs `transcode audio stream=…` and plays it from the same position; the Plex dashboard shows the old session ending at the pick and at Back
-- **The HLS transcode is still 1080p H.264** (40 Mbps cap, the server's Android profile). It is now the last resort after the direct stream.
 - **Eyeball 1.5.9 on the TV** (only the crash log and Home after a restart were checked):
   - fades: rows rising at power-on/wake, the title page's rise, the hero when focus moves across tiles (ModulateAlpha now: look for a progress bar or badge showing through its poster mid-fade, a hero line popping)
   - hero "x min left" right after leaving playback
@@ -36,7 +46,6 @@ Verification levels used below:
   - boot or wake with Wi-Fi late: Home refreshes by itself; two servers: the saved one unreachable, then back
   - Search with the server off: "Search failed", not "No results"
 - **The 2026-12-05 22:43 crash of 1.5.8** (TV exit-info: APP CRASH during playback, 421 MB PSS) has no stack trace: cause unknown. 1.5.9 records the next one (Settings → Last Crash, `adb logcat -s Shelf`).
-- **Audit 2026-12-10, likely but not reproduced:** TV Recently Added sorts by the show's `addedAt` (new episodes of an old show may never surface); Mark as Watched on a title outside the Home rows may not update its tile/page; Settings → Sign Out may leave no focused row; `animateItem` on the inner card (app reorder, Up Next) may be inert.
 - **Release signing:** the public APK is signed with this machine's debug key; a real key means one uninstall/reinstall for every existing install.
 - **Audio track switch:** once, a switch made ~1.5 s after a seek (English E-AC3 → Russian AC3) left the new track unstarted: the video ran on without sound, and switching back showed the spinner. A clean switch plays sound both ways (TV, 2026-12-04, AudioFlinger tracks active); watch for it after a seek.
 - **Eyeball 1.5.5 on the TV:** the episode strip's feel (slide, scrim, card size, the progress bar rising with it); a switch from a card, then every key still responds; Artwork Dissolve with the sound gate; a season's first/last episode shows the other season's card ("S6 · E1 · Title"); subtitles with two lines in each layer (hidden, controls, strip); MediaPrevious on a remote that has it.
@@ -78,17 +87,39 @@ Verification levels used below:
   - Skip Intro/Credits pill (text over the white plate looks lighter mid-fade), buffering spinner
   - new rows/tiles fading in (pin an app, search results, a sort change in the library grid)
 - **Known small gaps:**
-  - A resume or an episode switch takes ~2 s to picture and sound: the TV's passthrough audio starts with the tunneled video's first in-time frame, and the picture now waits for it. Resuming at the keyframe before the saved position could save ~1 s, but the title-page/Home preload would have to start at that keyframe too.
+  - A resume or an episode switch took ~2 s to picture and sound (the TV's passthrough audio starts with the tunneled video's first in-time frame): 1.6.0 starts at the keyframe before the saved position, see the 1.6.0 list for what to check.
   - `animateItem`'s fade-*out* (removed tiles, replaced search results) still renders into an offscreen buffer: Compose 1.13 gives no compositing control for it, and nothing else keeps a removed item on screen. Fade-ins are buffer-free.
   - The artwork cover is drawn as two plain draws (art, scrim), so mid-dissolve the scrim fades with the art instead of staying under it. Visible only for the 0.45 s of the dissolve.
   - The artwork is instant only when Backdrop already showed it (the cover reuses its decoded bitmap, last 3 kept). Otherwise it is loaded from Coil, and the screen is black until then.
   - Library-grid watched marks refresh lazily: the visible window is patched after a data change.
   - `restoreDisplayMode` runs when the player is disposed, not during the exit's black dip. This is a no-op on the target TV, which has a single display mode.
-  - Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (`runCatching`/`getOrPut` used as statements).
 
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.6.0] - 2026-12-11
+
+### Added
+- Direct stream: the file's embedded subtitle streams are selectable. A pick starts a new session at the current position that the server muxes the subtitle into (`subtitles=embedded`, `subtitleStreamID`, `advancedSubtitles=text`, subtitle codecs in the profile); the track panel lists them named as in direct play. If the decision comes back with the video converted (a burn-in), the session is asked again without the subtitle and the stream is not asked for again until picked again (`direct stream subtitle stream=… refused`). The saved subtitle choice keeps working.
+- Settings → Playback → Conversion Quality: "Up to 4K" (default) or "1080p". The HLS transcode, the last resort, now asks for up to 2160p at 80 Mbps with HEVC accepted next to H.264 when the source is above 1080p; a source at or below 1080p, or the "1080p" setting, sends the old request byte for byte.
+- JVM unit tests (58, `app/src/test`) for the pure logic: the direct stream request and its `debug.shelf.ds` hook, the decision parser, the HLS request, the stereo downmix, track names, the stream offset arithmetic. `.github/workflows/ci.yml` runs the tests, lint and the release build on every push and pull request.
+- Logs: `transcode request … quality=…`; `start kind=…` ends with `startAt=<saved position>ms actualStart=<ms>ms`; `keyframe start …`; `recently added: … by the show's own date` when the server does not take the newest-episode sort.
+
+### Changed
+- Direct stream seeks: the server's decision is not asked again when nothing about the stream choice changed (only a seek's offset and session did); while the new session loads the last frame stays with the spinner and playback is held, instead of the old stream playing on and then jumping. (Repeated seek presses already became one session: the scrub step waits 0.7 s for the last key. Stopping the old server session was already fire and forget.)
+- AAC 5.1/7.1 (any multichannel PCM the TV refuses) plays as real surround: the audio fallback goes to the direct stream first (the server converts it to E-AC3, video copied) and falls back to the stereo downmix only when the direct stream is refused, fails or cannot be reached. The downmix is now per title (it was sticky for the whole run), so every title tries surround; once the TV has refused such PCM a later title goes to the direct stream at once, without a refused start first.
+- Resume and episode switch start at the keyframe before the saved position (one `SeekParameters.PREVIOUS_SYNC` seek once the stream's tracks are known, `EXACT` again at once), up to a few seconds before it; the preload still hands over. Self-contained commit 88607cb: revert it if the TV says otherwise.
+- TV Recently Added is ordered by each show's newest episode (`type=2&sort=episode.addedAt:desc`), movies unchanged.
+- `versionName 1.6.0` / `versionCode 26`.
+
+### Fixed (audit 2026-12-10, all four read as real)
+- Mark as Watched/Unwatched on a title outside the Home rows left its page and tile unchanged: the data version only moved when Home's own rows did; it now moves after every menu action.
+- Settings → Sign Out left no focused row; Connect Plex takes the focus now.
+- `animateItem` on the inner card of Up Next and app tiles was inert (the modifier sat on the card, not on the item's root); reordering glides now.
+- Kotlin 2.5 `RETURN_VALUE_NOT_USED` warnings (16 `runCatching`/`getOrPut` statements).
+
+Verification: built, lint clean (0 errors), unit tests (58 pass); not yet run on the TV (see the 1.6.0 list under Open items for what to check and the log lines). Commits: 0b03647 (embedded subtitles), 9fca7cc (seeks), 2252dcb (surround), 3c4f708 (HLS 4K), 88607cb (keyframe start), 9cfc07e (audit fixes), 4874c78 (tests and CI), af9dab8 (logs).
 
 ## [1.5.16] - 2026-12-11
 
