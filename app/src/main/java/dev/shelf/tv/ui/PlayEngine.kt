@@ -228,7 +228,10 @@ private class TrueHdPassthrough(base: AudioOutputProvider, private val on: () ->
         try {
             super.getOutputConfig(formatConfig) // Media3's own, also for TrueHD on a TV that lists it
         } catch (e: AudioOutputProvider.ConfigurationException) {
-            if (!forced(formatConfig.format)) throw e
+            // Also once [on] has turned false (the TV refused it): the sink still holds the refused TrueHD stream as its
+            // configuration, and builds it again when tunneling flips for the next stream (MediaCodecAudioRenderer.onEnabled).
+            // Throwing there ended the transcode fallback in "Can't play this file" (TV, 2026-12-11).
+            if (formatConfig.format.sampleMimeType != MimeTypes.AUDIO_TRUEHD) throw e
             trueHdOutputConfig(formatConfig)
         }
 

@@ -11,11 +11,7 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
-- **TrueHD Passthrough (experimental, 1.5.12) is untested on the TV.** Settings → Playback → TrueHD Passthrough → On, play a film with a TrueHD track, pick it in the panel, `adb logcat -s ShelfPlayer`:
-  - accepted: `audio start threshold …/765625 enc=14`, starttrace `audioTrack=48000Hz ch=8 enc=14 passthrough=yes`, `truehd=on`, and the sound system names TrueHD/Atmos
-  - refused: `truehd passthrough refused code=…`, then `audio fallback step=untunneled`, then `… : off for later titles` and the transcode
-  - accepted but silent: `enc=14` with `audioPlayout=-`; only the sound system tells
-  - with the setting on, every format's AudioTrack is built by Media3's own output provider (equivalent by bytecode, not compared on the TV)
+- **TrueHD Passthrough on this TV: refused** (2026-12-11, key 2979, English TrueHD 7.1): `AudioTrack init failed … Config(48000, 6396, 14, 765625) … Cannot create AudioTrack`, tunneled and untunneled. The A80J takes no TrueHD AudioTrack from an app, eARC and a Sonos Arc Ultra notwithstanding. The setting stays for other TVs. Not yet seen: the 1.5.13 fix (after the refusal the film continues as a transcode instead of "Can't play this file").
 - **Eyeball 1.5.10-1.5.11 on the TV** (`adb logcat -s ShelfPlayer`; the downmix step itself is confirmed, see 1.5.11):
   - track panel names: "English (Full)" style for titled tracks, sidecar subtitles unchanged
   - the downmix level: centre and surrounds at -3 dB, scaled so it cannot clip, so it is quieter than a passthrough track
@@ -85,6 +81,16 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.5.13] - 2026-12-11
+
+### Fixed
+- TrueHD Passthrough: when the TV refused TrueHD, the transcode fallback ended in "Can't play this file (ERROR_CODE_FAILED_RUNTIME_CHECK)". The audio sink still held the refused stream as its configuration and rebuilt it when tunneling came back for the transcode (`DefaultAudioSink.enableTunnelingV21` → `reconfigureAndFlush`), which Shelf by then answered with an error.
+
+### Changed
+- `versionName 1.5.13` / `versionCode 22`.
+
+Verification: built, lint clean. The cause is read from the TV's log and Media3's bytecode; the fix is not yet seen on the TV.
 
 ## [1.5.12] - 2026-12-11
 
