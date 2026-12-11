@@ -419,6 +419,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     LaunchedEffect(player, epKey) {
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
+        engine.downmix = false // the stereo downmix is a fallback of one title: the next one tries the server's surround first
         player.trackSelectionParameters = trackParamsFor(player.trackSelectionParameters, vm.prefs, it, engine.tunneling)
         // Switch the panel to the film's frame rate before the first frame (24p without judder).
         if (vm.prefs.matchFrameRate) {
@@ -503,14 +504,21 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var netRetries by remember(epKey) { mutableStateOf(0) }
     var netFailed by remember(epKey) { mutableStateOf(false) }
     // Direct play whose audio output the TV refuses (won't open the AudioTrack, or stops taking its data): the picture is
-    // fine, so the same stream starts again where it was with gentler audio, each step once per title: multichannel PCM
-    // as stereo, still tunneled (kept from then on, a device fact: PlayEngine.downmix); then this title untunneled; then
-    // the server converts the audio (the direct stream, else the transcode). Offload (5003/5004) is never on here.
+    // fine, so the same stream starts again where it was with gentler audio, each step once per title. Multichannel PCM
+    // (AAC 5.1/7.1) first goes to the server's conversion, the direct stream (E-AC3 5.1/7.1, video copied); only when that
+    // is refused, fails or cannot be reached does it play as a stereo downmix, still tunneled (this title only:
+    // PlayEngine.downmix), so the next title tries surround again. Then this title untunneled; then the server converts
+    // the audio (the direct stream, else the transcode). Offload (5003/5004) is never on here.
     var untunneled by remember(epKey) { mutableStateOf(false) }
     /** The audio step taken last (the transcode too), until an audio output opens: logged then, so the log tells which worked. */
     var audioStep by remember(epKey) { mutableStateOf<String?>(null) }
     /** While converting: the badges of the video really playing (see ControlsOverlay), not the file's. */
     var convertedBadges by remember(epKey) { mutableStateOf(emptyList<String>()) }
+    /** Plex audio streams whose multichannel PCM this TV refused: the direct stream converts them, the downmix is the fallback. */
+    val surroundIds = remember(epKey) { mutableSetOf<Long>() }
+    /** The direct stream is running (or starting) for multichannel PCM, with the stereo downmix as the fallback; [surroundId] is its stream. */
+    var surroundMode by remember(epKey) { mutableStateOf(false) }
+    var surroundId by remember(epKey) { mutableStateOf<Long?>(null) }
 
     fun fallBackToTranscode() {
         decided[0] = null
@@ -534,8 +542,11 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     /** Takes the next audio step for [e] and names it; null when none is left (the server converts the audio next). */
     fun takeAudioStep(e: PlaybackException): String? {
         val sinkInput = sinkInput(e)
+        val multichannel = sinkInput != null && downmixes(sinkInput)
         val step = when {
-            !engine.downmix && sinkInput != null && downmixes(sinkInput) -> { engine.downmix = true; "downmix" }
+            // The server's E-AC3 first: no step here, the direct stream is next (the downmix only when it is unavailable).
+            multichannel && !streamFailed -> null
+            !engine.downmix && multichannel -> { engine.downmix = true; "downmix" }
             engine.tunneling && !untunneled -> {
                 untunneled = true
                 player.trackSelectionParameters = player.trackSelectionParameters.withTunneling(false)
@@ -608,6 +619,60 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
 
+    /** Back to direct play where the server's stream is, with Plex audio stream [s] (one the TV plays as it is; null: the player's own choice). */
+    fun backToDirectPlay(s: PlexStream?) {
+        val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return
+        streamJob?.cancel()
+        val at = position()
+        streamTarget = null
+        if (transcoding) vm.stopTranscode(session)
+        session = UUID.randomUUID().toString() // a later conversion is a session of its own
+        transcoding = false
+        streaming = false
+        baseOffset = 0L
+        surroundMode = false
+        decided[0] = null
+        directAudio = s?.id // selected once direct play's tracks are known (onTracksChanged)
+        carriedSub = null
+        subResolved = false // a later direct stream starts from what direct play shows then
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .apply { s?.let { x -> setPreferredAudioLanguage(x.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }) } }
+            .build()
+            .withTunneling(engine.tunneling && !untunneled)
+        player.setMediaItem(directMediaItem(vm.plex, server, part), at)
+        player.prepare()
+        Log.i(TAG, "direct play audio stream=${s?.id ?: "-"} lang=${s?.languageCode ?: "-"} key=$epKey at=${at}ms")
+    }
+
+    /**
+     * The direct stream cannot carry a title whose multichannel PCM the TV refused (the server refused it, it failed, or the
+     * server cannot be reached): direct play again with the stereo downmix, for this title (once, so it does not flap between
+     * modes). False when this title was not on that path.
+     */
+    fun downmixFallback(): Boolean {
+        if (!surroundMode || engine.downmix) return false
+        val id = surroundId
+        val resume = resumeAfterLoad[0]
+        engine.downmix = true
+        if (id != null) playableAudio = playableAudio?.plus(id) // it plays as it is again (downmixed): no "converted" row
+        audioStep = "downmix"
+        Log.w(TAG, "audio fallback step=downmix: direct stream unavailable key=$epKey stream=${id ?: "-"}")
+        resumeAfterLoad[0] = false
+        backToDirectPlay(convertedStreams.firstOrNull { x -> x.id == id })
+        if (resume) player.playWhenReady = true
+        return true
+    }
+
+    /** The direct stream is no option for this title any more (refused, failed or unreachable): the stereo downmix when it is what was being tried, else the HLS transcode. */
+    fun streamUnavailable() {
+        streamFailed = true
+        if (!downmixFallback()) {
+            if (audioStep != null) audioStep = "transcode"
+            fallBackToTranscode()
+        }
+    }
+
     /**
      * Starts a direct stream session at [atMs] converting Plex audio stream [s] (null: the server's selected one) and carrying
      * the embedded subtitle [wantedSub], if any: a new session, its decision, then the stream; the session it replaces ends
@@ -666,10 +731,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     next = UUID.randomUUID().toString()
                 }
                 if (why != null) {
-                    Log.w(TAG, "direct stream not used key=$epKey: ${redact(why)}: transcode")
-                    streamFailed = true
-                    if (audioStep != null) audioStep = "transcode"
-                    fallBackToTranscode()
+                    Log.w(TAG, "direct stream not used key=$epKey: ${redact(why)}: ${if (surroundMode && !engine.downmix) "stereo downmix" else "transcode"}")
+                    streamUnavailable()
                     streamTarget = null
                     return@launch
                 }
@@ -712,30 +775,6 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
 
-    /** Back to direct play where the server's stream is, with Plex audio stream [s] (one the TV plays as it is). */
-    fun backToDirectPlay(s: PlexStream) {
-        val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return
-        streamJob?.cancel()
-        val at = position()
-        streamTarget = null
-        if (transcoding) vm.stopTranscode(session)
-        session = UUID.randomUUID().toString() // a later conversion is a session of its own
-        transcoding = false
-        streaming = false
-        baseOffset = 0L
-        directAudio = s.id // selected once direct play's tracks are known (onTracksChanged)
-        carriedSub = null
-        subResolved = false // a later direct stream starts from what direct play shows then
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-            .setPreferredAudioLanguage(s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) })
-            .build()
-            .withTunneling(engine.tunneling && !untunneled)
-        player.setMediaItem(directMediaItem(vm.plex, server, part), at)
-        player.prepare()
-        Log.i(TAG, "direct play audio stream=${s.id} lang=${s.languageCode ?: "-"} key=$epKey at=${at}ms")
-    }
-
     /**
      * The Plex audio stream this title should start with (its saved language, else Plex's selected stream: as
      * trackParamsFor) when only tracks the TV cannot play carry that language; null when one it plays does, or none does.
@@ -753,6 +792,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
         val f = unplayable ?: return null
         return selected?.takeIf { s -> norm(s.languageCode) == lang } ?: plexStreamFor(part, 2, f)
+    }
+
+    /** The Plex stream of the audio direct play plays now when it decodes to multichannel PCM, else null. */
+    fun selectedSurroundStream(tracks: Tracks, part: PlexPart): PlexStream? {
+        for (g in tracks.groups) if (g.type == C.TRACK_TYPE_AUDIO) for (i in 0 until g.length) {
+            val f = g.getTrackFormat(i)
+            if (g.isTrackSelected(i) && g.isTrackSupported(i) && decodesToMultichannelPcm(f)) return plexStreamFor(part, 2, f)
+        }
+        return null
     }
 
     /** The Plex stream of the audio direct play had selected when it failed with [e] (else of what the sink was given). */
@@ -775,9 +823,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     ?.takeIf { x -> streaming && x.dataSpec.uri.path?.endsWith("/start.mkv") == true }
                 if (refused != null) {
                     val body = redact(String(refused.responseBody).take(300).replace(Regex("\\s+"), " "))
-                    Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: transcode")
-                    streamFailed = true
-                    fallBackToTranscode()
+                    Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: ${if (surroundMode && !engine.downmix) "stereo downmix" else "transcode"}")
+                    streamUnavailable()
                 } else if (e.errorCode in 2000..2999) {
                     if (netRetries < 4) {
                         netRetries++
@@ -810,6 +857,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                             // The refused track's stream no longer counts as one the TV plays as it is.
                             val refusedAudio = failedPlexAudio(e)
                             refusedAudio?.let { r -> playableAudio = playableAudio?.minus(r.id) }
+                            if (sinkInput(e)?.let { f -> downmixes(f) } == true) {
+                                // Multichannel PCM: the server's E-AC3 5.1/7.1 first, the stereo downmix if that fails.
+                                engine.surroundPcmRefused = true
+                                surroundMode = true
+                                surroundId = refusedAudio?.id
+                                refusedAudio?.let { r -> surroundIds += r.id }
+                                Log.i(TAG, "multichannel PCM refused key=$epKey stream=${refusedAudio?.id ?: "-"}: direct stream, stereo downmix if it fails")
+                            }
                             startDirectStream(refusedAudio ?: convertedStream(), position())
                         }
                         else -> {
@@ -820,9 +875,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         }
                     }
                 } else if (streaming) {
-                    Log.w(TAG, "direct stream failed code=${e.errorCodeName} key=$epKey: transcode")
-                    streamFailed = true
-                    fallBackToTranscode()
+                    Log.w(TAG, "direct stream failed code=${e.errorCodeName} key=$epKey: ${if (surroundMode && !engine.downmix) "stereo downmix" else "transcode"}")
+                    streamUnavailable()
                 } else {
                     error = "Can't play this file (${e.errorCodeName})."
                 }
@@ -835,9 +889,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 if (transcoding) {
                     // The direct stream's audio is the server's own conversion: if even that does not play here, the transcode.
                     if (streaming && none) {
-                        Log.w(TAG, "direct stream audio not playable here key=$epKey: transcode")
-                        streamFailed = true
-                        fallBackToTranscode()
+                        Log.w(TAG, "direct stream audio not playable here key=$epKey: ${if (surroundMode && !engine.downmix) "stereo downmix" else "transcode"}")
+                        streamUnavailable()
                     } else if (streaming && muxedPending[0]) selectMuxedSubtitle(tracks)
                     return
                 }
@@ -860,6 +913,20 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                             }
                             return
                         }
+                    }
+                }
+                // Multichannel PCM this TV refused before: straight to the direct stream, no refused start first.
+                if (engine.surroundPcmRefused && !engine.downmix && !streamFailed && !none) {
+                    val st = selectedSurroundStream(tracks, part)
+                    if (st != null) {
+                        Log.i(TAG, "start audio stream=${st.id} lang=${st.languageCode ?: "-"} is multichannel PCM, refused here before key=$epKey: direct stream")
+                        surroundMode = true
+                        surroundId = st.id
+                        surroundIds += st.id
+                        playableAudio = playableAudio?.minus(st.id)
+                        player.stop()
+                        startDirectStream(st, position())
+                        return
                     }
                 }
                 // No playable audio: the server converts it, rather than the film playing silent. A file with no audio at all
@@ -1340,6 +1407,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             if (exiting || switching || loaded?.ratingKey != epKey) return@launch
             convertedAudio = s.id
             vm.prefs.saveTrackChoice(it.titleOwnerKey, s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }, savedSubtitleChoice(player))
+            // A stream whose multichannel PCM the TV refused goes to the direct stream first, with the downmix as the fallback.
+            surroundMode = s.id in surroundIds && !engine.downmix
+            surroundId = s.id.takeIf { surroundMode }
             when {
                 s.id in playableAudio.orEmpty() -> backToDirectPlay(s)
                 !streamFailed -> {

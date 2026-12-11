@@ -309,11 +309,17 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
     private val manager: DefaultPreloadManager
 
     /**
-     * 5.1 and 7.1 PCM play as stereo (see [StereoDownmix]). Set once this TV has refused a multichannel PCM AudioTrack
-     * (PlayerScreen's audio fallback), and kept for this engine's life: a device fact, so later titles start without the
-     * error and retry. Read on the playback thread whenever an audio sink is configured.
+     * 5.1 and 7.1 PCM play as stereo (see [StereoDownmix]). Set for one title (PlayerScreen resets it at each title's start)
+     * once the server's own conversion of its multichannel PCM (the direct stream: E-AC3 5.1/7.1) was not available: the
+     * stereo downmix is the fallback, not the first choice. Read on the playback thread whenever an audio sink is configured.
      */
     @Volatile var downmix = false
+
+    /**
+     * This TV refused a multichannel PCM AudioTrack (a device fact, kept for this engine's life): later titles whose selected
+     * audio would decode to such PCM go to the direct stream at once, without the refused start first.
+     */
+    @Volatile var surroundPcmRefused = false
 
     /**
      * The TV refused [trueHd]'s TrueHD even untunneled (PlayerScreen's audio fallback). Kept for this engine's life, like
