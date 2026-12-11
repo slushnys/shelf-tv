@@ -378,6 +378,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     /** A direct stream session on its way (decision, then start): replaced by the next one, cancelled on leaving. */
     var streamJob by remember(epKey) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     /**
+     * The last accepted decision and the request it answered ([decisionKey]): a seek asks the same stream choice again from
+     * another position, and the server's answer cannot differ, so it is not asked twice. Dropped when a start fails.
+     */
+    val decided = remember(epKey) { arrayOfNulls<Pair<String, StreamDecision>>(1) }
+    /** A new session is loading while the player holds the last frame (paused): playback goes on when it is on the player. */
+    val resumeAfterLoad = remember(epKey) { booleanArrayOf(false) }
+    /**
      * The Plex audio streams the TV plays as they are, from direct play's own track list (null until it was seen), less
      * any it then refused. Empty once direct play failed for another reason: nothing goes back to it.
      */
@@ -506,6 +513,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var convertedBadges by remember(epKey) { mutableStateOf(emptyList<String>()) }
 
     fun fallBackToTranscode() {
+        decided[0] = null
+        resumeAfterLoad[0] = false
         // From the direct stream: the HLS transcode is a session of its own, and the direct stream's ends.
         if (streaming) { vm.stopTranscode(session); session = UUID.randomUUID().toString() }
         streaming = false
@@ -612,6 +621,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (!subResolved) { subResolved = true; wantedSub = startingSubtitle() }
         streamJob?.cancel()
         streamTarget = atMs
+        // The stream on the player stops where it is while the new session loads: the last frame stays (PlayerView keeps it
+        // while streaming), with the buffering spinner, instead of picture and sound running on and then jumping.
+        if (streaming && player.playWhenReady) { resumeAfterLoad[0] = true; player.playWhenReady = false }
         var next = UUID.randomUUID().toString()
         streamJob = scope.launch {
             var started = false
@@ -635,12 +647,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         "direct stream params key=$epKey at=${atMs}ms${if (hook.isNotEmpty()) " debug.shelf.ds=\"$hook\"" else ""}: " +
                             params.joinToString(" ") { (k, v) -> "$k=$v" } + " X-Plex-Token=redacted",
                     )
-                    val answer = runCatching { vm.plex.streamDecision(server, params) }
+                    val asked = decisionKey(params)
+                    val reused = decided[0]?.takeIf { c -> c.first == asked }?.second
+                    val answer = if (reused != null) Result.success(reused) else runCatching { vm.plex.streamDecision(server, params) }
                     ensureActive()
                     if (exiting || switching || loaded?.ratingKey != epKey) return@launch
                     d = answer.getOrNull()
-                    if (d != null && d.status in 200..299) Log.i(TAG, "direct stream decision key=$epKey ${d.summary()}")
+                    if (d != null && d.status in 200..299) Log.i(TAG, "direct stream decision key=$epKey${if (reused != null) " (reused)" else ""} ${d.summary()}")
                     why = if (d != null) d.refusal(subtitleAsked = subId != null) else answer.exceptionOrNull().let { e -> "decision failed ${e?.javaClass?.simpleName}: ${e?.message}" }
+                    if (why == null && d != null) decided[0] = asked to d
                     if (why == null || subId == null) break
                     // Same stream without the subtitle (a new session: the old one may keep its decision).
                     Log.w(TAG, "direct stream subtitle stream=$subId refused key=$epKey: ${redact(why)}: without it")
@@ -687,6 +702,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 player.prepare()
                 started = true
                 streamTarget = null
+                if (resumeAfterLoad[0]) { resumeAfterLoad[0] = false; player.playWhenReady = true }
                 old?.let { o -> vm.stopTranscode(o) }
                 Log.i(TAG, "direct stream start key=$epKey at=${atMs}ms session=$next audio stream=${s?.id ?: "-"} subtitle stream=${carriedSub ?: "-"}")
             } finally {
@@ -896,7 +912,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                if (switching) return // this episode's "stopped" is already on its way
+                if (switching || streamTarget != null) return // this episode's "stopped" is already on its way / a new session is loading (held, not paused)
                 scope.launch {
                     runCatching { vm.plex.timeline(server, it, if (playing) "playing" else "paused", position(), duration()) }
                 }
@@ -992,6 +1008,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         // A direct stream on its way (its decision) starts on the way back instead, where it was going.
         val streamPending = streamJob?.isActive == true
         streamJob?.cancel()
+        resumeAfterLoad[0] = false // coming back starts paused, as it always did
         if ((player.playbackState != Player.STATE_IDLE || streamPending) && !exiting) { player.stop(); stoppedInBackground = true }
         // Nothing reads the direct stream meanwhile: its session ends now, a new one starts on the way back.
         if (streaming && !exiting) {
@@ -1439,6 +1456,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (paused >= RESUME_REWIND_AFTER_MS && !player.playWhenReady && scrubTarget == null && position() > RESUME_REWIND_MS) {
             Log.i(TAG, "resume after pause=${paused / 1000}s: ${RESUME_REWIND_MS / 1000}s earlier key=$epKey")
             seekBy(-RESUME_REWIND_MS)
+            // A new direct stream session is loading: playback goes on when it is on the player, not on the old stream meanwhile.
+            if (streamTarget != null) { resumeAfterLoad[0] = true; return }
         }
         player.play()
     }
@@ -1611,6 +1630,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             },
             update = { v ->
                 v.keepScreenOn = isPlaying || buffering
+                // A new direct stream session replaces the player's source: the last frame stays until the new first frame, not black.
+                v.setKeepContentOnPlayerReset(streaming)
                 v.subtitleView?.visibility = if (exiting) android.view.View.GONE else android.view.View.VISIBLE
                 // Subtitles ride above the controls (and the strip), back to their normal place when those leave.
                 // Only on a state change: this block re-runs when what it reads changes, never per frame.
@@ -1636,7 +1657,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         })
 
         var showSpinner by remember { mutableStateOf(false) }
-        LaunchedEffect(buffering, switching) { if (buffering || switching) { delay(500); showSpinner = true } else showSpinner = false }
+        // A direct stream session still loading (streamTarget) counts as buffering: the held last frame gets the spinner.
+        val loadingStream = streamTarget != null
+        LaunchedEffect(buffering, switching, loadingStream) { if (buffering || switching || loadingStream) { delay(500); showSpinner = true } else showSpinner = false }
         // While the artwork covers the video, its own spinner shows instead.
         FadeVisibility(showSpinner && cover.gone, modifier = Modifier.align(Alignment.Center)) {
             Spinner()
@@ -1661,7 +1684,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 { convertedBadges }, pos, { scrubTarget }, { duration() }, bif,
                 status = {
                     buildString {
-                        if (!isPlaying && !buffering) append("Paused  ·  ")
+                        if (!isPlaying && !buffering && streamTarget == null) append("Paused  ·  ")
                         append("↑ Audio & Subtitles")
                         if (it.isEpisode && (stripEntries?.size ?: 0) > 1) append("  ·  ↓ Episodes")
                         if (vm.prefs.playbackStats) {
