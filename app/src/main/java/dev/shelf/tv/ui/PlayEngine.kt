@@ -143,7 +143,7 @@ internal fun downmixes(sinkInput: Format): Boolean = sinkInput.sampleMimeType ==
  * AudioTrack (HE-AAC 5.1, "Cannot create AudioTrack"). Any other PCM passes untouched, and passthrough (E-AC3 to the
  * soundbar) never reaches an audio processor. [on] is read when the sink is configured, i.e. at each (re)start.
  */
-private class StereoDownmix(private val on: () -> Boolean) : BaseAudioProcessor() {
+internal class StereoDownmix(private val on: () -> Boolean) : BaseAudioProcessor() {
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
         // DefaultAudioSink gives its processors 16-bit PCM (float output stays off).
         if (on() && inputAudioFormat.encoding == C.ENCODING_PCM_16BIT && downmixMatrix(inputAudioFormat.channelCount) != null) {

@@ -30,6 +30,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true; buildConfig = true }
+    // JVM unit tests (app/src/test) run against the SDK's stub android.jar: its methods return defaults instead of throwing.
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
@@ -55,4 +57,5 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
+    testImplementation("junit:junit:4.13.2")
 }
