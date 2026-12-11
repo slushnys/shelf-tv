@@ -111,6 +111,15 @@ import java.util.UUID
 
 private const val TAG = "ShelfPlayer"
 
+/**
+ * Play after a pause of [RESUME_REWIND_AFTER_MS] or more starts [RESUME_REWIND_MS] earlier. While nothing plays the TV
+ * sends the sound system nothing; a Sonos Arc Ultra on eARC then goes idle and, when the sound returns, reports volume 0
+ * and ramps up over ~2.5 s (TV log 2026-12-11: after pauses of a minute and more, not after 29 s). The picture ran on
+ * meanwhile, so the first words after Play were lost.
+ */
+private const val RESUME_REWIND_AFTER_MS = 30_000L
+private const val RESUME_REWIND_MS = 3_000L
+
 // Subtitle bottom padding, as a fraction of the screen height: clear of the controls' time row, and of the strip above it.
 private const val SUBTITLES_NORMAL = 0.075f
 private const val SUBTITLES_ABOVE_CONTROLS = 0.14f
@@ -806,6 +815,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     // ---------- progress reporting ----------
     var isPlaying by remember { mutableStateOf(false) }
+    /** When the player was paused (elapsedRealtime; 0 while it plays): see RESUME_REWIND_AFTER_MS. */
+    val pausedAt = remember { longArrayOf(0L) }
     // Read only where it is shown or compared (derived below, the overlay): a tick must not
     // recompose the screen while the controls are hidden.
     val pos = remember(epKey) { mutableLongStateOf(0L) }
@@ -820,6 +831,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 }
             }
             override fun onPlaybackStateChanged(state: Int) { buffering = state == Player.STATE_BUFFERING }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                pausedAt[0] = if (playWhenReady) 0L else android.os.SystemClock.elapsedRealtime()
+            }
         }
         player.addListener(l)
         onDispose { player.removeListener(l) }
@@ -1325,6 +1339,16 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     fun seekTo(targetMs: Long) { seekBy(targetMs - position()) }
 
+    /** Play from a key. After a long pause it starts a little earlier: the sound system needs a moment (RESUME_REWIND_AFTER_MS). */
+    fun resume() {
+        val paused = if (pausedAt[0] > 0L) android.os.SystemClock.elapsedRealtime() - pausedAt[0] else 0L
+        if (paused >= RESUME_REWIND_AFTER_MS && !player.playWhenReady && scrubTarget == null && position() > RESUME_REWIND_MS) {
+            Log.i(TAG, "resume after pause=${paused / 1000}s: ${RESUME_REWIND_MS / 1000}s earlier key=$epKey")
+            seekBy(-RESUME_REWIND_MS)
+        }
+        player.play()
+    }
+
     // Commit once the remote goes quiet. (A flow, not a keyed effect: no recomposition per scrub step.)
     LaunchedEffect(player, epKey) {
         snapshotFlow { scrubTarget }.collectLatest { t ->
@@ -1360,8 +1384,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     when (e.key) {
                         Key.DirectionLeft, Key.MediaRewind -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, -1)); controls = true }
                         Key.DirectionRight, Key.MediaFastForward -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, 1)); controls = true }
-                        Key.MediaPlayPause -> { if (player.isPlaying) player.pause() else player.play(); controls = true }
-                        Key.MediaPlay -> player.play()
+                        Key.MediaPlayPause -> { if (player.isPlaying) player.pause() else resume(); controls = true }
+                        Key.MediaPlay -> resume()
                         Key.MediaPause -> { player.pause(); controls = true }
                         else -> return@onPreviewKeyEvent false
                     }
@@ -1406,12 +1430,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                             showNext -> nextEpisode?.let { n -> switchTo(n) }
                             inIntro -> intro?.let { m -> seekBy(m.endTimeOffset - position()) }
                             inCredits && credits != null && nextEpisode == null -> seekBy(duration() - position())
-                            else -> { if (player.isPlaying) player.pause() else player.play() }
+                            else -> { if (player.isPlaying) player.pause() else resume() }
                         }
                         controls = true
                     }
-                    Key.MediaPlayPause -> { if (player.isPlaying) player.pause() else player.play(); controls = true }
-                    Key.MediaPlay -> player.play()
+                    Key.MediaPlayPause -> { if (player.isPlaying) player.pause() else resume(); controls = true }
+                    Key.MediaPlay -> resume()
                     Key.MediaPause -> { player.pause(); controls = true }
                     Key.DirectionLeft, Key.MediaRewind -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, -1)); controls = true }
                     Key.DirectionRight, Key.MediaFastForward -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, 1)); controls = true }

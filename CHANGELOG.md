@@ -90,6 +90,14 @@ Verification levels used below:
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
 
+## [1.5.16] - 2026-12-11
+
+### Changed
+- Play after a pause of 30 s or more starts 3 s earlier. While paused the TV sends the sound system nothing; the Sonos Arc Ultra then goes idle and brings the sound back about 2.5 s after the picture (TV log: on resume it reports volume 0, then ramps up; seen after pauses of a minute and more, not after 29 s), so the first words were lost.
+- `versionName 1.5.16` / `versionCode 25`.
+
+Verification: built, lint clean. Not yet seen on the TV: `resume after pause=…s: 3s earlier` in `adb logcat -s ShelfPlayer`, in direct play and in direct stream (there the rewind is a new server session).
+
 ## [1.5.15] - 2026-12-11
 
 ### Fixed
