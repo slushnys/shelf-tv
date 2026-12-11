@@ -81,6 +81,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -92,6 +93,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexStream
 import dev.shelf.tv.plex.qualityBadges
 import androidx.compose.ui.graphics.asImageBitmap
@@ -239,17 +241,17 @@ private class StartTiming(var t0: Long, var kind: String) {
     val complete get() = ready >= 0 && firstFrame >= 0 && playing >= 0
 
     /**
-     * Logs once per start. A missing mark (no first frame reported by a tunneled decoder) shows as "-". [trueHd]: TrueHD
-     * Passthrough is on and not refused (PlayEngine.passesTrueHd).
+     * Logs once per start. A missing mark (no first frame reported by a tunneled decoder) shows as "-". [mode]: direct,
+     * directstream or transcode. [trueHd]: TrueHD Passthrough is on and not refused (PlayEngine.passesTrueHd).
      */
-    fun log(transcoding: Boolean, bitrateKbps: Int?, ratingKey: String, trueHd: Boolean) {
+    fun log(mode: String, bitrateKbps: Int?, ratingKey: String, trueHd: Boolean) {
         if (logged || prepare < 0) return
         logged = true
         fun ms(v: Long) = if (v >= 0) v.toString() else "-"
         Log.i(
             TAG,
             "start kind=$kind key=$ratingKey meta=${ms(meta)} prepare=${ms(prepare)} ready=${ms(ready)} " +
-                "firstFrame=${ms(firstFrame)} playing=${ms(playing)} mode=${if (transcoding) "transcode" else "direct"} " +
+                "firstFrame=${ms(firstFrame)} playing=${ms(playing)} mode=$mode " +
                 "bitrate=${bitrateKbps ?: "-"}kbps prefetch=${if (prefetched) "hit" else "miss"} " +
                 "preload=$preload${if (preload.startsWith("hit")) " preloadReady=${if (preloadReady) "yes" else "no"}" else ""}" +
                 if (trueHd) " truehd=on" else "",
@@ -270,10 +272,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // episodes (a new media item on the same player, no new screen, decoder or display mode).
     var loaded by remember { mutableStateOf<PlexItem?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    /** Offset the HLS transcode was started at; Exo positions are relative to it. */
+    /** Offset the server's stream (HLS transcode, direct stream) was started at; Exo positions are relative to it. */
     var baseOffset by remember { mutableLongStateOf(0L) }
+    /** Where a direct stream is being (re)started (a seek, an audio pick, a wake), until its new session is on the player. */
+    var streamTarget by remember { mutableStateOf<Long?>(null) }
     /** Between the end of one episode and the start of the next. */
     var switching by remember { mutableStateOf(false) }
+    /** Back or HOME: the player is on its way out (see exit). */
+    var exiting by remember { mutableStateOf(false) }
     /** Episode whose "stopped" is already reported (a manual/auto switch does it early). */
     var stoppedKey by remember { mutableStateOf<String?>(null) }
     val homeRequestsSeen = remember { vm.playerHomeRequests }
@@ -305,7 +311,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     }
 
     // Absolute position in the title, regardless of transcode offset.
-    fun position(): Long = baseOffset + player.currentPosition.coerceAtLeast(0)
+    fun position(): Long = streamTarget ?: (baseOffset + player.currentPosition.coerceAtLeast(0))
     fun duration(): Long = loaded?.duration ?: (baseOffset + player.duration.coerceAtLeast(0))
 
     LaunchedEffect(Unit) {
@@ -352,8 +358,33 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     /** The server transcode session: a new one when an audio pick restarts the conversion (see pickConvertedAudio). */
     var session by remember(epKey) { mutableStateOf(UUID.randomUUID().toString()) }
     var transcoding by remember(epKey) { mutableStateOf(false) }
+    /** With [transcoding]: the server's stream is the direct stream (see startDirectStream), not the HLS transcode. */
+    var streaming by remember(epKey) { mutableStateOf(false) }
+    /**
+     * No direct stream for this title: it failed (decision, start or playback), or direct play failed with what it would
+     * copy (not the audio). Converting is the HLS transcode from then on.
+     */
+    var streamFailed by remember(epKey) { mutableStateOf(false) }
+    /** A direct stream session on its way (decision, then start): replaced by the next one, cancelled on leaving. */
+    var streamJob by remember(epKey) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    /**
+     * The Plex audio streams the TV plays as they are, from direct play's own track list (null until it was seen), less
+     * any it then refused. Empty once direct play failed for another reason: nothing goes back to it.
+     */
+    var playableAudio by remember(epKey) { mutableStateOf<Set<Long>?>(null) }
+    /** A Plex audio stream to select once direct play's tracks are known (a pick back from a server stream). */
+    var directAudio by remember(epKey) { mutableStateOf<Long?>(null) }
+    /** Where a direct stream that ended early was started again last (see the end of the title). */
+    var earlyEndAt by remember(epKey) { mutableLongStateOf(Long.MIN_VALUE / 2) }
+    fun playMode() = when { !transcoding -> "direct"; streaming -> "directstream"; else -> "transcode" }
     // The server stops converting once the player has left (Back, HOME, the next episode); nothing waits for it.
-    DisposableEffect(player, epKey) { onDispose { if (transcoding) vm.stopTranscode(session) } }
+    DisposableEffect(player, epKey) {
+        onDispose {
+            streamJob?.cancel()
+            if (streaming) Log.i(TAG, "direct stream stop session=$session key=$epKey")
+            if (transcoding) vm.stopTranscode(session)
+        }
+    }
 
     fun mediaItemFor(direct: Boolean, startMs: Long): MediaItem {
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
@@ -378,6 +409,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
         val start = if (fromStart && epKey == ratingKey) 0L else (it.viewOffset ?: 0L)
         baseOffset = 0L // direct play positions are absolute; a transcode sets its own in mediaItemFor
+        streamTarget = null
         val item = mediaItemFor(direct = part != null, startMs = start)
         // The first title only (a next-episode switch has no preload): the Home tile's or title page's preload, if it is exactly this.
         val handover = if (vm.prefs.preload && epKey == ratingKey && part != null) engine.take(item, start) else null
@@ -403,7 +435,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     // Start timing marks (see StartTiming). Per episode only for what it logs: the line names this title.
     DisposableEffect(player, epKey) {
-        fun emit() = timing.log(transcoding, it.media.firstOrNull()?.bitrate, it.ratingKey, engine.passesTrueHd)
+        fun emit() = timing.log(playMode(), it.media.firstOrNull()?.bitrate, it.ratingKey, engine.passesTrueHd)
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) timing.onReady() }
             override fun onRenderedFirstFrame() { timing.onFirstFrame(); if (timing.playing >= 0) emit() }
@@ -456,7 +488,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // Direct play whose audio output the TV refuses (won't open the AudioTrack, or stops taking its data): the picture is
     // fine, so the same stream starts again where it was with gentler audio, each step once per title: multichannel PCM
     // as stereo, still tunneled (kept from then on, a device fact: PlayEngine.downmix); then this title untunneled; then
-    // the transcode. Offload (5003/5004) is never on here.
+    // the server converts the audio (the direct stream, else the transcode). Offload (5003/5004) is never on here.
     var untunneled by remember(epKey) { mutableStateOf(false) }
     /** The audio step taken last (the transcode too), until an audio output opens: logged then, so the log tells which worked. */
     var audioStep by remember(epKey) { mutableStateOf<String?>(null) }
@@ -464,6 +496,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var convertedBadges by remember(epKey) { mutableStateOf(emptyList<String>()) }
 
     fun fallBackToTranscode() {
+        // From the direct stream: the HLS transcode is a session of its own, and the direct stream's ends.
+        if (streaming) { vm.stopTranscode(session); session = UUID.randomUUID().toString() }
+        streaming = false
         transcoding = true
         // Shelf's own tunneling again: the server's stereo plays tunneled on this TV, and it paces 24p.
         if (untunneled) player.trackSelectionParameters = player.trackSelectionParameters.withTunneling(engine.tunneling)
@@ -472,12 +507,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         player.playWhenReady = true
     }
 
-    /** Takes the next audio step for [e] and names it; null when none is left (the transcode is next). */
+    /** What the audio sink was given when it failed with [e]: the decoder's PCM, or the passthrough stream. */
+    fun sinkInput(e: PlaybackException): Format? = generateSequence(e.cause) { c -> c.cause }.take(8).firstNotNullOfOrNull { c ->
+        (c as? AudioSink.InitializationException)?.format ?: (c as? AudioSink.WriteException)?.format
+    }
+
+    /** Takes the next audio step for [e] and names it; null when none is left (the server converts the audio next). */
     fun takeAudioStep(e: PlaybackException): String? {
-        // What the audio sink was given: the decoder's PCM, or the passthrough stream.
-        val sinkInput = generateSequence(e.cause) { c -> c.cause }.take(8).firstNotNullOfOrNull { c ->
-            (c as? AudioSink.InitializationException)?.format ?: (c as? AudioSink.WriteException)?.format
-        }
+        val sinkInput = sinkInput(e)
         val step = when {
             !engine.downmix && sinkInput != null && downmixes(sinkInput) -> { engine.downmix = true; "downmix" }
             engine.tunneling && !untunneled -> {
@@ -496,17 +533,162 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         return step
     }
 
+    // ---------- direct stream ----------
+    // Audio the TV cannot play (TrueHD on this TV) is converted by the server while the video is copied as it is, into one
+    // progressive MKV (PlexClient.directStreamParams). Its decision comes first: video the server would convert too, or any
+    // failure, falls back to the HLS transcode, once per title (streamFailed). The stream cannot seek: a seek, an audio pick,
+    // a wake or a network error starts a new session from there, and positions count from its offset (baseOffset), as the
+    // HLS transcode's do.
+    // The server sends only the one audio stream it converts, so while converting the panel lists the file's own (Plex's list).
+    val convertedStreams = remember(epKey) { it.media.firstOrNull()?.parts?.firstOrNull()?.streams.orEmpty().filter { s -> s.streamType == 2 } }
+    /** The stream picked or converted here: the item's `selected` flags are stale after a pick. */
+    var convertedAudio by remember(epKey) { mutableStateOf<Long?>(null) }
+    fun convertedAudioId(): Long? = convertedAudio ?: (convertedStreams.firstOrNull { s -> s.selected } ?: convertedStreams.firstOrNull())?.id
+    fun convertedStream(): PlexStream? = convertedStreams.firstOrNull { s -> s.id == convertedAudioId() }
+    fun redact(text: String) = text.replace(server.token, "redacted")
+
+    /**
+     * Starts a direct stream session at [atMs] converting Plex audio stream [s] (null: the server's selected one): a new
+     * session, its decision, then the stream; the session it replaces ends once the new one is on the player. Meanwhile
+     * whatever plays plays on, and [position] reads [atMs].
+     */
+    fun startDirectStream(s: PlexStream?, atMs: Long) {
+        val part = it.media.firstOrNull()?.parts?.firstOrNull()
+        val save = s?.takeIf { x -> x.id != convertedAudioId() }
+        if (s != null) convertedAudio = s.id
+        streamJob?.cancel()
+        streamTarget = atMs
+        val next = UUID.randomUUID().toString()
+        streamJob = scope.launch {
+            var started = false
+            try {
+                // The server converts the part's selected stream, whatever audioStreamID says (the HLS transcode does).
+                if (save != null && part != null) {
+                    val saved = runCatching { vm.plex.setStreams(server, part.id, save.id, null) }.isSuccess
+                    ensureActive()
+                    if (!saved) Log.w(TAG, "direct stream audio not saved stream=${save.id} key=$epKey")
+                }
+                val hook = directStreamHook()
+                val params = vm.plex.directStreamParams(it, atMs, next, s?.id, hook)
+                Log.i(
+                    TAG,
+                    "direct stream params key=$epKey at=${atMs}ms${if (hook.isNotEmpty()) " debug.shelf.ds=\"$hook\"" else ""}: " +
+                        params.joinToString(" ") { (k, v) -> "$k=$v" } + " X-Plex-Token=redacted",
+                )
+                val answer = runCatching { vm.plex.streamDecision(server, params) }
+                ensureActive()
+                if (exiting || switching || loaded?.ratingKey != epKey) return@launch
+                val d = answer.getOrNull()
+                if (d != null && d.status in 200..299) Log.i(TAG, "direct stream decision key=$epKey ${d.summary()}")
+                val why = if (d != null) d.refusal else answer.exceptionOrNull().let { e -> "decision failed ${e?.javaClass?.simpleName}: ${e?.message}" }
+                if (why != null) {
+                    Log.w(TAG, "direct stream not used key=$epKey: ${redact(why)}: transcode")
+                    streamFailed = true
+                    if (audioStep != null) audioStep = "transcode"
+                    fallBackToTranscode()
+                    streamTarget = null
+                    return@launch
+                }
+                val old = session.takeIf { transcoding }
+                session = next
+                transcoding = true
+                streaming = true
+                // Shelf's own tunneling again, as for the HLS transcode: this is the server's stream.
+                if (untunneled) player.trackSelectionParameters = player.trackSelectionParameters.withTunneling(engine.tunneling)
+                fun param(k: String) = params.firstOrNull { (key, _) -> key == k }?.second
+                // copyts=1 (only through the test hook) keeps the file's timestamps: positions are the stream's own then.
+                baseOffset = if (param("copyts") == "1") 0L else atMs / 1000 * 1000
+                // The sidecar subtitles while the stream carries none of its own (subtitles=none, unless the test hook says otherwise).
+                val sidecars = if (param("subtitles") == "none") subtitleConfigs(vm.plex, server, part) else emptyList()
+                val item = MediaItem.Builder()
+                    .setUri(vm.plex.directStreamUrl(server, "start.mkv", params))
+                    .setMimeType(MimeTypes.VIDEO_MATROSKA)
+                    .setSubtitleConfigurations(sidecars)
+                    .build()
+                player.setMediaSource(engine.streamSource(item, baseOffset * 1000), 0L)
+                player.prepare()
+                started = true
+                streamTarget = null
+                old?.let { o -> vm.stopTranscode(o) }
+                Log.i(TAG, "direct stream start key=$epKey at=${atMs}ms session=$next audio stream=${s?.id ?: "-"}")
+            } finally {
+                // Asked about but never started (replaced, refused, left): the server may still hold it.
+                if (!started) vm.stopTranscode(next)
+            }
+        }
+    }
+
+    /** Back to direct play where the server's stream is, with Plex audio stream [s] (one the TV plays as it is). */
+    fun backToDirectPlay(s: PlexStream) {
+        val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return
+        streamJob?.cancel()
+        val at = position()
+        streamTarget = null
+        if (transcoding) vm.stopTranscode(session)
+        session = UUID.randomUUID().toString() // a later conversion is a session of its own
+        transcoding = false
+        streaming = false
+        baseOffset = 0L
+        directAudio = s.id // selected once direct play's tracks are known (onTracksChanged)
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setPreferredAudioLanguage(s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) })
+            .build()
+            .withTunneling(engine.tunneling && !untunneled)
+        player.setMediaItem(directMediaItem(vm.plex, server, part), at)
+        player.prepare()
+        Log.i(TAG, "direct play audio stream=${s.id} lang=${s.languageCode ?: "-"} key=$epKey at=${at}ms")
+    }
+
+    /**
+     * The Plex audio stream this title should start with (its saved language, else Plex's selected stream: as
+     * trackParamsFor) when only tracks the TV cannot play carry that language; null when one it plays does, or none does.
+     */
+    fun unplayableStartAudio(tracks: Tracks, part: PlexPart): PlexStream? {
+        fun norm(l: String?) = l?.let { c -> androidx.media3.common.util.Util.normalizeLanguageCode(c) }
+        val selected = convertedStreams.firstOrNull { s -> s.selected }
+        val lang = norm(vm.prefs.trackChoice(it.titleOwnerKey)?.first ?: selected?.languageCode) ?: return null
+        var unplayable: Format? = null
+        for (g in tracks.groups) if (g.type == C.TRACK_TYPE_AUDIO) for (i in 0 until g.length) {
+            val f = g.getTrackFormat(i)
+            if (norm(f.language) != lang) continue
+            if (g.isTrackSupported(i)) return null
+            if (unplayable == null) unplayable = f
+        }
+        val f = unplayable ?: return null
+        return selected?.takeIf { s -> norm(s.languageCode) == lang } ?: plexStreamFor(part, 2, f)
+    }
+
+    /** The Plex stream of the audio direct play had selected when it failed with [e] (else of what the sink was given). */
+    fun failedPlexAudio(e: PlaybackException): PlexStream? {
+        val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return null
+        var f: Format? = null
+        for (g in player.currentTracks.groups) for (i in 0 until g.length) {
+            if (g.type == C.TRACK_TYPE_AUDIO && g.isTrackSelected(i)) f = g.getTrackFormat(i)
+        }
+        return (f ?: sinkInput(e))?.let { x -> plexStreamFor(part, 2, x) }
+    }
+
     DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { if (playing) netRetries = 0 }
             override fun onPlayerError(e: PlaybackException) {
                 Log.w(TAG, "playback error ${e.errorCodeName}", e)
-                if (e.errorCode in 2000..2999) {
+                // The server refused the direct stream (an HTTP error on start.mkv, its one request): the HLS transcode.
+                val refused = (e.cause as? HttpDataSource.InvalidResponseCodeException)
+                    ?.takeIf { x -> streaming && x.dataSpec.uri.path?.endsWith("/start.mkv") == true }
+                if (refused != null) {
+                    val body = redact(String(refused.responseBody).take(300).replace(Regex("\\s+"), " "))
+                    Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: transcode")
+                    streamFailed = true
+                    fallBackToTranscode()
+                } else if (e.errorCode in 2000..2999) {
                     if (netRetries < 4) {
                         netRetries++
                         scope.launch {
                             delay(1500L * netRetries)
-                            player.prepare()
+                            // The direct stream cannot carry on where it broke off: a new session from there.
+                            if (streaming) startDirectStream(convertedStream(), position()) else player.prepare()
                             player.playWhenReady = true
                         }
                     } else {
@@ -517,27 +699,92 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     val audioOut = e.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
                         e.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
                     val step = if (audioOut) takeAudioStep(e) else null
-                    if (audioOut) Log.w(TAG, "audio fallback step=${step ?: "transcode"} code=${e.errorCodeName} key=$epKey")
-                    audioStep = if (audioOut) step ?: "transcode" else null
-                    if (step != null) {
-                        // Same stream, same position: the player kept both through the error.
-                        player.prepare()
-                        player.playWhenReady = true
-                    } else {
-                        fallBackToTranscode()
+                    // No step left: the server converts the audio, in the direct stream (the video kept) unless that failed.
+                    val toStream = audioOut && step == null && !streamFailed
+                    val serverStep = if (toStream) "directstream" else "transcode"
+                    if (audioOut) Log.w(TAG, "audio fallback step=${step ?: serverStep} code=${e.errorCodeName} key=$epKey")
+                    audioStep = if (audioOut) step ?: serverStep else null
+                    when {
+                        step != null -> {
+                            // Same stream, same position: the player kept both through the error.
+                            player.prepare()
+                            player.playWhenReady = true
+                        }
+                        toStream -> {
+                            // The refused track's stream no longer counts as one the TV plays as it is.
+                            val refusedAudio = failedPlexAudio(e)
+                            refusedAudio?.let { r -> playableAudio = playableAudio?.minus(r.id) }
+                            startDirectStream(refusedAudio ?: convertedStream(), position())
+                        }
+                        else -> {
+                            // Not the audio: direct play cannot play this file, so no audio pick goes back to it, and the
+                            // direct stream (the same video) is not tried: the transcode, as it was.
+                            if (!audioOut) { playableAudio = emptySet(); streamFailed = true }
+                            fallBackToTranscode()
+                        }
                     }
+                } else if (streaming) {
+                    Log.w(TAG, "direct stream failed code=${e.errorCodeName} key=$epKey: transcode")
+                    streamFailed = true
+                    fallBackToTranscode()
                 } else {
                     error = "Can't play this file (${e.errorCodeName})."
                 }
             }
             override fun onTracksChanged(tracks: Tracks) {
-                // Audio the TV can neither decode nor pass through (none selected, and not turned off): the server converts
-                // it, rather than the film playing silent. A file with no audio at all still plays as it is.
-                if (!transcoding && tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO) &&
+                if (!tracks.containsType(C.TRACK_TYPE_AUDIO)) return
+                // Audio the TV can neither decode nor pass through (none selected, and not turned off).
+                val none = !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO) &&
                     !player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
-                ) {
-                    Log.w(TAG, "no playable audio track key=$epKey: transcode")
-                    fallBackToTranscode()
+                if (transcoding) {
+                    // The direct stream's audio is the server's own conversion: if even that does not play here, the transcode.
+                    if (streaming && none) {
+                        Log.w(TAG, "direct stream audio not playable here key=$epKey: transcode")
+                        streamFailed = true
+                        fallBackToTranscode()
+                    }
+                    return
+                }
+                val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return
+                // Direct play's own track list, the first time: which of the file's streams the TV plays as they are.
+                val first = playableAudio == null
+                if (first) playableAudio = buildSet {
+                    for (g in tracks.groups) if (g.type == C.TRACK_TYPE_AUDIO) for (i in 0 until g.length) {
+                        if (g.isTrackSupported(i)) plexStreamFor(part, 2, g.getTrackFormat(i))?.let { s -> add(s.id) }
+                    }
+                }
+                // Back from a server stream with a stream picked there: exactly that track.
+                directAudio?.let { want ->
+                    directAudio = null
+                    for (g in tracks.groups) if (g.type == C.TRACK_TYPE_AUDIO) for (i in 0 until g.length) {
+                        if (g.isTrackSupported(i) && plexStreamFor(part, 2, g.getTrackFormat(i))?.id == want) {
+                            if (!g.isTrackSelected(i)) {
+                                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build()
+                            }
+                            return
+                        }
+                    }
+                }
+                // No playable audio: the server converts it, rather than the film playing silent. A file with no audio at all
+                // still plays as it is. At the start, the same for the language the title should start with when no track of it
+                // plays here (not another language).
+                val wanted = if (first || none) unplayableStartAudio(tracks, part) else null
+                when {
+                    none && streamFailed -> {
+                        Log.w(TAG, "no playable audio track key=$epKey: transcode")
+                        fallBackToTranscode()
+                    }
+                    none -> {
+                        Log.w(TAG, "no playable audio track key=$epKey: direct stream")
+                        player.stop()
+                        startDirectStream(wanted ?: convertedStream(), position())
+                    }
+                    wanted != null && !streamFailed -> {
+                        Log.i(TAG, "start audio lang=${wanted.languageCode ?: "-"} stream=${wanted.id} not playable here key=$epKey: direct stream")
+                        player.stop()
+                        startDirectStream(wanted, position())
+                    }
                 }
             }
         }
@@ -548,7 +795,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 Log.i(TAG, "audio fallback step=$step ok key=$epKey audioTrack=${audioTrackText(audioTrackConfig)}")
             }
             override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?) {
-                // Only once the conversion's tracks are known: a late event of the direct stream before it must not count.
+                // Only once the conversion's tracks are known: a late event of direct play before it must not count.
                 if (transcoding && player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)) convertedBadges = playingVideoBadges(format)
             }
         }
@@ -655,17 +902,41 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // Also stop(): frees the 4K decoder (other apps may need it) and the large video buffer.
     // Coming back re-prepares at the same position, paused.
     var stoppedInBackground by remember { mutableStateOf(false) }
-    var exiting by remember { mutableStateOf(false) }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
         player.pause()
-        if (player.playbackState != Player.STATE_IDLE && !exiting) { player.stop(); stoppedInBackground = true }
+        // A direct stream on its way (its decision) starts on the way back instead, where it was going.
+        val streamPending = streamJob?.isActive == true
+        streamJob?.cancel()
+        if ((player.playbackState != Player.STATE_IDLE || streamPending) && !exiting) { player.stop(); stoppedInBackground = true }
+        // Nothing reads the direct stream meanwhile: its session ends now, a new one starts on the way back.
+        if (streaming && !exiting) {
+            Log.i(TAG, "direct stream stop session=$session key=$epKey: in the background")
+            vm.stopTranscode(session)
+        }
     }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_START) {
         if (stoppedInBackground) {
             stoppedInBackground = false
-            // A server transcode session may have been reaped meanwhile: start a fresh one here.
-            if (transcoding) player.setMediaItem(mediaItemFor(direct = false, startMs = position()), 0L)
-            player.prepare()
+            when {
+                // The direct stream (or one that was on its way: streamTarget) cannot resume: a new session from there.
+                streaming || streamTarget != null -> startDirectStream(convertedStream(), position())
+                else -> {
+                    // A server transcode session may have been reaped meanwhile: start a fresh one here.
+                    if (transcoding) player.setMediaItem(mediaItemFor(direct = false, startMs = position()), 0L)
+                    player.prepare()
+                }
+            }
+        }
+    }
+    // A paused direct stream is read by nothing: its session is pinged, or the server ends it after a few minutes (and
+    // the stream would then just end, as if the film had).
+    LaunchedEffect(streaming, isPlaying, session, stoppedInBackground) {
+        if (!streaming || isPlaying || stoppedInBackground) return@LaunchedEffect
+        while (true) {
+            delay(60_000)
+            val ping = runCatching { vm.plex.pingTranscode(server, session) }
+            ensureActive()
+            Log.i(TAG, "direct stream ping ${ping.exceptionOrNull()?.let { e -> "failed (${e.message})" } ?: "ok"} session=$session key=$epKey")
         }
     }
 
@@ -820,6 +1091,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
+                    // A direct stream ending a minute or more before the title does was cut off (its session ended): a new
+                    // one from there, if it played on for a while since the last such restart (so a short file still ends).
+                    if (streaming && duration() - position() > 60_000 && position() > earlyEndAt + 30_000) {
+                        earlyEndAt = position()
+                        Log.w(TAG, "direct stream ended early at=${position()}ms duration=${duration()}ms key=$epKey: new session")
+                        startDirectStream(convertedStream(), position())
+                        return
+                    }
                     val n = nextEpisode
                     if (n != null && !dismissedNext) switchTo(n) else exit()
                 }
@@ -942,38 +1221,48 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     }
 
     // ---------- audio while converting ----------
-    // The server sends only the one audio stream it converts, so the panel lists the file's own (Plex's list), and a pick
-    // restarts the conversion with it: saved on the server first (the transcoder takes the part's selected stream), then a
-    // new session where the player is (the old one may keep its decision), and the old session stopped.
-    val convertedStreams = remember(epKey) { it.media.firstOrNull()?.parts?.firstOrNull()?.streams.orEmpty().filter { s -> s.streamType == 2 } }
-    /** The stream picked here: the item's `selected` flags are stale after a pick. */
-    var convertedAudio by remember(epKey) { mutableStateOf<Long?>(null) }
+    // A pick among the file's own streams (the panel's list while converting, or a track direct play cannot play) is saved
+    // on the server first (a conversion takes the part's selected stream). Then: direct play where the player is, if the
+    // TV plays that stream as it is; else the direct stream; else (it failed for this title) a new HLS session (the old one
+    // may keep its decision), and the old session stopped.
     var audioPick by remember(epKey) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    fun convertedAudioId(): Long? = convertedAudio ?: (convertedStreams.firstOrNull { s -> s.selected } ?: convertedStreams.firstOrNull())?.id
     fun pickConvertedAudio(s: PlexStream) {
         panel = false
         val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return
-        if (s.id == convertedAudioId()) return
+        if (transcoding && s.id == convertedAudioId()) return
         audioPick?.cancel()
         audioPick = scope.launch {
             val saved = runCatching { vm.plex.setStreams(server, part.id, s.id, null) }.isSuccess
             ensureActive()
-            if (!saved) { Log.w(TAG, "transcode audio not saved stream=${s.id} key=$epKey"); return@launch }
+            if (!saved) { Log.w(TAG, "audio pick not saved stream=${s.id} key=$epKey"); return@launch }
             if (exiting || switching || loaded?.ratingKey != epKey) return@launch
             convertedAudio = s.id
             vm.prefs.saveTrackChoice(it.titleOwnerKey, s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }, savedSubtitleChoice(player))
-            val old = session
-            session = UUID.randomUUID().toString()
-            player.setMediaItem(mediaItemFor(direct = false, startMs = position()), 0L)
-            player.prepare()
-            vm.stopTranscode(old)
-            Log.i(TAG, "transcode audio stream=${s.id} lang=${s.languageCode ?: "-"} key=$epKey")
+            when {
+                s.id in playableAudio.orEmpty() -> backToDirectPlay(s)
+                !streamFailed -> {
+                    Log.i(TAG, "direct stream audio stream=${s.id} lang=${s.languageCode ?: "-"} key=$epKey")
+                    startDirectStream(s, position())
+                }
+                transcoding && !streaming -> {
+                    val old = session
+                    session = UUID.randomUUID().toString()
+                    player.setMediaItem(mediaItemFor(direct = false, startMs = position()), 0L)
+                    player.prepare()
+                    vm.stopTranscode(old)
+                    Log.i(TAG, "transcode audio stream=${s.id} lang=${s.languageCode ?: "-"} key=$epKey")
+                }
+                else -> fallBackToTranscode()
+            }
         }
     }
 
     LaunchedEffect(panel, epKey) {
         if (panel) {
-            val choices = buildTrackChoices(player) {
+            val part = it.media.firstOrNull()?.parts?.firstOrNull()
+            // Audio direct play cannot play is offered too: the server converts it (pickConvertedAudio).
+            val convert = { f: Format -> part?.let { p -> plexStreamFor(p, 2, f) }?.let { s -> { pickConvertedAudio(s) } } }
+            val choices = buildTrackChoices(player, convert) {
                 panel = false
                 // currentTracks only reflects the new choice after ExoPlayer re-selects; wait for it.
                 scope.launch {
@@ -992,10 +1281,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     rememberTracks(vm, it, player, scope)
                 }
             }
-            // While converting, the audio rows are the file's own streams (none listed: the player's, as before).
+            // While converting, the audio rows are the file's own streams (none listed: the player's, as before). When some
+            // of them play as they are (a pick goes back to direct play), the others say they are converted.
             val current = convertedAudioId()
+            val playable = playableAudio.orEmpty()
+            val mixed = convertedStreams.any { s -> s.id in playable }
             val converted = if (transcoding) {
-                convertedStreams.mapIndexed { i, s -> TrackChoice(plexAudioLabel(s, i), s.id == current) { pickConvertedAudio(s) } }
+                convertedStreams.mapIndexed { i, s ->
+                    TrackChoice(plexAudioLabel(s, i, "converted".takeIf { mixed && s.id !in playable }), s.id == current) { pickConvertedAudio(s) }
+                }
             } else emptyList()
             trackChoices = (converted.ifEmpty { choices.first }) to choices.second
             delay(50); runCatching { panelFocus.requestFocus() }
@@ -1017,7 +1311,10 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     fun seekBy(ms: Long) {
         val target = (position() + ms).coerceIn(0L, duration().coerceAtLeast(0L))
-        if (transcoding) {
+        if (streaming || streamJob?.isActive == true) {
+            // The direct stream cannot seek (one on its way would start where it was going): a new session from the target.
+            startDirectStream(convertedStream(), target)
+        } else if (transcoding) {
             // The transcode only covers from baseOffset on; restart it for a jump backwards past that point.
             if (target < baseOffset) {
                 player.setMediaItem(mediaItemFor(direct = false, startMs = target), 0L); player.prepare()
@@ -1075,9 +1372,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 }
                 lastInput = System.currentTimeMillis()
                 if (netFailed && (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter)) {
-                    // Same stream, same position: the player kept both through the error.
+                    // Same stream, same position: the player kept both through the error (the direct stream: a new session there).
                     netFailed = false; netRetries = 0; error = null
-                    player.prepare()
+                    if (streaming) startDirectStream(convertedStream(), position()) else player.prepare()
                     player.playWhenReady = true
                     return@onPreviewKeyEvent true
                 }
@@ -1242,7 +1539,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
         if (controlsComposed) {
             ControlsOverlay(
-                vm, it, transcoding, { convertedBadges }, pos, { scrubTarget }, { duration() }, bif,
+                vm, it, when { !transcoding -> null; streaming -> "Audio converted by server"; else -> "Converted by server" },
+                { convertedBadges }, pos, { scrubTarget }, { duration() }, bif,
                 status = {
                     buildString {
                         if (!isPlaying && !buffering) append("Paused  ·  ")
@@ -1422,16 +1720,16 @@ private fun audioCodecName(mime: String?): String? = when (mime) {
     else -> null
 }
 
-/** A panel row's text, for the player's own tracks and Plex's list alike: name · codec · channels. */
-private fun trackLabel(name: String, codec: String?, channels: Int): String {
+/** A panel row's text, for the player's own tracks and Plex's list alike: name · codec · channels, and a [note] ("converted"). */
+private fun trackLabel(name: String, codec: String?, channels: Int, note: String? = null): String {
     val ch = when (channels) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; else -> null }
-    return listOfNotNull(name, codec, ch).joinToString("  ·  ")
+    return listOfNotNull(name, codec, ch, note).joinToString("  ·  ")
 }
 
-/** A Plex audio stream labelled as the player's own tracks are (see buildTrackChoices); [i] is its place among them. */
-private fun plexAudioLabel(s: PlexStream, i: Int): String {
+/** The player's MIME type for a Plex audio stream's codec (E-AC3 with "Atmos" in its titles as Atmos); null if unknown. */
+private fun plexAudioMime(s: PlexStream): String? {
     val atmos = listOfNotNull(s.displayTitle, s.extendedDisplayTitle, s.title).any { t -> t.contains("Atmos", ignoreCase = true) }
-    val mime = when (s.codec?.lowercase()) {
+    return when (s.codec?.lowercase()) {
         "aac" -> MimeTypes.AUDIO_AAC
         "ac3" -> MimeTypes.AUDIO_AC3
         "eac3" -> if (atmos) MimeTypes.AUDIO_E_AC3_JOC else MimeTypes.AUDIO_E_AC3
@@ -1442,8 +1740,32 @@ private fun plexAudioLabel(s: PlexStream, i: Int): String {
         "mp3" -> MimeTypes.AUDIO_MPEG
         else -> null
     }
+}
+
+/** A Plex audio stream labelled as the player's own tracks are (see buildTrackChoices); [i] is its place among them. */
+private fun plexAudioLabel(s: PlexStream, i: Int, note: String? = null): String {
     val lang = s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }
-    return trackLabel(trackName(lang, s.title) ?: "Track ${i + 1}", audioCodecName(mime), s.channels ?: Format.NO_VALUE)
+    return trackLabel(trackName(lang, s.title) ?: "Track ${i + 1}", audioCodecName(plexAudioMime(s)), s.channels ?: Format.NO_VALUE, note)
+}
+
+/**
+ * The stream of [part] (of Plex [type]: 2 audio, 3 subtitles) that the player's track [f] is: the same title, else the
+ * same language with, for audio, the same codec and channels, then the same channels, then the same language alone.
+ */
+private fun plexStreamFor(part: PlexPart, type: Int, f: Format): PlexStream? {
+    fun norm(l: String?) = l?.let { androidx.media3.common.util.Util.normalizeLanguageCode(it) }
+    // Atmos is E-AC3 and DTS-HD is DTS here: Plex and the player may name either.
+    fun family(mime: String?) = when (mime) {
+        MimeTypes.AUDIO_E_AC3_JOC -> MimeTypes.AUDIO_E_AC3
+        MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_DTS_EXPRESS -> MimeTypes.AUDIO_DTS
+        else -> mime
+    }
+    val candidates = part.streams.filter { s -> s.streamType == type }
+    val sameLanguage = candidates.filter { s -> norm(s.languageCode) == norm(f.language) }
+    return candidates.firstOrNull { s -> f.label != null && s.displayTitle == f.label }
+        ?: sameLanguage.firstOrNull { s -> type == 2 && s.channels == f.channelCount && family(plexAudioMime(s)) == family(f.sampleMimeType) }
+        ?: sameLanguage.firstOrNull { s -> type != 2 || s.channels == f.channelCount }
+        ?: sameLanguage.firstOrNull()
 }
 
 /** While converting: badges of the video really playing (its size, HDR if the conversion kept it), not of the file. */
@@ -1461,11 +1783,19 @@ private fun playingVideoBadges(f: Format): List<String> = listOfNotNull(
     },
 )
 
-private fun buildTrackChoices(player: ExoPlayer, close: () -> Unit): Pair<List<TrackChoice>, List<TrackChoice>> {
-    fun label(g: Tracks.Group, i: Int): String {
+/**
+ * The panel's rows from the player's own tracks. An audio track the TV cannot play is listed too, marked converted, when
+ * [convert] has a pick for it (the server converts it); any other unsupported track is left out.
+ */
+private fun buildTrackChoices(
+    player: ExoPlayer,
+    convert: (Format) -> (() -> Unit)?,
+    close: () -> Unit,
+): Pair<List<TrackChoice>, List<TrackChoice>> {
+    fun label(g: Tracks.Group, i: Int, note: String? = null): String {
         val f = g.getTrackFormat(i)
         val name = trackName(f.language, f.label) ?: if (g.type == C.TRACK_TYPE_AUDIO) "Track ${i + 1}" else "Subtitles"
-        return trackLabel(name, audioCodecName(f.sampleMimeType)?.takeIf { g.type == C.TRACK_TYPE_AUDIO }, f.channelCount)
+        return trackLabel(name, audioCodecName(f.sampleMimeType)?.takeIf { g.type == C.TRACK_TYPE_AUDIO }, f.channelCount, note)
     }
     fun select(g: Tracks.Group, i: Int) {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -1483,7 +1813,10 @@ private fun buildTrackChoices(player: ExoPlayer, close: () -> Unit): Pair<List<T
     }
     for (g in player.currentTracks.groups) {
         for (i in 0 until g.length) {
-            if (!g.isTrackSupported(i)) continue
+            if (!g.isTrackSupported(i)) {
+                if (g.type == C.TRACK_TYPE_AUDIO) convert(g.getTrackFormat(i))?.let { pick -> audio += TrackChoice(label(g, i, "converted"), false, pick) }
+                continue
+            }
             when (g.type) {
                 C.TRACK_TYPE_AUDIO -> audio += TrackChoice(label(g, i), g.isTrackSelected(i)) { select(g, i) }
                 C.TRACK_TYPE_TEXT -> text += TrackChoice(label(g, i), g.isTrackSelected(i) && !textOff) { select(g, i) }
@@ -1511,7 +1844,8 @@ private fun scrubStep(repeat: Int, dir: Int): Long = dir * when {
 private fun ControlsOverlay(
     vm: ShelfViewModel,
     item: PlexItem,
-    transcoding: Boolean,
+    /** What the server converts ("Converted by server", "Audio converted by server"); null: the original plays. */
+    conversion: String?,
     convertedBadges: () -> List<String>,
     pos: LongState,
     scrubTarget: () -> Long?,
@@ -1545,7 +1879,7 @@ private fun ControlsOverlay(
             }
             Spacer(Modifier.height(10.dp))
             // Converting: what really plays (the file's 4K, HDR or Atmos may not survive the conversion), else the file's own.
-            QualityBadges(if (transcoding) convertedBadges() + "Converted by server" else item.qualityBadges() + "Original quality")
+            QualityBadges(if (conversion != null) convertedBadges() + conversion else item.qualityBadges() + "Original quality")
         }
         // The strip's own scrim, only as it rises (draw phase: no recomposition per frame of the slide).
         Box(
@@ -1717,17 +2051,21 @@ private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer
 
     val server = vm.server ?: return
     val part = item.media.firstOrNull()?.parts?.firstOrNull() ?: return
-    fun norm(l: String?) = l?.let { androidx.media3.common.util.Util.normalizeLanguageCode(it) }
-    fun match(type: Int, f: androidx.media3.common.Format?): Long? {
-        f ?: return null
-        val candidates = part.streams.filter { s -> s.streamType == type }
-        return (candidates.firstOrNull { s -> f.label != null && s.displayTitle == f.label }
-            ?: candidates.firstOrNull { s -> norm(s.languageCode) == norm(f.language) && (type != 2 || s.channels == f.channelCount) }
-            ?: candidates.firstOrNull { s -> norm(s.languageCode) == norm(f.language) })?.id
-    }
-    val audioId = match(2, audio)
-    val subId = if (subsOff) 0L else match(3, text)
+    val audioId = audio?.let { f -> plexStreamFor(part, 2, f)?.id }
+    val subId = if (subsOff) 0L else text?.let { f -> plexStreamFor(part, 3, f)?.id }
     scope.launch { runCatching { vm.plex.setStreams(server, part.id, audioId, subId) } }
+}
+
+/**
+ * The `debug.shelf.ds` test hook: direct stream parameters to replace, add or remove (`k=v&k=v`, an empty value removes
+ * one: see PlexClient.directStreamParams), set with `adb shell "setprop debug.shelf.ds 'k=v&k=v'"`. Read through getprop,
+ * off the main thread; empty when unset.
+ */
+private suspend fun directStreamHook(): String = withContext(Dispatchers.IO) {
+    runCatching {
+        val p = ProcessBuilder("/system/bin/getprop", "debug.shelf.ds").redirectErrorStream(true).start()
+        p.inputStream.bufferedReader().use { r -> r.readText() }.trim().also { p.waitFor() }
+    }.getOrDefault("")
 }
 
 /** The subtitle half of a remembered track choice (see rememberTracks): "off", or the language of the subtitles showing. */

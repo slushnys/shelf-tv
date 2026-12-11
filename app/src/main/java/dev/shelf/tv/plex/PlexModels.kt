@@ -253,6 +253,45 @@ data class PlexItem(
     val unwatchedCount: Int get() = ((leafCount ?: 0) - (viewedLeafCount ?: 0)).coerceAtLeast(0)
 }
 
+/** One stream of a [StreamDecision]: "copy" or "transcode", and what it becomes (codec, size, channels); [id] is the file's stream. */
+class DecidedStream(val decision: String?, val codec: String?, val width: Int?, val height: Int?, val channels: Int?, val id: String?)
+
+/**
+ * The server's answer to a direct stream's decision request (PlexClient.streamDecision): its codes (1000 direct play,
+ * 1001 conversion; 2000 and up an error) and what it does with the video and the audio. [body] only for an HTTP error.
+ */
+class StreamDecision(
+    val status: Int,
+    val body: String = "",
+    val code: Int? = null,
+    val text: String? = null,
+    val transcodeCode: Int? = null,
+    val transcodeText: String? = null,
+    val video: DecidedStream? = null,
+    val audio: DecidedStream? = null,
+    val container: String? = null,
+) {
+    /** Why the direct stream cannot start on this answer (null: it can): an HTTP error, an error code, or video the server would not copy. */
+    val refusal: String?
+        get() = when {
+            status !in 200..299 -> "decision http=$status body=${body.take(300).replace(Regex("\\s+"), " ")}"
+            (code ?: 0) >= 2000 || (transcodeCode ?: 0) >= 2000 -> "decision code=${code ?: "-"} transcode=${transcodeCode ?: "-"}"
+            video?.decision != "copy" -> "video=${video?.decision ?: "-"}"
+            else -> null
+        }
+
+    /** The answer as one log line. */
+    fun summary(): String = buildString {
+        append("http=").append(status).append(" code=").append(code ?: "-")
+        text?.let { t -> append(" \"").append(t).append('"') }
+        append(" transcode=").append(transcodeCode ?: "-")
+        transcodeText?.takeIf { t -> t != text }?.let { t -> append(" \"").append(t).append('"') }
+        append(" video=").append(video?.let { v -> "${v.decision ?: "-"} ${v.codec ?: "-"} ${v.width ?: "-"}x${v.height ?: "-"}" } ?: "-")
+        append(" audio=").append(audio?.let { a -> "${a.decision ?: "-"} ${a.codec ?: "-"} ch=${a.channels ?: "-"} stream=${a.id ?: "-"}" } ?: "-")
+        append(" container=").append(container ?: "-")
+    }
+}
+
 /** A resolved, reachable server. */
 @Serializable
 data class PlexServer(

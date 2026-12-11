@@ -10,6 +10,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -247,6 +251,96 @@ class PlexClient(private val clientId: String) {
             "&X-Plex-Product=Shelf&X-Plex-Platform=Android&X-Plex-Version=1.0" +
             "&X-Plex-Token=" + server.token
 
+    /**
+     * Direct stream: the server copies the video as it is and converts only the audio (to E-AC3 up to 7.1, or AC3 5.1),
+     * into one progressive MKV ([directStreamUrl] "start.mkv"). The Generic profile with [DIRECT_STREAM_PROFILE] lets it
+     * keep HEVC/H.264 at any size; there is no videoQuality or maxVideoBitrate to cap it. Subtitles stay out of it
+     * (subtitles=none: an image subtitle would be burned into a re-encoded video); the player adds the sidecar ones.
+     * copyts=0: its timestamps count from 0 at [offsetMs] (whole seconds), as the HLS transcode's do; the player adds the
+     * offset. (copyts=1 would start them at the offset, and the player at 0 would see minutes of buffer and stop loading.)
+     *
+     * The parameters in the order sent, without the token. [overrides] (`k=v&k=v`: the `debug.shelf.ds` test hook)
+     * replaces or adds parameters; an empty value removes one.
+     */
+    fun directStreamParams(item: PlexItem, offsetMs: Long, session: String, audioStreamId: Long?, overrides: String): List<Pair<String, String>> {
+        val p = linkedMapOf(
+            "hasMDE" to "1",
+            "path" to "/library/metadata/" + item.ratingKey,
+            "mediaIndex" to "0",
+            "partIndex" to "0",
+            "protocol" to "http",
+            "directPlay" to "0",
+            "directStream" to "1",
+            "directStreamAudio" to "0",
+            "fastSeek" to "1",
+            "copyts" to "0",
+            "offset" to (offsetMs / 1000).toString(),
+            "location" to "lan",
+            "subtitles" to "none",
+        )
+        audioStreamId?.let { id -> p["audioStreamID"] = id.toString() }
+        p += listOf(
+            "audioBoost" to "100",
+            "autoAdjustQuality" to "0",
+            "mediaBufferSize" to "102400",
+            "session" to session,
+            "X-Plex-Session-Identifier" to session,
+            "X-Plex-Client-Identifier" to clientId,
+            "X-Plex-Product" to "Shelf",
+            "X-Plex-Version" to "1.0",
+            "X-Plex-Platform" to "Generic",
+            "X-Plex-Client-Profile-Name" to "Generic",
+            "X-Plex-Client-Profile-Extra" to DIRECT_STREAM_PROFILE,
+        )
+        for (kv in overrides.split('&')) {
+            val k = kv.substringBefore('=').trim()
+            val v = kv.substringAfter('=', "").trim()
+            if (k.isEmpty() || k == "X-Plex-Token") continue
+            if (v.isEmpty()) p.remove(k) else p[k] = v
+        }
+        return p.toList()
+    }
+
+    /** The universal transcoder's [endpoint] ("start.mkv", "decision") with [params] and the token, every value percent-encoded. */
+    fun directStreamUrl(server: PlexServer, endpoint: String, params: List<Pair<String, String>>): String =
+        server.baseUrl + "/video/:/transcode/universal/" + endpoint + "?" +
+            (params + ("X-Plex-Token" to server.token)).joinToString("&") { (k, v) -> queryEncode(k) + "=" + queryEncode(v) }
+
+    /**
+     * The server's decision for a direct stream ([params], see [directStreamParams]), asked before it starts: the same
+     * session and parameters. Only the query speaks for the client (no X-Plex headers that could differ from the start's).
+     * An HTTP error is an answer too ([StreamDecision.status], [StreamDecision.body]); a network error throws.
+     */
+    suspend fun streamDecision(server: PlexServer, params: List<Pair<String, String>>): StreamDecision {
+        val req = Request.Builder().url(directStreamUrl(server, "decision", params)).header("Accept", "application/json").get().build()
+        return http.run(req) { res ->
+            val body = res.body?.string() ?: ""
+            if (!res.isSuccessful) StreamDecision(res.code, body) else parseDecision(res.code, body)
+        }
+    }
+
+    private fun parseDecision(status: Int, body: String): StreamDecision {
+        fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+        fun JsonObject.int(k: String) = str(k)?.toIntOrNull()
+        fun JsonElement?.firstObject() = (this as? JsonArray)?.firstOrNull() as? JsonObject
+        val mc = json.parseToJsonElement(body).jsonObject["MediaContainer"] as? JsonObject ?: return StreamDecision(status)
+        val media = mc["Metadata"].firstObject()?.get("Media").firstObject()
+        val streams = (media?.get("Part").firstObject()?.get("Stream") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+        fun decided(type: Int) = streams.filter { s -> s.int("streamType") == type }
+            .let { l -> l.firstOrNull { s -> s.str("selected") == "true" } ?: l.firstOrNull() }
+            ?.let { s -> DecidedStream(s.str("decision"), s.str("codec"), s.int("width"), s.int("height"), s.int("channels"), s.str("id")) }
+        return StreamDecision(
+            status,
+            code = mc.int("generalDecisionCode"), text = mc.str("generalDecisionText"),
+            transcodeCode = mc.int("transcodeDecisionCode"), transcodeText = mc.str("transcodeDecisionText"),
+            video = decided(1), audio = decided(2), container = media?.str("container"),
+        )
+    }
+
+    /** Keeps transcode [session] alive while its player reads nothing (paused): the server ends an idle one after a few minutes. */
+    suspend fun pingTranscode(server: PlexServer, session: String) =
+        send(server, "GET", "/video/:/transcode/universal/ping?session=" + Uri.encode(session))
+
     /** Ends the transcode [session] a player has left: the server stops converting now instead of when it times out. */
     suspend fun stopTranscode(server: PlexServer, session: String) =
         send(server, "GET", "/video/:/transcode/universal/stop?session=" + Uri.encode(session))
@@ -298,6 +392,19 @@ class PlexClient(private val clientId: String) {
 }
 
 class PlexHttpException(val code: Int, url: String) : IOException("HTTP $code for ${url.substringBefore('?')}")
+
+/**
+ * What the direct stream asks of the server (PlexClient.directStreamParams): video kept as HEVC or H.264 in MKV over
+ * progressive HTTP, audio converted to E-AC3 or AC3. The two limits let converted audio keep up to 7.1 (E-AC3) or 5.1 (AC3):
+ * a built-in profile may cap it at stereo.
+ */
+private const val DIRECT_STREAM_PROFILE =
+    "add-transcode-target(type=videoProfile&context=streaming&protocol=http&container=mkv&videoCodec=hevc,h264&audioCodec=eac3,ac3&replace=true)" +
+        "+add-limitation(scope=videoAudioCodec&scopeName=eac3&type=upperBound&name=audio.channels&value=8&replace=true)" +
+        "+add-limitation(scope=videoAudioCodec&scopeName=ac3&type=upperBound&name=audio.channels&value=6&replace=true)"
+
+/** [s] percent-encoded for a query: everything but letters, digits and `-._*` (Uri.encode would leave `(` `)` as they are). */
+private fun queryEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
 /** Plex photo-transcoder URL for [path] at [width]x[height]; absolute URLs pass through. Shared with the screensaver, which has no client. */
 fun plexImageUrl(server: PlexServer, path: String?, width: Int, height: Int, png: Boolean = false): String? {

@@ -14,6 +14,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.audio.AudioOutput
@@ -27,6 +28,7 @@ import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager.PreloadStatus
@@ -34,6 +36,11 @@ import androidx.media3.exoplayer.source.preload.PreloadException
 import androidx.media3.exoplayer.source.preload.PreloadManagerListener
 import androidx.media3.exoplayer.source.preload.TargetPreloadStatusControl
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.text.CuesWithTiming
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.SubtitleParser
 import dev.shelf.tv.data.Prefs
 import dev.shelf.tv.net.Http
 import dev.shelf.tv.plex.PlexClient
@@ -288,6 +295,9 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
     /** Bytes received from the network, for the player's readout; shared because a preloaded source keeps its data source. */
     val rate = RateMeter()
 
+    /** Every player's and the preload's data sources (see PlexDataSourceFactory), the direct stream's too ([streamSource]). */
+    private val dataSources = PlexDataSourceFactory(app, rate)
+
     private val audioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
 
     @Volatile private var target = PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED
@@ -358,7 +368,7 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
             .setLoadControl(loadControl)
             // Direct-play files come through several parallel range requests (much
             // faster on lossy Wi-Fi); everything else (HLS, subtitles) uses the default.
-            .setDataSourceFactory(PlexDataSourceFactory(app, rate))
+            .setDataSourceFactory(dataSources)
             .setTrackSelectorFactory { c ->
                 DefaultTrackSelector(c).apply {
                     // Tunneled playback hands frames straight to the TV's video pipeline: the panel
@@ -391,6 +401,19 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
             .setSeekForwardIncrementMs(10_000)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true),
     )
+
+    /**
+     * The direct stream's source (PlayerScreen): one HTTP response the server writes as it converts, readable once. A
+     * failed load is not retried here, which would ask the same session again from a byte offset: the player's error
+     * starts a new session where it was instead. Plain data source (not a "/library/parts/" URL). The sidecar subtitles
+     * count from the title's start and the stream from its offset: their cues come [offsetUs] earlier (so would any the
+     * stream carried itself: PlayerScreen adds sidecars only to a stream without).
+     */
+    fun streamSource(item: MediaItem, offsetUs: Long): MediaSource =
+        DefaultMediaSourceFactory(dataSources)
+            .setSubtitleParserFactory(ShiftedSubtitles(DefaultSubtitleParserFactory(), offsetUs))
+            .setLoadErrorHandlingPolicy(NoRetry)
+            .createMediaSource(item)
 
     /** True while a preload of [ratingKey] is held (loading or loaded): a page whose Play target it is can adopt it at once. */
     fun holds(ratingKey: String): Boolean = held?.let { h -> !h.failed && h.ratingKey == ratingKey } == true
@@ -451,6 +474,37 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
     }
 }
 
+/** Every load error ends the load at once (PlayEngine.streamSource). */
+private object NoRetry : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = C.TIME_UNSET
+}
+
+/** [base]'s subtitle parsers with every cue [offsetUs] earlier (PlayEngine.streamSource). */
+private class ShiftedSubtitles(private val base: SubtitleParser.Factory, private val offsetUs: Long) : SubtitleParser.Factory {
+    override fun supportsFormat(format: Format): Boolean = base.supportsFormat(format)
+    override fun getCueReplacementBehavior(format: Format): Int = base.getCueReplacementBehavior(format)
+    override fun create(format: Format): SubtitleParser {
+        val parser = base.create(format)
+        return object : SubtitleParser {
+            override fun parse(
+                data: ByteArray, offset: Int, length: Int, outputOptions: SubtitleParser.OutputOptions, output: Consumer<CuesWithTiming>,
+            ) {
+                // A start asked for is in the shifted time: in the file it is that much later.
+                val options = when {
+                    outputOptions.startTimeUs == C.TIME_UNSET -> outputOptions
+                    outputOptions.outputAllCues -> SubtitleParser.OutputOptions.cuesAfterThenRemainingCuesBefore(outputOptions.startTimeUs + offsetUs)
+                    else -> SubtitleParser.OutputOptions.onlyCuesAfter(outputOptions.startTimeUs + offsetUs)
+                }
+                parser.parse(data, offset, length, options) { c ->
+                    output.accept(if (c.startTimeUs == C.TIME_UNSET) c else CuesWithTiming(c.cues, c.startTimeUs - offsetUs, c.durationUs))
+                }
+            }
+            override fun getCueReplacementBehavior(): Int = parser.cueReplacementBehavior
+            override fun reset() = parser.reset()
+        }
+    }
+}
+
 /** Counts bytes actually received from the network by the player. */
 class RateMeter : androidx.media3.datasource.TransferListener {
     val bytes = java.util.concurrent.atomic.AtomicLong()
@@ -462,7 +516,7 @@ class RateMeter : androidx.media3.datasource.TransferListener {
     override fun onTransferEnd(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
 }
 
-/** Parallel ranged reads for Plex direct-play files, OkHttp for everything else (HLS, subtitles). */
+/** Parallel ranged reads for Plex direct-play files, OkHttp for everything else (HLS, the direct stream, subtitles). */
 private class PlexDataSourceFactory(
     ctx: Context,
     private val rate: RateMeter,
