@@ -122,8 +122,14 @@ data class PlexMedia(
     val videoResolution: String? = null,
     val audioChannels: Int? = null,
     val bitrate: Int? = null, // kbps
+    val width: Int? = null,
+    val height: Int? = null,
     @SerialName("Part") val parts: List<PlexPart> = emptyList(),
-)
+) {
+    /** True when the picture is bigger than 1080p (4K, or whatever the sizes say when the label is missing). */
+    val above1080p: Boolean
+        get() = videoResolution?.lowercase() == "4k" || (height ?: 0) > 1088 || (width ?: 0) > 1920
+}
 
 /** Apple-TV-style quality badges: 4K, Dolby Vision/HDR10, Dolby Atmos, 5.1, CC. */
 fun PlexItem.qualityBadges(): List<String> {

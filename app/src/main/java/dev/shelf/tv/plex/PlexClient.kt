@@ -239,17 +239,25 @@ class PlexClient(private val clientId: String) {
     fun directPlayUrl(server: PlexServer, part: PlexPart): String =
         server.baseUrl + part.key + "?X-Plex-Token=" + server.token
 
-    /** Server-side remux/transcode to HLS for files the TV can't play directly. */
-    fun transcodeUrl(server: PlexServer, item: PlexItem, offsetMs: Long, session: String): String =
-        server.baseUrl + "/video/:/transcode/universal/start.m3u8" +
-            "?path=" + Uri.encode("/library/metadata/" + item.ratingKey) +
+    /**
+     * Server-side remux/transcode to HLS for files the TV can't play directly. [upTo4k] ("Conversion Quality"): a source above
+     * 1080p is asked for up to 2160p at [TRANSCODE_4K_BITRATE_KBPS] with HEVC accepted next to H.264 (the server picks what it can
+     * encode); any other request is the 1080p one ([TRANSCODE_1080P_BITRATE_KBPS]), unchanged.
+     */
+    fun transcodeUrl(server: PlexServer, item: PlexItem, offsetMs: Long, session: String, upTo4k: Boolean = false): String {
+        val big = upTo4k && item.media.firstOrNull()?.above1080p == true
+        return server.baseUrl + "/video/:/transcode/universal/start.m3u8" +
+            "?path=" + uriEncode("/library/metadata/" + item.ratingKey) +
             "&mediaIndex=0&partIndex=0&protocol=hls&fastSeek=1&directPlay=0&directStream=1" +
-            "&directStreamAudio=1&videoQuality=100&maxVideoBitrate=40000&subtitles=auto" +
+            "&directStreamAudio=1&videoQuality=100&maxVideoBitrate=" + (if (big) TRANSCODE_4K_BITRATE_KBPS else TRANSCODE_1080P_BITRATE_KBPS) +
+            (if (big) "&videoResolution=3840x2160" else "") + "&subtitles=auto" +
             "&offset=" + (offsetMs / 1000) + "&session=" + session +
             "&X-Plex-Session-Identifier=" + session +
-            "&X-Plex-Client-Identifier=" + Uri.encode(clientId) +
+            "&X-Plex-Client-Identifier=" + uriEncode(clientId) +
             "&X-Plex-Product=Shelf&X-Plex-Platform=Android&X-Plex-Version=1.0" +
+            (if (big) "&X-Plex-Client-Profile-Extra=" + queryEncode(HLS_4K_PROFILE) else "") +
             "&X-Plex-Token=" + server.token
+    }
 
     /**
      * Direct stream: the server copies the video as it is and converts only the audio (to E-AC3 up to 7.1, or AC3 5.1),
@@ -433,6 +441,22 @@ internal const val HOOK_SUBTITLE_CODEC = "subtitleCodec"
 internal fun parseParamOverrides(overrides: String): List<Pair<String, String>> = overrides.split('&').mapNotNull { kv ->
     val k = kv.substringBefore('=').trim()
     if (k.isEmpty() || k == "X-Plex-Token") null else k to kv.substringAfter('=', "").trim()
+}
+
+/** The HLS transcode's bitrate cap in kbps: 40 Mbps for 1080p H.264, 80 Mbps for 4K (a remux peaks at 60-80). */
+internal const val TRANSCODE_1080P_BITRATE_KBPS = 40000
+internal const val TRANSCODE_4K_BITRATE_KBPS = 80000
+
+/** The 4K HLS transcode may encode HEVC as well as H.264 (appended: H.264 stays the first choice of the profile's list). */
+internal const val HLS_4K_PROFILE = "append-transcode-target-codec(type=videoProfile&context=streaming&protocol=hls&videoCodec=hevc)"
+
+/** [s] as android.net.Uri.encode makes it (letters, digits and `_-!.~'()*` stay, the UTF-8 bytes of the rest become %XX), without the Android class. */
+internal fun uriEncode(s: String): String = buildString {
+    for (b in s.toByteArray(Charsets.UTF_8)) {
+        val c = b.toInt() and 0xff
+        if (c in 'a'.code..'z'.code || c in 'A'.code..'Z'.code || c in '0'.code..'9'.code || c.toChar() in "_-!.~'()*") append(c.toChar())
+        else append('%').append("0123456789ABCDEF"[c shr 4]).append("0123456789ABCDEF"[c and 15])
+    }
 }
 
 /** [s] percent-encoded for a query: everything but letters, digits and `-._*` (Uri.encode would leave `(` `)` as they are). */

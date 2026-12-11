@@ -74,6 +74,14 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("preload_title_page", true)
         set(v) = sp.edit().putBoolean("preload_title_page", v).apply()
 
+    /**
+     * Quality of the last-resort server conversion (the HLS transcode): true = up to 4K for a source above 1080p ("Up to 4K",
+     * the default), false = always 1080p H.264 at 40 Mbps ("1080p"). A source at or below 1080p is asked for the same either way.
+     */
+    var conversionUpTo4k: Boolean
+        get() = sp.getBoolean("conversion_up_to_4k", true)
+        set(v) = sp.edit().putBoolean("conversion_up_to_4k", v).apply()
+
     /** Small network/buffer readout in the player. */
     var playbackStats: Boolean
         get() = sp.getBoolean("playback_stats", true)

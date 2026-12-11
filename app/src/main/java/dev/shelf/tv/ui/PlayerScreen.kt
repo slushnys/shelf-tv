@@ -410,7 +410,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         } else {
             baseOffset = startMs / 1000 * 1000 // the transcoder starts on whole seconds
             MediaItem.Builder()
-                .setUri(vm.plex.transcodeUrl(server, it, startMs, session))
+                .setUri(vm.plex.transcodeUrl(server, it, startMs, session, vm.prefs.conversionUpTo4k))
                 .setMimeType(MimeTypes.APPLICATION_M3U8)
                 .setSubtitleConfigurations(subtitleConfigs(vm.plex, server, part))
                 .build()

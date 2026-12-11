@@ -171,6 +171,14 @@ fun SettingsScreen(vm: ShelfViewModel) {
                 ) { preload = !preload; vm.prefs.preload = preload }
             }
             item {
+                var up4k by remember { mutableStateOf(vm.prefs.conversionUpTo4k) }
+                SettingRow(
+                    "Conversion Quality",
+                    if (up4k) "Up to 4K - when the server must convert a 4K film, it keeps up to 4K (80 Mbps, H.264 or HEVC)" else "1080p - the server converts to 1080p H.264 at 40 Mbps",
+                    Modifier.remembersFocus("convq", mem),
+                ) { up4k = !up4k; vm.prefs.conversionUpTo4k = up4k }
+            }
+            item {
                 var trailers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(vm.prefs.backgroundTrailers) }
                 SettingRow(
                     "Background Trailers",
