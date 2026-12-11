@@ -72,6 +72,7 @@ internal fun subtitleConfigs(plex: PlexClient, server: PlexServer, part: PlexPar
         } ?: return@mapNotNull null
         val url = plex.subtitleUrl(server, s) ?: return@mapNotNull null
         MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(url))
+            .setId(SIDECAR_ID_PREFIX + s.id) // tells it from a subtitle track the direct stream carries (isSidecarFormat)
             .setMimeType(mime)
             .setLanguage(s.languageCode ?: s.language)
             .setLabel(s.displayTitle)
@@ -406,8 +407,8 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
      * The direct stream's source (PlayerScreen): one HTTP response the server writes as it converts, readable once. A
      * failed load is not retried here, which would ask the same session again from a byte offset: the player's error
      * starts a new session where it was instead. Plain data source (not a "/library/parts/" URL). The sidecar subtitles
-     * count from the title's start and the stream from its offset: their cues come [offsetUs] earlier (so would any the
-     * stream carried itself: PlayerScreen adds sidecars only to a stream without).
+     * count from the title's start and the stream from its offset: their cues come [offsetUs] earlier. A track the stream carries itself
+     * (an embedded subtitle the server muxed in) already counts from the stream's start and is not shifted.
      */
     fun streamSource(item: MediaItem, offsetUs: Long): MediaSource =
         DefaultMediaSourceFactory(dataSources)
@@ -479,12 +480,14 @@ private object NoRetry : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = C.TIME_UNSET
 }
 
-/** [base]'s subtitle parsers with every cue [offsetUs] earlier (PlayEngine.streamSource). */
+/** [base]'s subtitle parsers with every cue of a sidecar file [offsetUs] earlier (PlayEngine.streamSource). */
 private class ShiftedSubtitles(private val base: SubtitleParser.Factory, private val offsetUs: Long) : SubtitleParser.Factory {
     override fun supportsFormat(format: Format): Boolean = base.supportsFormat(format)
     override fun getCueReplacementBehavior(format: Format): Int = base.getCueReplacementBehavior(format)
     override fun create(format: Format): SubtitleParser {
         val parser = base.create(format)
+        // A subtitle track inside the stream already counts from its start: only the sidecar files are shifted.
+        if (!isSidecarFormat(format)) return parser
         return object : SubtitleParser {
             override fun parse(
                 data: ByteArray, offset: Int, length: Int, outputOptions: SubtitleParser.OutputOptions, output: Consumer<CuesWithTiming>,

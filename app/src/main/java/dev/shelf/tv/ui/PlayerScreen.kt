@@ -95,6 +95,7 @@ import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexStream
+import dev.shelf.tv.plex.StreamDecision
 import dev.shelf.tv.plex.qualityBadges
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -556,40 +557,99 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     fun convertedStream(): PlexStream? = convertedStreams.firstOrNull { s -> s.id == convertedAudioId() }
     fun redact(text: String) = text.replace(server.token, "redacted")
 
+    // Subtitles in the direct stream: the file's own (embedded) streams are muxed into the MKV by the server, one per session,
+    // and shown by the player as the stream's own text track. Sidecar files are added by the player as before.
+    /** The embedded subtitle streams the stream can carry (the panel lists them as Plex does while streaming). */
+    val embeddedSubs = remember(epKey) { embeddedSubtitles(it.media.firstOrNull()?.parts?.firstOrNull()) }
+    fun embeddedSub(id: Long?): PlexStream? = embeddedSubs.firstOrNull { s -> s.id == id }
+    /** The embedded subtitle stream (Plex's id) the next session carries; null: none. A pick sets it, Off or a sidecar pick clears it. */
+    var wantedSub by remember(epKey) { mutableStateOf<Long?>(null) }
+    /** [wantedSub] has been worked out from what direct play showed (or the saved choice): once per stretch of direct play. */
+    var subResolved by remember(epKey) { mutableStateOf(false) }
+    /** The embedded subtitle stream the session on the player carries. */
+    var carriedSub by remember(epKey) { mutableStateOf<Long?>(null) }
+    /** Embedded streams the server would only burn into the picture: not asked for again, until picked again. */
+    val refusedSubs = remember(epKey) { mutableSetOf<Long>() }
+    /** The new session's own subtitle track is still to be selected (once its tracks are known). */
+    val muxedPending = remember(epKey) { booleanArrayOf(false) }
+
+    /** The embedded stream direct play was showing when it hands over to the direct stream (else the saved choice), or null. */
+    fun startingSubtitle(): Long? {
+        val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return null
+        if (embeddedSubs.isEmpty() || player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return null
+        for (g in player.currentTracks.groups) for (i in 0 until g.length) {
+            if (g.type == C.TRACK_TYPE_TEXT && g.isTrackSelected(i)) {
+                return plexStreamFor(part, 3, g.getTrackFormat(i))?.takeIf { x -> x.key == null && embeddedSub(x.id) != null }?.id
+            }
+        }
+        return startEmbeddedSubtitle(part, vm.prefs.trackChoice(it.titleOwnerKey))?.id
+    }
+
+    /** Selects the session's own subtitle track (the one that is no sidecar), switching subtitles on. */
+    fun selectMuxedSubtitle(tracks: Tracks) {
+        for (g in tracks.groups) if (g.type == C.TRACK_TYPE_TEXT) for (i in 0 until g.length) {
+            if (!g.isTrackSupported(i) || isSidecarFormat(g.getTrackFormat(i))) continue
+            muxedPending[0] = false
+            if (!g.isTrackSelected(i)) {
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build()
+            }
+            return
+        }
+    }
+
     /**
-     * Starts a direct stream session at [atMs] converting Plex audio stream [s] (null: the server's selected one): a new
-     * session, its decision, then the stream; the session it replaces ends once the new one is on the player. Meanwhile
-     * whatever plays plays on, and [position] reads [atMs].
+     * Starts a direct stream session at [atMs] converting Plex audio stream [s] (null: the server's selected one) and carrying
+     * the embedded subtitle [wantedSub], if any: a new session, its decision, then the stream; the session it replaces ends
+     * once the new one is on the player. [saveSub]: a subtitle just picked, saved on the part like an audio pick is (the
+     * server takes the part's selected streams). Meanwhile whatever plays plays on, and [position] reads [atMs].
      */
-    fun startDirectStream(s: PlexStream?, atMs: Long) {
+    fun startDirectStream(s: PlexStream?, atMs: Long, saveSub: Long? = null) {
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
         val save = s?.takeIf { x -> x.id != convertedAudioId() }
         if (s != null) convertedAudio = s.id
+        if (!subResolved) { subResolved = true; wantedSub = startingSubtitle() }
         streamJob?.cancel()
         streamTarget = atMs
-        val next = UUID.randomUUID().toString()
+        var next = UUID.randomUUID().toString()
         streamJob = scope.launch {
             var started = false
             try {
                 // The server converts the part's selected stream, whatever audioStreamID says (the HLS transcode does).
-                if (save != null && part != null) {
-                    val saved = runCatching { vm.plex.setStreams(server, part.id, save.id, null) }.isSuccess
+                if ((save != null || saveSub != null) && part != null) {
+                    val saved = runCatching { vm.plex.setStreams(server, part.id, save?.id, saveSub) }.isSuccess
                     ensureActive()
-                    if (!saved) Log.w(TAG, "direct stream audio not saved stream=${save.id} key=$epKey")
+                    if (!saved) Log.w(TAG, "direct stream streams not saved audio=${save?.id ?: "-"} subtitle=${saveSub ?: "-"} key=$epKey")
                 }
                 val hook = directStreamHook()
-                val params = vm.plex.directStreamParams(it, atMs, next, s?.id, hook)
-                Log.i(
-                    TAG,
-                    "direct stream params key=$epKey at=${atMs}ms${if (hook.isNotEmpty()) " debug.shelf.ds=\"$hook\"" else ""}: " +
-                        params.joinToString(" ") { (k, v) -> "$k=$v" } + " X-Plex-Token=redacted",
-                )
-                val answer = runCatching { vm.plex.streamDecision(server, params) }
-                ensureActive()
-                if (exiting || switching || loaded?.ratingKey != epKey) return@launch
-                val d = answer.getOrNull()
-                if (d != null && d.status in 200..299) Log.i(TAG, "direct stream decision key=$epKey ${d.summary()}")
-                val why = if (d != null) d.refusal else answer.exceptionOrNull().let { e -> "decision failed ${e?.javaClass?.simpleName}: ${e?.message}" }
+                // The embedded subtitle asked for: dropped for good (until picked again) when the server would burn it in.
+                var subId = wantedSub?.takeIf { x -> x !in refusedSubs && embeddedSub(x) != null }
+                var params: List<Pair<String, String>>
+                var d: StreamDecision?
+                var why: String?
+                while (true) {
+                    params = vm.plex.directStreamParams(it, atMs, next, s?.id, hook, subId)
+                    Log.i(
+                        TAG,
+                        "direct stream params key=$epKey at=${atMs}ms${if (hook.isNotEmpty()) " debug.shelf.ds=\"$hook\"" else ""}: " +
+                            params.joinToString(" ") { (k, v) -> "$k=$v" } + " X-Plex-Token=redacted",
+                    )
+                    val answer = runCatching { vm.plex.streamDecision(server, params) }
+                    ensureActive()
+                    if (exiting || switching || loaded?.ratingKey != epKey) return@launch
+                    d = answer.getOrNull()
+                    if (d != null && d.status in 200..299) Log.i(TAG, "direct stream decision key=$epKey ${d.summary()}")
+                    why = if (d != null) d.refusal(subtitleAsked = subId != null) else answer.exceptionOrNull().let { e -> "decision failed ${e?.javaClass?.simpleName}: ${e?.message}" }
+                    if (why == null || subId == null) break
+                    // Same stream without the subtitle (a new session: the old one may keep its decision).
+                    Log.w(TAG, "direct stream subtitle stream=$subId refused key=$epKey: ${redact(why)}: without it")
+                    refusedSubs += subId
+                    if (wantedSub == subId) wantedSub = null
+                    subId = null
+                    vm.stopTranscode(next)
+                    next = UUID.randomUUID().toString()
+                }
                 if (why != null) {
                     Log.w(TAG, "direct stream not used key=$epKey: ${redact(why)}: transcode")
                     streamFailed = true
@@ -606,20 +666,29 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 if (untunneled) player.trackSelectionParameters = player.trackSelectionParameters.withTunneling(engine.tunneling)
                 fun param(k: String) = params.firstOrNull { (key, _) -> key == k }?.second
                 // copyts=1 (only through the test hook) keeps the file's timestamps: positions are the stream's own then.
-                baseOffset = if (param("copyts") == "1") 0L else atMs / 1000 * 1000
-                // The sidecar subtitles while the stream carries none of its own (subtitles=none, unless the test hook says otherwise).
-                val sidecars = if (param("subtitles") == "none") subtitleConfigs(vm.plex, server, part) else emptyList()
+                baseOffset = directStreamBaseOffsetMs(atMs, param("copyts") == "1")
+                // The sidecar subtitles beside the stream's own (subtitles=none or embedded, unless the test hook says otherwise).
+                val sidecars = if (param("subtitles") == "none" || param("subtitles") == "embedded") subtitleConfigs(vm.plex, server, part) else emptyList()
                 val item = MediaItem.Builder()
                     .setUri(vm.plex.directStreamUrl(server, "start.mkv", params))
                     .setMimeType(MimeTypes.VIDEO_MATROSKA)
                     .setSubtitleConfigurations(sidecars)
                     .build()
+                // Carried unless the server says it left the subtitle out.
+                carriedSub = subId?.takeIf { d?.subtitle?.decision.let { x -> x == null || x == "copy" || x == "transcode" } }
+                if (subId != null && carriedSub == null) Log.w(TAG, "direct stream subtitle stream=$subId not carried key=$epKey decision=${d?.subtitle?.decision}")
+                if (carriedSub != null) {
+                    // Subtitles on and the session's own track chosen as soon as its tracks are known (onTracksChanged).
+                    muxedPending[0] = true
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+                }
                 player.setMediaSource(engine.streamSource(item, baseOffset * 1000), 0L)
                 player.prepare()
                 started = true
                 streamTarget = null
                 old?.let { o -> vm.stopTranscode(o) }
-                Log.i(TAG, "direct stream start key=$epKey at=${atMs}ms session=$next audio stream=${s?.id ?: "-"}")
+                Log.i(TAG, "direct stream start key=$epKey at=${atMs}ms session=$next audio stream=${s?.id ?: "-"} subtitle stream=${carriedSub ?: "-"}")
             } finally {
                 // Asked about but never started (replaced, refused, left): the server may still hold it.
                 if (!started) vm.stopTranscode(next)
@@ -639,6 +708,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         streaming = false
         baseOffset = 0L
         directAudio = s.id // selected once direct play's tracks are known (onTracksChanged)
+        carriedSub = null
+        subResolved = false // a later direct stream starts from what direct play shows then
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .setPreferredAudioLanguage(s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) })
@@ -751,7 +822,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         Log.w(TAG, "direct stream audio not playable here key=$epKey: transcode")
                         streamFailed = true
                         fallBackToTranscode()
-                    }
+                    } else if (streaming && muxedPending[0]) selectMuxedSubtitle(tracks)
                     return
                 }
                 val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return
@@ -1271,12 +1342,30 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
 
+    /** A pick of an embedded subtitle stream while streaming: this session shows it at once if it carries it, else a new session does. */
+    fun pickEmbeddedSubtitle(s: PlexStream) {
+        panel = false
+        val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return
+        wantedSub = s.id
+        refusedSubs.remove(s.id)
+        val audioLang = convertedStream()?.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }
+        vm.prefs.saveTrackChoice(it.titleOwnerKey, audioLang, s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) })
+        if (streaming && carriedSub == s.id) {
+            muxedPending[0] = true
+            selectMuxedSubtitle(player.currentTracks)
+            scope.launch { runCatching { vm.plex.setStreams(server, part.id, null, s.id) } }
+        } else {
+            Log.i(TAG, "direct stream subtitle stream=${s.id} lang=${s.languageCode ?: "-"} codec=${s.codec ?: "-"} key=$epKey")
+            startDirectStream(convertedStream(), position(), saveSub = s.id)
+        }
+    }
+
     LaunchedEffect(panel, epKey) {
         if (panel) {
             val part = it.media.firstOrNull()?.parts?.firstOrNull()
             // Audio direct play cannot play is offered too: the server converts it (pickConvertedAudio).
             val convert = { f: Format -> part?.let { p -> plexStreamFor(p, 2, f) }?.let { s -> { pickConvertedAudio(s) } } }
-            val choices = buildTrackChoices(player, convert) {
+            val choices = buildTrackChoices(player, convert, hideStreamText = streaming) {
                 panel = false
                 // currentTracks only reflects the new choice after ExoPlayer re-selects; wait for it.
                 scope.launch {
@@ -1305,7 +1394,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     TrackChoice(plexAudioLabel(s, i, "converted".takeIf { mixed && s.id !in playable }), s.id == current) { pickConvertedAudio(s) }
                 }
             } else emptyList()
-            trackChoices = (converted.ifEmpty { choices.first }) to choices.second
+            // Any subtitle pick of the player's own (Off, a sidecar file) ends the wish for an embedded one. While streaming, the
+            // file's embedded streams are listed as Plex lists them (a pick starts a session that carries it): the stream's own track is hidden.
+            val textOff = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+            val embeddedRows = if (streaming) embeddedSubs.map { s -> TrackChoice(plexSubtitleLabel(s), !textOff && wantedSub == s.id) { pickEmbeddedSubtitle(s) } } else emptyList()
+            val textRows = choices.second.map { c -> c.copy(apply = { wantedSub = null; c.apply() }) } + embeddedRows
+            trackChoices = (converted.ifEmpty { choices.first }) to textRows
             delay(50); runCatching { panelFocus.requestFocus() }
         }
         else {
@@ -1712,7 +1806,7 @@ private fun Spinner() {
 }
 
 /** A language code as the panel names it ("lt": "Lithuanian"); null when undetermined. */
-private fun languageName(code: String?): String? =
+internal fun languageName(code: String?): String? =
     code?.takeIf { it != "und" && it != C.LANGUAGE_UNDETERMINED }
         ?.let { l -> Locale.forLanguageTag(l).displayLanguage.takeIf { it.isNotBlank() } ?: l }
 
@@ -1720,7 +1814,7 @@ private fun languageName(code: String?): String? =
  * A track's name in the panel: its language, with the file's own title in brackets when that says more ("English (Full)").
  * A title alone hid the language: two subtitle tracks both called "Full" could not be told apart.
  */
-private fun trackName(language: String?, title: String?): String? {
+internal fun trackName(language: String?, title: String?): String? {
     val lang = languageName(language)
     val t = title?.trim()?.takeIf { it.isNotEmpty() }
     return when {
@@ -1730,7 +1824,7 @@ private fun trackName(language: String?, title: String?): String? {
     }
 }
 
-private fun audioCodecName(mime: String?): String? = when (mime) {
+internal fun audioCodecName(mime: String?): String? = when (mime) {
     MimeTypes.AUDIO_AAC, "audio/mp4a-latm" -> "AAC"
     MimeTypes.AUDIO_AC3 -> "Dolby Digital"
     MimeTypes.AUDIO_E_AC3 -> "Dolby Digital+"
@@ -1745,13 +1839,13 @@ private fun audioCodecName(mime: String?): String? = when (mime) {
 }
 
 /** A panel row's text, for the player's own tracks and Plex's list alike: name · codec · channels, and a [note] ("converted"). */
-private fun trackLabel(name: String, codec: String?, channels: Int, note: String? = null): String {
+internal fun trackLabel(name: String, codec: String?, channels: Int, note: String? = null): String {
     val ch = when (channels) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; else -> null }
     return listOfNotNull(name, codec, ch, note).joinToString("  ·  ")
 }
 
 /** The player's MIME type for a Plex audio stream's codec (E-AC3 with "Atmos" in its titles as Atmos); null if unknown. */
-private fun plexAudioMime(s: PlexStream): String? {
+internal fun plexAudioMime(s: PlexStream): String? {
     val atmos = listOfNotNull(s.displayTitle, s.extendedDisplayTitle, s.title).any { t -> t.contains("Atmos", ignoreCase = true) }
     return when (s.codec?.lowercase()) {
         "aac" -> MimeTypes.AUDIO_AAC
@@ -1767,7 +1861,7 @@ private fun plexAudioMime(s: PlexStream): String? {
 }
 
 /** A Plex audio stream labelled as the player's own tracks are (see buildTrackChoices); [i] is its place among them. */
-private fun plexAudioLabel(s: PlexStream, i: Int, note: String? = null): String {
+internal fun plexAudioLabel(s: PlexStream, i: Int, note: String? = null): String {
     val lang = s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }
     return trackLabel(trackName(lang, s.title) ?: "Track ${i + 1}", audioCodecName(plexAudioMime(s)), s.channels ?: Format.NO_VALUE, note)
 }
@@ -1776,7 +1870,7 @@ private fun plexAudioLabel(s: PlexStream, i: Int, note: String? = null): String 
  * The stream of [part] (of Plex [type]: 2 audio, 3 subtitles) that the player's track [f] is: the same title, else the
  * same language with, for audio, the same codec and channels, then the same channels, then the same language alone.
  */
-private fun plexStreamFor(part: PlexPart, type: Int, f: Format): PlexStream? {
+internal fun plexStreamFor(part: PlexPart, type: Int, f: Format): PlexStream? {
     fun norm(l: String?) = l?.let { androidx.media3.common.util.Util.normalizeLanguageCode(it) }
     // Atmos is E-AC3 and DTS-HD is DTS here: Plex and the player may name either.
     fun family(mime: String?) = when (mime) {
@@ -1793,7 +1887,7 @@ private fun plexStreamFor(part: PlexPart, type: Int, f: Format): PlexStream? {
 }
 
 /** While converting: badges of the video really playing (its size, HDR if the conversion kept it), not of the file. */
-private fun playingVideoBadges(f: Format): List<String> = listOfNotNull(
+internal fun playingVideoBadges(f: Format): List<String> = listOfNotNull(
     when {
         f.width >= 3840 || f.height >= 2160 -> "4K"
         f.width >= 1280 || f.height >= 720 -> "HD"
@@ -1814,6 +1908,8 @@ private fun playingVideoBadges(f: Format): List<String> = listOfNotNull(
 private fun buildTrackChoices(
     player: ExoPlayer,
     convert: (Format) -> (() -> Unit)?,
+    /** While streaming: a text track of the stream itself is left out (the caller lists the file's own subtitle streams instead). */
+    hideStreamText: Boolean,
     close: () -> Unit,
 ): Pair<List<TrackChoice>, List<TrackChoice>> {
     fun label(g: Tracks.Group, i: Int, note: String? = null): String {
@@ -1843,20 +1939,20 @@ private fun buildTrackChoices(
             }
             when (g.type) {
                 C.TRACK_TYPE_AUDIO -> audio += TrackChoice(label(g, i), g.isTrackSelected(i)) { select(g, i) }
-                C.TRACK_TYPE_TEXT -> text += TrackChoice(label(g, i), g.isTrackSelected(i) && !textOff) { select(g, i) }
+                C.TRACK_TYPE_TEXT -> if (!hideStreamText || isSidecarFormat(g.getTrackFormat(i))) text += TrackChoice(label(g, i), g.isTrackSelected(i) && !textOff) { select(g, i) }
             }
         }
     }
     return audio to text
 }
 
-private fun clock(ms: Long): String {
+internal fun clock(ms: Long): String {
     val t = (ms / 1000).coerceAtLeast(0)
     val h = t / 3600; val m = (t % 3600) / 60; val s = t % 60
     return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%d:%02d", m, s)
 }
 
-private fun scrubStep(repeat: Int, dir: Int): Long = dir * when {
+internal fun scrubStep(repeat: Int, dir: Int): Long = dir * when {
     repeat > 20 -> 120_000L
     repeat > 8 -> 60_000L
     repeat > 2 -> 30_000L
@@ -2096,7 +2192,7 @@ private suspend fun directStreamHook(): String = withContext(Dispatchers.IO) {
 private fun savedSubtitleChoice(player: ExoPlayer): String? {
     if (player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return "off"
     for (g in player.currentTracks.groups) for (i in 0 until g.length) {
-        if (g.type == C.TRACK_TYPE_TEXT && g.isTrackSelected(i)) return g.getTrackFormat(i).language
+        if (g.type == C.TRACK_TYPE_TEXT && g.isTrackSelected(i)) return g.getTrackFormat(i).language?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }
     }
     return null
 }

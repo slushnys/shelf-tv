@@ -269,16 +269,21 @@ class StreamDecision(
     val transcodeText: String? = null,
     val video: DecidedStream? = null,
     val audio: DecidedStream? = null,
+    /** The selected subtitle stream, if the server lists one (a request with subtitles=none may still list the part's). */
+    val subtitle: DecidedStream? = null,
     val container: String? = null,
 ) {
-    /** Why the direct stream cannot start on this answer (null: it can): an HTTP error, an error code, or video the server would not copy. */
-    val refusal: String?
-        get() = when {
-            status !in 200..299 -> "decision http=$status body=${body.take(300).replace(Regex("\\s+"), " ")}"
-            (code ?: 0) >= 2000 || (transcodeCode ?: 0) >= 2000 -> "decision code=${code ?: "-"} transcode=${transcodeCode ?: "-"}"
-            video?.decision != "copy" -> "video=${video?.decision ?: "-"}"
-            else -> null
-        }
+    /**
+     * Why the direct stream cannot start on this answer (null: it can): an HTTP error, an error code, video the server
+     * would not copy, or (only when [subtitleAsked]) a subtitle it would burn into the picture.
+     */
+    fun refusal(subtitleAsked: Boolean = false): String? = when {
+        status !in 200..299 -> "decision http=$status body=${body.take(300).replace(Regex("\\s+"), " ")}"
+        (code ?: 0) >= 2000 || (transcodeCode ?: 0) >= 2000 -> "decision code=${code ?: "-"} transcode=${transcodeCode ?: "-"}"
+        video?.decision != "copy" -> "video=${video?.decision ?: "-"}"
+        subtitleAsked && subtitle?.decision == "burn" -> "subtitle=burn"
+        else -> null
+    }
 
     /** The answer as one log line. */
     fun summary(): String = buildString {
@@ -288,6 +293,7 @@ class StreamDecision(
         transcodeText?.takeIf { t -> t != text }?.let { t -> append(" \"").append(t).append('"') }
         append(" video=").append(video?.let { v -> "${v.decision ?: "-"} ${v.codec ?: "-"} ${v.width ?: "-"}x${v.height ?: "-"}" } ?: "-")
         append(" audio=").append(audio?.let { a -> "${a.decision ?: "-"} ${a.codec ?: "-"} ch=${a.channels ?: "-"} stream=${a.id ?: "-"}" } ?: "-")
+        append(" sub=").append(subtitle?.let { x -> "${x.decision ?: "-"} ${x.codec ?: "-"} stream=${x.id ?: "-"}" } ?: "-")
         append(" container=").append(container ?: "-")
     }
 }

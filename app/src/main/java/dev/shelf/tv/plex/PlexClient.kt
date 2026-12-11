@@ -255,14 +255,26 @@ class PlexClient(private val clientId: String) {
      * Direct stream: the server copies the video as it is and converts only the audio (to E-AC3 up to 7.1, or AC3 5.1),
      * into one progressive MKV ([directStreamUrl] "start.mkv"). The Generic profile with [DIRECT_STREAM_PROFILE] lets it
      * keep HEVC/H.264 at any size; there is no videoQuality or maxVideoBitrate to cap it. Subtitles stay out of it
-     * (subtitles=none: an image subtitle would be burned into a re-encoded video); the player adds the sidecar ones.
+     * (subtitles=none) unless [subtitleStreamId] asks for one embedded stream: subtitles=embedded + subtitleStreamID, the codec
+     * list in the profile ([directStreamProfile]) and advancedSubtitles=text (convert ASS/SSA markup rather than burn it).
+     * A server that would burn it into a re-encoded video answers with a transcoded video: the caller then asks again without
+     * it. The player adds the sidecar subtitles in both cases.
      * copyts=0: its timestamps count from 0 at [offsetMs] (whole seconds), as the HLS transcode's do; the player adds the
      * offset. (copyts=1 would start them at the offset, and the player at 0 would see minutes of buffer and stop loading.)
      *
      * The parameters in the order sent, without the token. [overrides] (`k=v&k=v`: the `debug.shelf.ds` test hook)
-     * replaces or adds parameters; an empty value removes one.
+     * replaces or adds parameters; an empty value removes one. The pseudo-parameter [HOOK_SUBTITLE_CODEC] replaces the
+     * subtitle codec list in the profile (it is not sent itself).
      */
-    fun directStreamParams(item: PlexItem, offsetMs: Long, session: String, audioStreamId: Long?, overrides: String): List<Pair<String, String>> {
+    fun directStreamParams(
+        item: PlexItem,
+        offsetMs: Long,
+        session: String,
+        audioStreamId: Long?,
+        overrides: String,
+        subtitleStreamId: Long? = null,
+    ): List<Pair<String, String>> {
+        val hook = parseParamOverrides(overrides)
         val p = linkedMapOf(
             "hasMDE" to "1",
             "path" to "/library/metadata/" + item.ratingKey,
@@ -276,9 +288,13 @@ class PlexClient(private val clientId: String) {
             "copyts" to "0",
             "offset" to (offsetMs / 1000).toString(),
             "location" to "lan",
-            "subtitles" to "none",
+            "subtitles" to (if (subtitleStreamId != null) "embedded" else "none"),
         )
         audioStreamId?.let { id -> p["audioStreamID"] = id.toString() }
+        if (subtitleStreamId != null) {
+            p["subtitleStreamID"] = subtitleStreamId.toString()
+            p["advancedSubtitles"] = "text"
+        }
         p += listOf(
             "audioBoost" to "100",
             "autoAdjustQuality" to "0",
@@ -290,12 +306,13 @@ class PlexClient(private val clientId: String) {
             "X-Plex-Version" to "1.0",
             "X-Plex-Platform" to "Generic",
             "X-Plex-Client-Profile-Name" to "Generic",
-            "X-Plex-Client-Profile-Extra" to DIRECT_STREAM_PROFILE,
+            // The subtitle codecs the MKV may carry join the profile only with a subtitle: a request without one stays as it was.
+            "X-Plex-Client-Profile-Extra" to directStreamProfile(
+                if (subtitleStreamId == null) null else hook.firstOrNull { (k, _) -> k == HOOK_SUBTITLE_CODEC }?.second ?: DIRECT_STREAM_SUBTITLE_CODECS,
+            ),
         )
-        for (kv in overrides.split('&')) {
-            val k = kv.substringBefore('=').trim()
-            val v = kv.substringAfter('=', "").trim()
-            if (k.isEmpty() || k == "X-Plex-Token") continue
+        for ((k, v) in hook) {
+            if (k == HOOK_SUBTITLE_CODEC) continue
             if (v.isEmpty()) p.remove(k) else p[k] = v
         }
         return p.toList()
@@ -319,21 +336,22 @@ class PlexClient(private val clientId: String) {
         }
     }
 
-    private fun parseDecision(status: Int, body: String): StreamDecision {
+    internal fun parseDecision(status: Int, body: String): StreamDecision {
         fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
         fun JsonObject.int(k: String) = str(k)?.toIntOrNull()
         fun JsonElement?.firstObject() = (this as? JsonArray)?.firstOrNull() as? JsonObject
         val mc = json.parseToJsonElement(body).jsonObject["MediaContainer"] as? JsonObject ?: return StreamDecision(status)
         val media = mc["Metadata"].firstObject()?.get("Media").firstObject()
         val streams = (media?.get("Part").firstObject()?.get("Stream") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
-        fun decided(type: Int) = streams.filter { s -> s.int("streamType") == type }
-            .let { l -> l.firstOrNull { s -> s.str("selected") == "true" } ?: l.firstOrNull() }
+        fun JsonObject.isSelected() = str("selected").let { v -> v == "true" || v == "1" }
+        fun decided(type: Int, orFirst: Boolean = true) = streams.filter { s -> s.int("streamType") == type }
+            .let { l -> l.firstOrNull { s -> s.isSelected() } ?: l.firstOrNull().takeIf { orFirst } }
             ?.let { s -> DecidedStream(s.str("decision"), s.str("codec"), s.int("width"), s.int("height"), s.int("channels"), s.str("id")) }
         return StreamDecision(
             status,
             code = mc.int("generalDecisionCode"), text = mc.str("generalDecisionText"),
             transcodeCode = mc.int("transcodeDecisionCode"), transcodeText = mc.str("transcodeDecisionText"),
-            video = decided(1), audio = decided(2), container = media?.str("container"),
+            video = decided(1), audio = decided(2), subtitle = decided(3, orFirst = false), container = media?.str("container"),
         )
     }
 
@@ -396,12 +414,26 @@ class PlexHttpException(val code: Int, url: String) : IOException("HTTP $code fo
 /**
  * What the direct stream asks of the server (PlexClient.directStreamParams): video kept as HEVC or H.264 in MKV over
  * progressive HTTP, audio converted to E-AC3 or AC3. The two limits let converted audio keep up to 7.1 (E-AC3) or 5.1 (AC3):
- * a built-in profile may cap it at stereo.
+ * a built-in profile may cap it at stereo. With [subtitleCodecs] the target may also carry a subtitle stream in those
+ * codecs (`subtitles=embedded`): one it does not list is burned into a re-encoded video instead.
  */
-private const val DIRECT_STREAM_PROFILE =
-    "add-transcode-target(type=videoProfile&context=streaming&protocol=http&container=mkv&videoCodec=hevc,h264&audioCodec=eac3,ac3&replace=true)" +
+internal fun directStreamProfile(subtitleCodecs: String?): String =
+    "add-transcode-target(type=videoProfile&context=streaming&protocol=http&container=mkv&videoCodec=hevc,h264&audioCodec=eac3,ac3" +
+        (if (subtitleCodecs.isNullOrEmpty()) "" else "&subtitleCodec=$subtitleCodecs") + "&replace=true)" +
         "+add-limitation(scope=videoAudioCodec&scopeName=eac3&type=upperBound&name=audio.channels&value=8&replace=true)" +
         "+add-limitation(scope=videoAudioCodec&scopeName=ac3&type=upperBound&name=audio.channels&value=6&replace=true)"
+
+/** Subtitle formats an embedded stream may keep in the MKV: Media3 renders SRT, ASS/SSA, PGS and DVB from it. */
+internal const val DIRECT_STREAM_SUBTITLE_CODECS = "srt,ass,pgs,dvbsub"
+
+/** The `debug.shelf.ds` key that replaces [DIRECT_STREAM_SUBTITLE_CODECS] in the profile (the profile itself is too long for the hook); empty removes it. */
+internal const val HOOK_SUBTITLE_CODEC = "subtitleCodec"
+
+/** The `debug.shelf.ds` test hook's `k=v&k=v` as pairs, in order; X-Plex-Token is never taken from it. */
+internal fun parseParamOverrides(overrides: String): List<Pair<String, String>> = overrides.split('&').mapNotNull { kv ->
+    val k = kv.substringBefore('=').trim()
+    if (k.isEmpty() || k == "X-Plex-Token") null else k to kv.substringAfter('=', "").trim()
+}
 
 /** [s] percent-encoded for a query: everything but letters, digits and `-._*` (Uri.encode would leave `(` `)` as they are). */
 private fun queryEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
