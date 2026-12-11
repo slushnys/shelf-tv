@@ -743,6 +743,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Stops a server transcode session the player has left. Fire and forget: nothing waits for it. */
+    fun stopTranscode(session: String) {
+        val s = server ?: return
+        viewModelScope.launch { runCatching { plex.stopTranscode(s, session) } }
+    }
+
     /** Swap the running player for another title without stacking screens. */
     fun replacePlayer(next: PlexItem) {
         if (screen is Screen.Player) stack[stack.lastIndex] = Screen.Player(next.ratingKey)

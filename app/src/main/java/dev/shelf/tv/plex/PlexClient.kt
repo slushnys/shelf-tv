@@ -247,6 +247,10 @@ class PlexClient(private val clientId: String) {
             "&X-Plex-Product=Shelf&X-Plex-Platform=Android&X-Plex-Version=1.0" +
             "&X-Plex-Token=" + server.token
 
+    /** Ends the transcode [session] a player has left: the server stops converting now instead of when it times out. */
+    suspend fun stopTranscode(server: PlexServer, session: String) =
+        send(server, "GET", "/video/:/transcode/universal/stop?session=" + Uri.encode(session))
+
     /** Plex's pre-generated scrub thumbnails (BIF), if the server made them for this part. */
     suspend fun scrubIndex(server: PlexServer, part: PlexPart): BifIndex? {
         if (part.indexes.isNullOrBlank()) return null

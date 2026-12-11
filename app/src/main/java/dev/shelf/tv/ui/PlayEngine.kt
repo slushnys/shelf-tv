@@ -8,9 +8,12 @@ import android.os.Build
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.audio.AudioSink
@@ -32,6 +35,8 @@ import dev.shelf.tv.plex.PlexClient
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexServer
+import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 private const val TAG = "ShelfPlayer"
 
@@ -66,8 +71,11 @@ internal fun subtitleConfigs(plex: PlexClient, server: PlexServer, part: PlexPar
 internal fun directMediaItem(plex: PlexClient, server: PlexServer, part: PlexPart): MediaItem =
     MediaItem.Builder().setUri(plex.directPlayUrl(server, part)).setSubtitleConfigurations(subtitleConfigs(plex, server, part)).build()
 
-/** [base] with the audio/subtitle choice [item] starts with (saved for its show or movie, else Plex's own). */
-internal fun trackParamsFor(base: TrackSelectionParameters, prefs: Prefs, item: PlexItem): TrackSelectionParameters {
+/**
+ * [base] with the audio/subtitle choice [item] starts with (saved for its show or movie, else Plex's own), and the
+ * engine's own [tunneling]: the title before may have played without it (PlayerScreen's audio fallback).
+ */
+internal fun trackParamsFor(base: TrackSelectionParameters, prefs: Prefs, item: PlexItem, tunneling: Boolean): TrackSelectionParameters {
     val part = item.media.firstOrNull()?.parts?.firstOrNull()
     val selectedAudio = part?.streams?.firstOrNull { s -> s.streamType == 2 && s.selected }
     val selectedSub = part?.streams?.firstOrNull { s -> s.streamType == 3 && s.selected }
@@ -85,6 +93,73 @@ internal fun trackParamsFor(base: TrackSelectionParameters, prefs: Prefs, item: 
         .setSelectUndeterminedTextLanguage(subsOn)
         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subsOn)
         .build()
+        .withTunneling(tunneling)
+}
+
+/** [this] with tunneling [on]. Only a DefaultTrackSelector's parameters carry it (every player's here). */
+internal fun TrackSelectionParameters.withTunneling(on: Boolean): TrackSelectionParameters =
+    (this as? DefaultTrackSelector.Parameters)?.takeIf { p -> p.tunnelingEnabled != on }?.buildUpon()?.setTunnelingEnabled(on)?.build() ?: this
+
+/** -3 dB: the centre's and the surrounds' share of each side in a stereo downmix. */
+private const val MINUS_3_DB = 0.70710677f
+
+/** Left and right weight of each input channel, interleaved, scaled so that each side's weights sum to 1. */
+private fun stereoWeights(vararg lr: Float): FloatArray {
+    val side = lr.filterIndexed { i, _ -> i % 2 == 0 }.sum()
+    return FloatArray(lr.size) { i -> lr[i] / side }
+}
+
+// ITU-R BS.775 (ffmpeg's default downmix): centre and surrounds at -3 dB, LFE left out. Scaled to sum to 1, so a
+// full-scale input stays within full scale: no clipping. Channels in Android's order: FL FR FC LFE BL BR, then SL SR.
+private val FIVE_ONE_TO_STEREO = stereoWeights(1f, 0f, 0f, 1f, MINUS_3_DB, MINUS_3_DB, 0f, 0f, MINUS_3_DB, 0f, 0f, MINUS_3_DB)
+private val SEVEN_ONE_TO_STEREO = stereoWeights(
+    1f, 0f, 0f, 1f, MINUS_3_DB, MINUS_3_DB, 0f, 0f, MINUS_3_DB, 0f, 0f, MINUS_3_DB, MINUS_3_DB, 0f, 0f, MINUS_3_DB,
+)
+
+private fun downmixMatrix(channels: Int): FloatArray? = when (channels) {
+    6 -> FIVE_ONE_TO_STEREO
+    8 -> SEVEN_ONE_TO_STEREO
+    else -> null
+}
+
+/** True if [sinkInput] (what an audio sink was given) is PCM that [PlayEngine.downmix] turns into stereo: 5.1 or 7.1. */
+internal fun downmixes(sinkInput: Format): Boolean = sinkInput.sampleMimeType == MimeTypes.AUDIO_RAW && downmixMatrix(sinkInput.channelCount) != null
+
+/**
+ * 5.1 and 7.1 PCM out as stereo, only while [on] says so ([PlayEngine.downmix]): the A80J refused a tunneled 5.1 PCM
+ * AudioTrack (HE-AAC 5.1, "Cannot create AudioTrack"). Any other PCM passes untouched, and passthrough (E-AC3 to the
+ * soundbar) never reaches an audio processor. [on] is read when the sink is configured, i.e. at each (re)start.
+ */
+private class StereoDownmix(private val on: () -> Boolean) : BaseAudioProcessor() {
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
+        // DefaultAudioSink gives its processors 16-bit PCM (float output stays off).
+        if (on() && inputAudioFormat.encoding == C.ENCODING_PCM_16BIT && downmixMatrix(inputAudioFormat.channelCount) != null) {
+            AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, C.ENCODING_PCM_16BIT)
+        } else {
+            AudioProcessor.AudioFormat.NOT_SET
+        }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val channels = inputAudioFormat.channelCount
+        val m = checkNotNull(downmixMatrix(channels)) // active only for 5.1 and 7.1 (onConfigure)
+        val frames = inputBuffer.remaining() / (2 * channels)
+        val out = replaceOutputBuffer(frames * 4)
+        var at = inputBuffer.position()
+        for (f in 0 until frames) {
+            var l = 0f
+            var r = 0f
+            for (c in 0 until channels) {
+                val s = inputBuffer.getShort(at).toFloat()
+                at += 2
+                l += s * m[2 * c]
+                r += s * m[2 * c + 1]
+            }
+            out.putShort(l.roundToInt().coerceIn(-32768, 32767).toShort())
+            out.putShort(r.roundToInt().coerceIn(-32768, 32767).toShort())
+        }
+        inputBuffer.position(inputBuffer.limit())
+        out.flip()
+    }
 }
 
 /** How much passthrough audio must be written before it starts playing: ~250 ms of a 768 kbps E-AC3 track. */
@@ -146,6 +221,13 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
     private val builder: DefaultPreloadManager.Builder
     private val manager: DefaultPreloadManager
 
+    /**
+     * 5.1 and 7.1 PCM play as stereo (see [StereoDownmix]). Set once this TV has refused a multichannel PCM AudioTrack
+     * (PlayerScreen's audio fallback), and kept for this engine's life: a device fact, so later titles start without the
+     * error and retry. Read on the playback thread whenever an audio sink is configured.
+     */
+    @Volatile var downmix = false
+
     private class Held(var owner: String, val ratingKey: String, val item: MediaItem, val startMs: Long) {
         var ready = false
         var failed = false
@@ -158,12 +240,14 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
     init {
         // No decoder-extension module is in the build: EXTENSION_RENDERER_MODE_ON would only probe for them by reflection.
         val renderers = object : DefaultRenderersFactory(app) {
-            // Media3's own sink (same two flags), with passthrough tracks that start early: see QuickStartAudioTracks.
+            // Media3's own sink (same two flags), with passthrough tracks that start early (see QuickStartAudioTracks)
+            // and multichannel PCM as stereo once this TV needs it (see downmix).
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
                     .setAudioTrackProvider(QuickStartAudioTracks())
+                    .setAudioProcessors(arrayOf<AudioProcessor>(StereoDownmix { downmix }))
                     .build()
         }
             .setEnableDecoderFallback(true)
@@ -230,7 +314,7 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
         if (h != null && !h.failed && h.item == mediaItem && h.startMs == startMs) { h.owner = owner; return }
         manager.reset() // one at a time (this also lets go of a source whose player is already gone)
         // Select the same audio/subtitle tracks the player will, so the buffer holds the ones it plays.
-        preloadSelector?.let { s -> s.setParameters(trackParamsFor(s.parameters, prefs, item)) }
+        preloadSelector?.let { s -> s.setParameters(trackParamsFor(s.parameters, prefs, item, tunneling)) }
         target = PreloadStatus.specifiedRangeLoaded(startMs, PRELOAD_MS)
         held = Held(owner, item.ratingKey, mediaItem, startMs)
         manager.add(mediaItem, 0)
