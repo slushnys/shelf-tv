@@ -467,7 +467,8 @@ fun HomeTab(vm: ShelfViewModel) {
                         ContinueCard(
                             item = item,
                             imageUrl = vm.image(thumb, 600, 338),
-                            modifier = motion(cwAdded, "cw" + item.ratingKey, !upNextQuiet).remembersFocus(
+                            itemModifier = motion(cwAdded, "cw" + item.ratingKey, !upNextQuiet),
+                            modifier = Modifier.remembersFocus(
                                 "cw" + item.ratingKey, mem,
                                 isDefault = vm.continueWatching.firstOrNull()?.ratingKey == item.ratingKey,
                             ),
@@ -490,7 +491,8 @@ fun HomeTab(vm: ShelfViewModel) {
                     LaunchedEffect(slot) { if (slot >= 0) appsState.keepInView("app" + app.packageName) }
                     AppTile(
                         app = app,
-                        modifier = motion(appsAdded, "app" + app.packageName).remembersFocus(
+                        itemModifier = motion(appsAdded, "app" + app.packageName),
+                        modifier = Modifier.remembersFocus(
                             "app" + app.packageName, mem,
                             isDefault = vm.contentSettled && vm.continueWatching.isEmpty() && app == vm.pinned.first(),
                         ),
@@ -501,7 +503,7 @@ fun HomeTab(vm: ShelfViewModel) {
                         onMoveDone = { moving = null },
                     )
                 }
-                item("app-add") { AddTile(motion().remembersFocus("app-add", mem)) { vm.push(Screen.ManageApps) } }
+                item("app-add") { AddTile(Modifier.remembersFocus("app-add", mem), motion()) { vm.push(Screen.ManageApps) } }
             }
         }
 
@@ -528,8 +530,8 @@ fun HomeTab(vm: ShelfViewModel) {
 }
 
 @Composable
-private fun AddTile(modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(Modifier.width(200.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun AddTile(modifier: Modifier = Modifier, itemModifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(itemModifier.width(200.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Card(
             onClick = onClick,
             modifier = modifier.width(200.dp).height(112.dp),

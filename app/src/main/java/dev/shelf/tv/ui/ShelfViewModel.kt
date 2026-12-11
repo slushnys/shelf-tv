@@ -742,7 +742,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = server ?: return
         playableCache.clear() // viewOffset is about to change
         viewModelScope.launch {
-            runCatching { plex.timeline(s, item, "stopped", atMs, durationMs) }
+            val _ = runCatching { plex.timeline(s, item, "stopped", atMs, durationMs) }
             delay(600)
             refresh(force = true)
         }
@@ -751,7 +751,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Stops a server transcode session the player has left. Fire and forget: nothing waits for it. */
     fun stopTranscode(session: String) {
         val s = server ?: return
-        viewModelScope.launch { runCatching { plex.stopTranscode(s, session) } }
+        viewModelScope.launch { val _ = runCatching { plex.stopTranscode(s, session) } }
     }
 
     /** Swap the running player for another title without stacking screens. */
@@ -928,7 +928,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         fun act(block: suspend () -> Unit) {
             menuFor = null
             viewModelScope.launch {
-                runCatching { block() }.onFailure { Log.w(TAG, "menu action", it) }
+                runCatching { block() }
+                    .onSuccess {
+                        // Open pages and grids reload on dataVersion, but the refresh below only bumps it when Home's own rows changed:
+                        // a title outside them (an old movie, an episode on its show's page) would keep its old mark.
+                        playableCache.clear()
+                        dataVersion++
+                    }
+                    .onFailure { Log.w(TAG, "menu action", it) }
                 refocusAfterRefresh = true
                 refresh(force = true)
             }
@@ -957,7 +964,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        runCatching { getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(netCallback) }
+        val _ = runCatching { getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(netCallback) }
         socket?.cancel()
         engine?.release()
         super.onCleared()
@@ -980,7 +987,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Every detail page starts from some item so its header is there on the first frame; a fuller seed is never replaced by a thinner one. */
     private fun seed(item: PlexItem, overwrite: Boolean = true) {
-        if (overwrite) detailSeeds[item.ratingKey] = item else detailSeeds.getOrPut(item.ratingKey) { item }
+        if (overwrite || item.ratingKey !in detailSeeds) detailSeeds[item.ratingKey] = item
     }
 
     private fun seedFromSeason(season: PlexItem) {

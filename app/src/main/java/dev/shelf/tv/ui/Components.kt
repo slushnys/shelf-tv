@@ -637,13 +637,15 @@ fun ContinueCard(
     item: PlexItem,
     imageUrl: String?,
     modifier: Modifier = Modifier,
+    /** For the card as a whole (the lazy item's root): animateItem only works there, not on the inner Card [modifier] reaches. */
+    itemModifier: Modifier = Modifier,
     onFocus: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     val tilt = rememberTilt(focused)
-    Column(Modifier.width(300.dp)) {
+    Column(itemModifier.width(300.dp)) {
         Card(
             onClick = onClick,
             onLongClick = onLongClick,
@@ -802,6 +804,8 @@ fun ProgressBar(progress: Float, modifier: Modifier = Modifier) {
 fun AppTile(
     app: TvApp,
     modifier: Modifier = Modifier,
+    /** For the tile as a whole (the lazy item's root): animateItem only works there, not on the inner Card [modifier] reaches. */
+    itemModifier: Modifier = Modifier,
     moving: Boolean = false,
     checked: Boolean? = null,
     alwaysShowLabel: Boolean = false,
@@ -821,7 +825,7 @@ fun AppTile(
     } else null
     // Only the reference is kept per placement; the rect is computed on click.
     val placed = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    Column(Modifier.width(200.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(itemModifier.width(200.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Card(
             onClick = {
                 if (!moving) onClick(placed[0]?.takeIf { it.isAttached }?.let { Rect(it.positionInWindow(), it.size.toSize()) })

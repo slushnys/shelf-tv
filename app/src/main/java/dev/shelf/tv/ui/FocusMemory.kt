@@ -112,7 +112,7 @@ fun Modifier.remembersFocus(key: String, memory: FocusMemory, isDefault: Boolean
             var waited = 0
             while (waited < 600 && heldFor < 200) {
                 if (memory.userMoved()) break
-                if (hasFocus[0]) heldFor += 40 else { heldFor = 0; runCatching { requester.requestFocus() } }
+                if (hasFocus[0]) heldFor += 40 else { heldFor = 0; val _ = runCatching { requester.requestFocus() } }
                 delay(40)
                 waited += 40
             }
@@ -157,7 +157,7 @@ fun Modifier.restoresRowFocus(row: RowFocus): Modifier = this
             if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up ||
                 requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Down
             ) {
-                row.last.value?.let { row.requesters[it] }?.let { r -> runCatching { r.requestFocus() } }
+                row.last.value?.let { row.requesters[it] }?.let { r -> val _ = runCatching { r.requestFocus() } }
             }
         }
     }

@@ -150,11 +150,28 @@ class PlexClient(private val clientId: String) {
     suspend fun sections(server: PlexServer): List<PlexSection> =
         container(server, "/library/sections").directories.filter { it.type == "movie" || it.type == "show" }
 
-    suspend fun recentlyAdded(server: PlexServer, section: PlexSection, count: Int = 24): List<PlexItem> =
-        container(
-            server,
-            "/library/sections/${section.key}/all?sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=$count",
-        ).metadata
+    /**
+     * The newest titles of [section]. A show library is ordered by each show's newest episode (`type=2&sort=episode.addedAt:desc`,
+     * the field scoping the API doc describes: a show's own addedAt never moves when an episode arrives); should the server not
+     * take that sort, by the show's own date as before. Movies: by their own date.
+     */
+    suspend fun recentlyAdded(server: PlexServer, section: PlexSection, count: Int = 24): List<PlexItem> {
+        if (section.type == "show") {
+            val byEpisode = try {
+                container(server, recentlyAddedPath(section, count, byNewestEpisode = true)).metadata
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            if (byEpisode.isNotEmpty()) return byEpisode
+        }
+        return container(server, recentlyAddedPath(section, count, byNewestEpisode = false)).metadata
+    }
+
+    internal fun recentlyAddedPath(section: PlexSection, count: Int, byNewestEpisode: Boolean): String =
+        "/library/sections/${section.key}/all?" + (if (byNewestEpisode) "type=2&sort=episode.addedAt:desc" else "sort=addedAt:desc") +
+            "&X-Plex-Container-Start=0&X-Plex-Container-Size=$count"
 
     suspend fun all(server: PlexServer, section: PlexSection, sort: String): List<PlexItem> =
         container(

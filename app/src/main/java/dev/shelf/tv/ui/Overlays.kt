@@ -83,7 +83,7 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
     LaunchedEffect(item.ratingKey) {
         delay(30)
         while (vm.menuFor != null) {
-            if (!inMenu[0]) runCatching { first.requestFocus() }
+            if (!inMenu[0]) { val _ = runCatching { first.requestFocus() } }
             delay(50)
         }
     }

@@ -1019,7 +1019,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 isPlaying = playing
                 if (switching || streamTarget != null) return // this episode's "stopped" is already on its way / a new session is loading (held, not paused)
                 scope.launch {
-                    runCatching { vm.plex.timeline(server, it, if (playing) "playing" else "paused", position(), duration()) }
+                    val _ = runCatching { vm.plex.timeline(server, it, if (playing) "playing" else "paused", position(), duration()) }
                 }
             }
             override fun onPlaybackStateChanged(state: Int) { buffering = state == Player.STATE_BUFFERING }
@@ -1066,7 +1066,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 if (++tick % 20 == 0 && player.isPlaying) {
                     // Fire and forget: a slow server must not freeze the clock / skip-intro checks.
                     val at = pos.longValue; val d = duration()
-                    scope.launch { runCatching { vm.plex.timeline(server, it, "playing", at, d) } }
+                    scope.launch { val _ = runCatching { vm.plex.timeline(server, it, "playing", at, d) } }
                 }
             }
             delay(500)
@@ -1364,12 +1364,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         var tries = 0
         if (stripOpen) {
             while (stripOpen && !stripFocused[0] && tries++ < 20) {
-                runCatching { stripFocus.requestFocus() }
+                val _ = runCatching { stripFocus.requestFocus() }
                 delay(50)
             }
         } else {
             while (!rootFocused[0] && !exiting && tries++ < 20) {
-                runCatching { rootFocus.requestFocus() }
+                val _ = runCatching { rootFocus.requestFocus() }
                 delay(50)
             }
         }
@@ -1382,7 +1382,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             panel = false
         }
     }
-    LaunchedEffect(Unit) { delay(50); runCatching { rootFocus.requestFocus() } }
+    LaunchedEffect(Unit) { delay(50); val _ = runCatching { rootFocus.requestFocus() } }
     // Back from a screensaver, standby or another app: the window regains focus, but Compose's own pick may land
     // nowhere (Home underneath refuses entry), leaving every key dead. Ask for the panel or the root, once per
     // regain, and only when this screen has no focus. (The first state is the one at start: the effect above covers it.)
@@ -1394,7 +1394,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             var tries = 0
             while (!rootHasFocus[0] && !exiting && windowInfo.isWindowFocused && tries++ < 5) {
                 val onPanel = panel && runCatching { panelFocus.requestFocus() }.getOrDefault(false)
-                if (!onPanel) runCatching { rootFocus.requestFocus() }
+                if (!onPanel) { val _ = runCatching { rootFocus.requestFocus() } }
                 delay(100)
             }
         }
@@ -1478,7 +1478,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (streaming && carriedSub == s.id) {
             muxedPending[0] = true
             selectMuxedSubtitle(player.currentTracks)
-            scope.launch { runCatching { vm.plex.setStreams(server, part.id, null, s.id) } }
+            scope.launch { val _ = runCatching { vm.plex.setStreams(server, part.id, null, s.id) } }
         } else {
             Log.i(TAG, "direct stream subtitle stream=${s.id} lang=${s.languageCode ?: "-"} codec=${s.codec ?: "-"} key=$epKey")
             startDirectStream(convertedStream(), position(), saveSub = s.id)
@@ -1525,14 +1525,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             val embeddedRows = if (streaming) embeddedSubs.map { s -> TrackChoice(plexSubtitleLabel(s), !textOff && wantedSub == s.id) { pickEmbeddedSubtitle(s) } } else emptyList()
             val textRows = choices.second.map { c -> c.copy(apply = { wantedSub = null; c.apply() }) } + embeddedRows
             trackChoices = (converted.ifEmpty { choices.first }) to textRows
-            delay(50); runCatching { panelFocus.requestFocus() }
+            delay(50); val _ = runCatching { panelFocus.requestFocus() }
         }
         else {
             // The panel fades out with its focused row still in it: a single request can land on a node that is
             // about to go, leaving nothing focused and every key dead. Keep asking until the root really has it.
             var tries = 0
             while (!rootFocused[0] && !exiting && tries++ < 20) {
-                runCatching { rootFocus.requestFocus() }
+                val _ = runCatching { rootFocus.requestFocus() }
                 delay(50)
             }
         }
@@ -2304,7 +2304,7 @@ private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer
     val part = item.media.firstOrNull()?.parts?.firstOrNull() ?: return
     val audioId = audio?.let { f -> plexStreamFor(part, 2, f)?.id }
     val subId = if (subsOff) 0L else text?.let { f -> plexStreamFor(part, 3, f)?.id }
-    scope.launch { runCatching { vm.plex.setStreams(server, part.id, audioId, subId) } }
+    scope.launch { val _ = runCatching { vm.plex.setStreams(server, part.id, audioId, subId) } }
 }
 
 /**

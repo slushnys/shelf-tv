@@ -135,7 +135,10 @@ fun SettingsScreen(vm: ShelfViewModel) {
                             checked = vm.server?.id == s.id,
                         ) { vm.selectServer(s); vm.back() }
                     }
-                    item { SettingRow("Sign Out", null, Modifier.remembersFocus("signout", mem)) { vm.signOut() } }
+                    item {
+                        // The rows above go away with the account: the screen's default row (Connect Plex) takes the focus they leave.
+                        SettingRow("Sign Out", null, Modifier.remembersFocus("signout", mem)) { mem.pending = FocusMemory.DEFAULT; vm.signOut() }
+                    }
                 }
                 else -> item {
                     SettingRow("Connect Plex", "Show what you're watching on the home screen", Modifier.remembersFocus("connect", mem, isDefault = true)) {
