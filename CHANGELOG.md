@@ -11,12 +11,13 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
-- **Eyeball 1.5.10 on the TV** (nothing of it was checked on the TV; `adb logcat -s ShelfPlayer`):
-  - Dune (key 2979) with the Lithuanian HE-AAC 5.1 track: `audio fallback step=downmix code=ERROR_CODE_AUDIO_TRACK_INIT_FAILED`, then `step=downmix ok … ch=2 … tunneling=yes`, `mode=direct`, badges "4K … Original quality", every audio track in the panel. If it logs `step=untunneled` or `step=transcode` instead, the stereo downmix is not what this TV needs.
+- **Eyeball 1.5.10-1.5.11 on the TV** (`adb logcat -s ShelfPlayer`; the downmix step itself is confirmed, see 1.5.11):
+  - track panel names: "English (Full)" style for titled tracks, sidecar subtitles unchanged
   - the downmix level: centre and surrounds at -3 dB, scaled so it cannot clip, so it is quieter than a passthrough track
   - a second 5.1 AAC title in the same run: no `audio fallback` line, `ch=2` in its starttrace
   - a title whose audio the TV can neither decode nor pass through: `no playable audio track … transcode`, not a silent film; a file with no audio stream still plays
   - any transcode: badges show the real resolution ("HD  Converted by server"); Up lists every audio language, a pick logs `transcode audio stream=…` and plays it from the same position; the Plex dashboard shows the old session ending at the pick and at Back
+- **TrueHD (and Dolby MAT) cannot leave this TV from an app**, eARC on and a Sonos Arc Ultra on HDMI 3 notwithstanding: the HDMI output's profiles and the HDMI audio plug's encodings list AC3, E-AC3, E-AC3-JOC, AC4, DTS, DTS-HD and AAC, and PCM as stereo 48 kHz only (TV, 2026-12-11). Shelf hides such a track (the panel lists supported tracks only), so a film whose other languages are TrueHD offers one language. Wanted: the server converts only the audio to E-AC3 5.1 and copies the video.
 - **A transcode is still 1080p H.264** (40 Mbps cap, Plex's default profile for the client). Keeping the original video and converting only the audio needs a Plex client profile, which could not be tried without access to the server.
 - **Eyeball 1.5.9 on the TV** (only the crash log and Home after a restart were checked):
   - fades: rows rising at power-on/wake, the title page's rise, the hero when focus moves across tiles (ModulateAlpha now: look for a progress bar or badge showing through its poster mid-fade, a hero line popping)
@@ -79,6 +80,16 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.5.11] - 2026-12-11
+
+### Fixed
+- Track panel: a track with a title of its own shows its language too ("English (Full)", "Lithuanian (SDI Media)"). The title alone was shown, so two subtitle tracks both titled "Full" looked the same.
+
+### Changed
+- `versionName 1.5.11` / `versionCode 20`.
+
+Verification: built, lint clean, installed. 1.5.10's stereo downmix is confirmed on the TV with the film that failed (key 2979): `audio fallback step=downmix ok … ch=2 … tunneling=yes`, `mode=direct`, HEVC 3840x2160 instead of the 1080p transcode, picture after 1.7 s instead of 4.9 s. The panel names are not eyeballed.
 
 ## [1.5.10] - 2026-12-11
 

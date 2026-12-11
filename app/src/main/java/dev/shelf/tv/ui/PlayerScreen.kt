@@ -1383,6 +1383,20 @@ private fun languageName(code: String?): String? =
     code?.takeIf { it != "und" && it != C.LANGUAGE_UNDETERMINED }
         ?.let { l -> Locale.forLanguageTag(l).displayLanguage.takeIf { it.isNotBlank() } ?: l }
 
+/**
+ * A track's name in the panel: its language, with the file's own title in brackets when that says more ("English (Full)").
+ * A title alone hid the language: two subtitle tracks both called "Full" could not be told apart.
+ */
+private fun trackName(language: String?, title: String?): String? {
+    val lang = languageName(language)
+    val t = title?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        t == null -> lang
+        lang == null || t.contains(lang, ignoreCase = true) -> t
+        else -> "$lang ($t)"
+    }
+}
+
 private fun audioCodecName(mime: String?): String? = when (mime) {
     MimeTypes.AUDIO_AAC, "audio/mp4a-latm" -> "AAC"
     MimeTypes.AUDIO_AC3 -> "Dolby Digital"
@@ -1418,7 +1432,7 @@ private fun plexAudioLabel(s: PlexStream, i: Int): String {
         else -> null
     }
     val lang = s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }
-    return trackLabel(s.title ?: languageName(lang) ?: "Track ${i + 1}", audioCodecName(mime), s.channels ?: Format.NO_VALUE)
+    return trackLabel(trackName(lang, s.title) ?: "Track ${i + 1}", audioCodecName(mime), s.channels ?: Format.NO_VALUE)
 }
 
 /** While converting: badges of the video really playing (its size, HDR if the conversion kept it), not of the file. */
@@ -1439,7 +1453,7 @@ private fun playingVideoBadges(f: Format): List<String> = listOfNotNull(
 private fun buildTrackChoices(player: ExoPlayer, close: () -> Unit): Pair<List<TrackChoice>, List<TrackChoice>> {
     fun label(g: Tracks.Group, i: Int): String {
         val f = g.getTrackFormat(i)
-        val name = f.label ?: languageName(f.language) ?: if (g.type == C.TRACK_TYPE_AUDIO) "Track ${i + 1}" else "Subtitles"
+        val name = trackName(f.language, f.label) ?: if (g.type == C.TRACK_TYPE_AUDIO) "Track ${i + 1}" else "Subtitles"
         return trackLabel(name, audioCodecName(f.sampleMimeType)?.takeIf { g.type == C.TRACK_TYPE_AUDIO }, f.channelCount)
     }
     fun select(g: Tracks.Group, i: Int) {
