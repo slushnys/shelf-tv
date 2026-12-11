@@ -11,6 +11,13 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
+- **Eyeball 1.5.10 on the TV** (nothing of it was checked on the TV; `adb logcat -s ShelfPlayer`):
+  - Dune (key 2979) with the Lithuanian HE-AAC 5.1 track: `audio fallback step=downmix code=ERROR_CODE_AUDIO_TRACK_INIT_FAILED`, then `step=downmix ok … ch=2 … tunneling=yes`, `mode=direct`, badges "4K … Original quality", every audio track in the panel. If it logs `step=untunneled` or `step=transcode` instead, the stereo downmix is not what this TV needs.
+  - the downmix level: centre and surrounds at -3 dB, scaled so it cannot clip, so it is quieter than a passthrough track
+  - a second 5.1 AAC title in the same run: no `audio fallback` line, `ch=2` in its starttrace
+  - a title whose audio the TV can neither decode nor pass through: `no playable audio track … transcode`, not a silent film; a file with no audio stream still plays
+  - any transcode: badges show the real resolution ("HD  Converted by server"); Up lists every audio language, a pick logs `transcode audio stream=…` and plays it from the same position; the Plex dashboard shows the old session ending at the pick and at Back
+- **A transcode is still 1080p H.264** (40 Mbps cap, Plex's default profile for the client). Keeping the original video and converting only the audio needs a Plex client profile, which could not be tried without access to the server.
 - **Eyeball 1.5.9 on the TV** (only the crash log and Home after a restart were checked):
   - fades: rows rising at power-on/wake, the title page's rise, the hero when focus moves across tiles (ModulateAlpha now: look for a progress bar or badge showing through its poster mid-fade, a hero line popping)
   - hero "x min left" right after leaving playback
@@ -19,7 +26,7 @@ Verification levels used below:
   - boot or wake with Wi-Fi late: Home refreshes by itself; two servers: the saved one unreachable, then back
   - Search with the server off: "Search failed", not "No results"
 - **The 2026-12-05 22:43 crash of 1.5.8** (TV exit-info: APP CRASH during playback, 421 MB PSS) has no stack trace: cause unknown. 1.5.9 records the next one (Settings → Last Crash, `adb logcat -s Shelf`).
-- **Audit 2026-12-10, likely but not reproduced:** TV Recently Added sorts by the show's `addedAt` (new episodes of an old show may never surface); Mark as Watched on a title outside the Home rows may not update its tile/page; a file with no audio track the TV can play starts silent with no transcode fallback; Settings → Sign Out may leave no focused row; `animateItem` on the inner card (app reorder, Up Next) may be inert.
+- **Audit 2026-12-10, likely but not reproduced:** TV Recently Added sorts by the show's `addedAt` (new episodes of an old show may never surface); Mark as Watched on a title outside the Home rows may not update its tile/page; Settings → Sign Out may leave no focused row; `animateItem` on the inner card (app reorder, Up Next) may be inert.
 - **Release signing:** the public APK is signed with this machine's debug key; a real key means one uninstall/reinstall for every existing install.
 - **Audio track switch:** once, a switch made ~1.5 s after a seek (English E-AC3 → Russian AC3) left the new track unstarted: the video ran on without sound, and switching back showed the spinner. A clean switch plays sound both ways (TV, 2026-12-04, AudioFlinger tracks active); watch for it after a seek.
 - **Eyeball 1.5.5 on the TV:** the episode strip's feel (slide, scrim, card size, the progress bar rising with it); a switch from a card, then every key still responds; Artwork Dissolve with the sound gate; a season's first/last episode shows the other season's card ("S6 · E1 · Title"); subtitles with two lines in each layer (hidden, controls, strip); MediaPrevious on a remote that has it.
@@ -72,6 +79,20 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.5.10] - 2026-12-11
+
+### Fixed
+- Player: the TV refusing a title's sound no longer downgrades the picture. Seen on a 4K film with an HE-AAC 5.1 track: the TV would not open a tunneled 5.1 PCM AudioTrack, and Shelf went straight to a 1080p server transcode with one audio language. Now the same stream starts again where it was, first with 5.1/7.1 PCM mixed to stereo (kept for the rest of the run), then without tunneling for that title, and only then the transcode.
+- Player: a file whose audio the TV can neither decode nor pass through falls back to the transcode instead of playing silent.
+- Player, while converting: the badges show what really plays (resolution and HDR of the video on screen) instead of the file's "4K"; the track panel lists all the file's audio languages, and a pick restarts the conversion with it at the same position.
+- The server is told to stop a transcode when the player leaves it or restarts it with another language.
+
+### Changed
+- `starttrace` logs the audio output's channel count (`ch=`).
+- `versionName 1.5.10` / `versionCode 19`.
+
+Verification: built, lint clean, the downmix checked in a JVM harness (levels, no overflow, other layouts untouched). Nothing checked on the TV at the time of writing: see Open items. Commit: b5cbbce.
 
 ## [1.5.9] - 2026-12-10
 
