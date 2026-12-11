@@ -181,7 +181,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     @Synchronized
     fun playEngine(): PlayEngine {
         engine?.takeIf { it.tunneling == prefs.tunneling && it.trueHd == prefs.trueHdPassthrough }?.let { return it }
-        engine?.release()
+        // The old engine's preload manager belongs to the main thread (Media3 checks it), and the first caller after a
+        // setting change can be preload's worker thread: releasing there crashed Shelf (TV, 2026-12-11).
+        engine?.let { old ->
+            val main = android.os.Looper.getMainLooper()
+            if (android.os.Looper.myLooper() == main) old.release() else android.os.Handler(main).post { old.release() }
+        }
         return PlayEngine(getApplication(), prefs, prefs.tunneling, prefs.trueHdPassthrough).also { engine = it }
     }
 

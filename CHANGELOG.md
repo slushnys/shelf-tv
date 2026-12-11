@@ -90,6 +90,16 @@ Verification levels used below:
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
 
+## [1.5.15] - 2026-12-11
+
+### Fixed
+- Crash "Preload manager is accessed on the wrong thread" after changing Tunneled Playback or TrueHD Passthrough: the next preload rebuilt the play engine on its worker thread and released the old one there (TV, 2026-12-11 19:35, recorded by the crash log). The old engine is now released on the main thread.
+
+### Changed
+- `versionName 1.5.15` / `versionCode 24`.
+
+Verification: built, lint clean. The cause is read from the crash trace (retraced with the build's mapping); the fix is not yet exercised on the TV (toggle a Playback setting, rest on a Home tile).
+
 ## [1.5.14] - 2026-12-11
 
 ### Added
