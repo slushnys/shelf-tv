@@ -2,6 +2,7 @@ package dev.shelf.tv.plex
 
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import dev.shelf.tv.net.Http
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -162,9 +163,11 @@ class PlexClient(private val clientId: String) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Log.w("Shelf", "recently added: ${section.title} not sorted by newest episode (${e.javaClass.simpleName}: ${e.message?.substringBefore('?')}): by the show's own date")
                 emptyList()
             }
             if (byEpisode.isNotEmpty()) return byEpisode
+            Log.w("Shelf", "recently added: ${section.title} by newest episode is empty: by the show's own date")
         }
         return container(server, recentlyAddedPath(section, count, byNewestEpisode = false)).metadata
     }

@@ -418,6 +418,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             directMediaItem(vm.plex, server, part)
         } else {
             baseOffset = startMs / 1000 * 1000 // the transcoder starts on whole seconds
+            val up4k = vm.prefs.conversionUpTo4k && it.media.firstOrNull()?.above1080p == true
+            Log.i(TAG, "transcode request key=$epKey at=${startMs}ms quality=${if (up4k) "up to 4K (2160p, hevc accepted)" else "1080p"} setting=${if (vm.prefs.conversionUpTo4k) "up to 4K" else "1080p"}")
             MediaItem.Builder()
                 .setUri(vm.plex.transcodeUrl(server, it, startMs, session, vm.prefs.conversionUpTo4k))
                 .setMimeType(MimeTypes.APPLICATION_M3U8)
