@@ -14,8 +14,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      # Installs the Android SDK command-line tools and accepts the licences, so Gradle can fetch platform 37.1 and build-tools.
-      - uses: android-actions/setup-android@v3
+      # The runner image ships the Android SDK with its licences accepted (ANDROID_HOME): Gradle fetches platform 37.1 and build-tools itself.
       - uses: gradle/actions/setup-gradle@v4
       # The release build is signed with the debug key (app/build.gradle.kts): no secrets are needed or used here.
       - name: Unit tests, lint, release build
