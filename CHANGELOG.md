@@ -11,15 +11,23 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
-- **TrueHD Passthrough on this TV: refused** (2026-12-11, key 2979, English TrueHD 7.1): `AudioTrack init failed … Config(48000, 6396, 14, 765625) … Cannot create AudioTrack`, tunneled and untunneled. The A80J takes no TrueHD AudioTrack from an app, eARC and a Sonos Arc Ultra notwithstanding. The setting stays for other TVs. Not yet seen: the 1.5.13 fix (after the refusal the film continues as a transcode instead of "Can't play this file").
+- **Direct stream (1.5.14): the request works with the default parameters** (TV, 2026-12-11, key 2979, PMS decision `code=1001 video=copy hevc 3840x2160 audio=transcode eac3 ch=8 container=mkv`; played as `mode=directstream`, E-AC3 `ch=8 enc=6 passthrough=yes tunneling=yes`, HEVC 3840x2160; reached from a pick and from the audio fallback; a pick of the AC3 track returned to direct play). Still to check, `adb logcat -s ShelfPlayer`:
+  - a title whose start language is only an unplayable track starts in direct stream by itself; badges "4K HDR10 Audio converted by server"; the sound system names Dolby Digital Plus 7.1
+  - if the decision is not `video=copy`: `adb shell "setprop debug.shelf.ds '<k=v&k=v>'"` (read at each new session, a seek is enough; max 91 chars; clear with `''`), in this order: `maxVideoBitrate=200000`, `X-Plex-Client-Profile-Name=Chrome`, both, `videoQuality=99&maxVideoBitrate=200000`
+  - seek (new session at the target), pause over a minute (`direct stream ping ok`), Back (`direct stream stop`), standby and wake, next episode, resume position, Skip Credits (a session at the very end)
+  - a pick back to a directly playable track returns to direct play at the same position
+  - sidecar subtitles in sync after a start at an offset; subtitles embedded in the file are not offered in direct stream
+  - Dolby Vision titles play as HDR10 in direct stream (the server drops DV); a DV file without an HDR10 base layer is untested
+  - plain direct play and the 1080p HLS transcode unchanged
+- **TrueHD (also as Dolby MAT or IEC61937) cannot leave this TV from an app**, on firmware S136 and S158, Digital audio out Auto 1 and Auto 2, eARC on, Sonos Arc Ultra: an AudioTrack for encodings 14, 19 and 13 is refused ("Cannot create AudioTrack"), E-AC3 5.1/7.1, E-AC3-JOC and DTS-HD are accepted, PCM is stereo (probe run with `app_process`, 2026-12-11). The official Plex app plays such a track as server-made E-AC3 (Sonos: "Dolby Digital Plus 7.1"). TrueHD reaches the sound system only from a device on an HDMI input. The TrueHD Passthrough setting stays for other TVs; with it on here a TrueHD pick costs two refused attempts first.
+- **AAC 5.1 still plays as a stereo downmix** (1.5.10): the direct stream could carry it as E-AC3 5.1 instead.
 - **Eyeball 1.5.10-1.5.11 on the TV** (`adb logcat -s ShelfPlayer`; the downmix step itself is confirmed, see 1.5.11):
   - track panel names: "English (Full)" style for titled tracks, sidecar subtitles unchanged
   - the downmix level: centre and surrounds at -3 dB, scaled so it cannot clip, so it is quieter than a passthrough track
   - a second 5.1 AAC title in the same run: no `audio fallback` line, `ch=2` in its starttrace
   - a title whose audio the TV can neither decode nor pass through: `no playable audio track … transcode`, not a silent film; a file with no audio stream still plays
   - any transcode: badges show the real resolution ("HD  Converted by server"); Up lists every audio language, a pick logs `transcode audio stream=…` and plays it from the same position; the Plex dashboard shows the old session ending at the pick and at Back
-- **TrueHD (and Dolby MAT) cannot leave this TV from an app**, eARC on and a Sonos Arc Ultra on HDMI 3 notwithstanding: the HDMI output's profiles and the HDMI audio plug's encodings list AC3, E-AC3, E-AC3-JOC, AC4, DTS, DTS-HD and AAC, and PCM as stereo 48 kHz only (TV, 2026-12-11). Shelf hides such a track (the panel lists supported tracks only), so a film whose other languages are TrueHD offers one language. Wanted: the server converts only the audio to E-AC3 5.1 and copies the video.
-- **A transcode is still 1080p H.264** (40 Mbps cap, Plex's default profile for the client). Keeping the original video and converting only the audio needs a Plex client profile, which could not be tried without access to the server.
+- **The HLS transcode is still 1080p H.264** (40 Mbps cap, the server's Android profile). It is now the last resort after the direct stream.
 - **Eyeball 1.5.9 on the TV** (only the crash log and Home after a restart were checked):
   - fades: rows rising at power-on/wake, the title page's rise, the hero when focus moves across tiles (ModulateAlpha now: look for a progress bar or badge showing through its poster mid-fade, a hero line popping)
   - hero "x min left" right after leaving playback
@@ -81,6 +89,22 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.5.14] - 2026-12-11
+
+### Added
+- Direct stream: audio the TV cannot output (Dolby TrueHD, …) is converted by the Plex server to E-AC3 (up to 7.1) while the video is copied as it is, as the official Plex app does. One progressive MKV (`start.mkv`, Generic profile with an HEVC/H.264 + E-AC3/AC3 target); the server's decision is asked and logged first, and anything but a copied video falls back to the 1080p HLS transcode.
+  - The track panel lists such tracks as "… · converted"; a pick switches to the direct stream at the same position, a pick of a playable track returns to direct play.
+  - A title whose start language exists only as such a track starts in direct stream instead of another language.
+  - "No playable audio track" and the last step of the audio fallback try the direct stream before the HLS transcode.
+  - Seeks, wake and retries start a new server session at the target; a paused session is pinged every 60 s; leaving stops it.
+  - Badges: what plays plus "Audio converted by server".
+- `adb shell "setprop debug.shelf.ds '<k=v&k=v>'"` overrides the direct stream's request parameters without a rebuild.
+
+### Changed
+- `versionName 1.5.14` / `versionCode 23`.
+
+Verification: built, lint clean, installed. On the TV the server copied the video and converted TrueHD 7.1 to E-AC3 7.1 on the first request, and it played tunneled at 3840x2160 (see Open items for the rest). Commit: 86c46ed.
 
 ## [1.5.13] - 2026-12-11
 
