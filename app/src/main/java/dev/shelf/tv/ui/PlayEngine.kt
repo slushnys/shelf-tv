@@ -367,6 +367,8 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
             // Start at 1 s (Media3's own default): 2.5 s of a 60-80 Mbps remux is 20-25 MB, seconds of waiting
             // before the first picture. 5 s after a stall: shorter thresholds just re-stall a moment later on a slow link.
             .setBufferDurationsMs(30_000, 180_000, 1_000, 5_000)
+            // The last 10 s stay in memory (from their keyframe): a rewind of a step or two plays at once instead of loading again.
+            .setBackBuffer(10_000, /* retainBackBufferFromKeyframe = */ true)
             .setTargetBufferBytes(targetBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()

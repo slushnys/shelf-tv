@@ -118,9 +118,10 @@ private const val TAG = "ShelfPlayer"
  * Play after a pause of [RESUME_REWIND_AFTER_MS] or more starts [RESUME_REWIND_MS] earlier. While nothing plays the TV
  * sends the sound system nothing; a Sonos Arc Ultra on eARC then goes idle and, when the sound returns, reports volume 0
  * and ramps up over ~2.5 s (TV log 2026-12-11: after pauses of a minute and more, not after 29 s). The picture ran on
- * meanwhile, so the first words after Play were lost.
+ * meanwhile, so the first words after Play were lost. Shorter pauses keep the sound system awake: no jump back, which
+ * only looked like a skip. The jump back is a seek, which keeps the passthrough track (PlayEngine's KeepPassthroughAcrossSeeks).
  */
-private const val RESUME_REWIND_AFTER_MS = 30_000L
+private const val RESUME_REWIND_AFTER_MS = 60_000L
 private const val RESUME_REWIND_MS = 3_000L
 
 // Subtitle bottom padding, as a fraction of the screen height: clear of the controls' time row, and of the strip above it.
@@ -495,7 +496,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // tunneled video then waits for its first in-time frame (~2 s to picture). Once the stream's tracks are known (its period is
     // prepared: a seek's keyframe adjustment only applies then) one seek to the same position with PREVIOUS_SYNC starts at that
     // keyframe, inside what is buffered (a preload's too: it began at the same cue point). EXACT is set again in the same breath,
-    // so every later seek (scrubbing, the +-keys) is exact as before. The picture starts up to a few seconds before the saved position.
+    // for any other seek; scrubbing and the +-keys seek to a keyframe themselves (seekBy). The picture starts up to a few seconds
+    // before the saved position.
     DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
@@ -1554,7 +1556,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             if (target < baseOffset) {
                 player.setMediaItem(mediaItemFor(direct = false, startMs = target), 0L); player.prepare()
             } else player.seekTo(target - baseOffset)
-        } else player.seekTo(target)
+        } else {
+            // To the keyframe nearest the target, not the exact frame: tunneled video plays from the keyframe before an exact
+            // target while the sound waits for the picture to reach it, so the sound came 0.4-2 s after the picture (up to
+            // 4.3 s after the seek, TV log 2026-12-13). From the keyframe both start together, ~1 s after the seek.
+            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            player.seekTo(target)
+            player.setSeekParameters(SeekParameters.EXACT)
+        }
         pos.longValue = target
     }
 
@@ -1576,7 +1585,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     LaunchedEffect(player, epKey) {
         snapshotFlow { scrubTarget }.collectLatest { t ->
             if (t == null) return@collectLatest
-            delay(700)
+            delay(400)
             seekTo(t)
             scrubTarget = null
         }
