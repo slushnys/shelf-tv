@@ -97,6 +97,20 @@ Verification levels used below:
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
 
+## [1.6.3] - 2026-12-21
+
+### Fixed
+- Seeks in the direct stream could end in an endless spinner: Plex refused a new session's `start.mkv` with HTTP 400 about every other time when its decision was reused from the session before (1.6.0's "not asked again"), and the HLS fallback was refused too and retried forever. Since 1.6.2 a saved TrueHD pick starts in the direct stream, so this got common. Now every session asks its own decision (30-80 ms), the replaced session is stopped and awaited (≤1 s) before the next starts (`direct stream stop session=… key=…: replaced`), a refused start tries once more with a new session and then plays the best directly playable track of the same language (`…: refused twice, direct play with audio stream=…`), and a 4xx is never retried in a loop: the player shows "The server refused the request (HTTP n). Press OK to try again." (`playback refused http=… : not retried`; 5xx and timeouts retry as before). The end of a session being replaced no longer counts as the end of the title. TV, Dune Part Two: before, 3 of 6 seeks 400; after, 5 seeks 1-6 s apart, each with its own decision, 0 refused.
+- Crash after a track pick when the player did not report new tracks within 3 s (1.6.1 on the TV, 2026-12-21 18:16, "Player is accessed on the wrong thread" from `invokeOnCancellation` on kotlinx's DefaultExecutor): the wait's listener is removed in `finally` on the main thread.
+
+### Added
+- `scrub thumbnails key=… indexes=… count=…` at each start: `indexes=-` means Plex made no preview thumbnails for the file (Settings → Library → Generate video preview thumbnails), so the scrubber shows none. Dune Part Two had none.
+
+### Changed
+- `versionName 1.6.3` / `versionCode 29`.
+
+Verification: built, lint clean (0 errors), unit tests pass, installed; seeks checked on the TV over adb as above and eyeballed. The refused-twice fallback and the 4xx error screen were not provoked on the TV (no 400 left to provoke them with). Commit: cfdda89.
+
 ## [1.6.2] - 2026-12-21
 
 ### Fixed
