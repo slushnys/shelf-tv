@@ -104,6 +104,11 @@ class Prefs(context: Context) {
     fun saveTrackChoice(ownerKey: String, audioLang: String?, subLang: String?) =
         sp.edit().putString("tracks_$ownerKey", "${audioLang ?: ""}\t${subLang ?: ""}").apply()
 
+    /** Per show/movie: the audio track last picked explicitly (see AudioPick); null = none. Apart from [trackChoice], so older values stay readable. */
+    fun audioPick(ownerKey: String): AudioPick? = AudioPick.parse(sp.getString("audio_pick_$ownerKey", null))
+
+    fun saveAudioPick(ownerKey: String, pick: AudioPick) = sp.edit().putString("audio_pick_$ownerKey", pick.encode()).apply()
+
     /** Time of the newest crash already logged at startup (see CrashLog), so each is logged once. */
     var crashSeen: Long
         get() = sp.getLong("crash_seen", 0L)

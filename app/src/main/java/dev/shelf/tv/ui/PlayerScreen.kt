@@ -93,6 +93,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import dev.shelf.tv.data.AudioPick
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexStream
@@ -173,9 +174,11 @@ private class StartTrace : AnalyticsListener {
     var logged = false
     /** A line is already due (3 s after playing): one pending log per start. */
     var scheduled = false
+    /** The video surfaces the codec of this start has had: the one it was configured with, plus each the view created after (see PlayerScreen's surfaceReady). */
+    private var surfaceSets = 0
 
     fun reset() {
-        vdec = ""; vdecAt = -1; adec = ""; adecAt = -1; audioTrack = ""; trackAt = -1
+        vdec = ""; vdecAt = -1; surfaceSets = 0; adec = ""; adecAt = -1; audioTrack = ""; trackAt = -1
         audioStart = -1; firstFrame = -1; video = "-"; audio = "-"
         gateAt = -1; gateBy = "-"
         logged = false; scheduled = false
@@ -183,7 +186,10 @@ private class StartTrace : AnalyticsListener {
 
     override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
         vdec = "$decoderName+${initializationDurationMs}ms"; vdecAt = eventTime.realtimeMs
+        surfaceSets = 1
     }
+    /** The PlayerView's surface was created: a codec that already exists is moved onto it. */
+    fun onSurfaceCreated() { if (vdecAt >= 0) surfaceSets++ }
     override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
         adec = "$decoderName+${initializationDurationMs}ms"; adecAt = eventTime.realtimeMs
     }
@@ -219,7 +225,7 @@ private class StartTrace : AnalyticsListener {
             TAG,
             "starttrace kind=$kind key=$ratingKey vdec=${vdec.ifEmpty { "-" }}@${at(vdecAt)} adec=${adec.ifEmpty { "-" }}@${at(adecAt)} " +
                 "audioTrack=${audioTrack.ifEmpty { "-" }}@${at(trackAt)} audioPlayout=${at(audioStart)} firstFrame=${at(firstFrame)} " +
-                "picture=${at(gateAt)}:$gateBy video=$video audio=$audio",
+                "picture=${at(gateAt)}:$gateBy video=$video audio=$audio surfaceSets=${if (vdecAt >= 0) surfaceSets.toString() else "-"}",
         )
     }
 }
@@ -310,6 +316,10 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         StartTiming(if (pressed > 0L && sinceMs < 10_000L) pressed else android.os.SystemClock.elapsedRealtime(), "play")
     }
     val player = remember { engine.createPlayer() }
+    // Completes when the PlayerView's SurfaceView has its surface. A start must not prepare before: a preloaded source is ready
+    // to render at once, so its video codec would be configured with Media3's placeholder surface and moved to the real one
+    // later (a second setOutputSurface), and this TV's Dolby Vision mode only engages for the surface the codec was configured with.
+    val surfaceReady = remember { kotlinx.coroutines.CompletableDeferred<Unit>() }
 
     // "Play Transition" setting: the artwork cover (see CoverState); off = the old cut to black.
     val dissolve = remember { vm.prefs.playDissolve }
@@ -460,6 +470,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         transcoding = part == null
         timing.requestedAt = start
         keyframeStart[0] = if (part != null && start > 0L) start else -1L
+        // The first start only: the view's surface comes with its first layout, tens of ms (a timeout, so it can never hold a start).
+        if (!surfaceReady.isCompleted) kotlinx.coroutines.withTimeoutOrNull(1000) { surfaceReady.await() }
         player.prepare()
         timing.onPrepare()
         player.playWhenReady = true
@@ -836,6 +848,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         return selected?.takeIf { s -> norm(s.languageCode) == lang } ?: plexStreamFor(part, 2, f)
     }
 
+    /** The stream of [part] the user last picked for this show or movie (exact, else the same kind of track), or null. */
+    fun savedAudioPick(part: PlexPart): PlexStream? = vm.prefs.audioPick(it.titleOwnerKey)?.resolve(part.streams)
+
     /** The Plex stream of the audio direct play plays now when it decodes to multichannel PCM, else null. */
     fun selectedSurroundStream(tracks: Tracks, part: PlexPart): PlexStream? {
         for (g in tracks.groups) if (g.type == C.TRACK_TYPE_AUDIO) for (i in 0 until g.length) {
@@ -975,6 +990,23 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 // still plays as it is. At the start, the same for the language the title should start with when no track of it
                 // plays here (not another language).
                 val wanted = if (first || none) unplayableStartAudio(tracks, part) else null
+                // The track the user picked last (not only its language), at the start: one direct play cannot play goes to
+                // the direct stream, one it can play but did not select is selected. Only once, so a failed stream is not retried.
+                val pick = if (first) savedAudioPick(part) else null
+                val pickPlayable = pick != null && pick.id in playableAudio.orEmpty()
+                if (pick != null && pickPlayable && !none) {
+                    for (g in tracks.groups) if (g.type == C.TRACK_TYPE_AUDIO) for (i in 0 until g.length) {
+                        if (g.isTrackSupported(i) && plexStreamFor(part, 2, g.getTrackFormat(i))?.id == pick.id) {
+                            if (!g.isTrackSelected(i)) {
+                                Log.i(TAG, "start audio stream=${pick.id} saved pick selected here key=$epKey: override")
+                                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build()
+                                return
+                            }
+                        }
+                    }
+                }
+                val pickStream = pick?.takeIf { !pickPlayable }
                 when {
                     none && streamFailed -> {
                         Log.w(TAG, "no playable audio track key=$epKey: transcode")
@@ -983,7 +1015,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     none -> {
                         Log.w(TAG, "no playable audio track key=$epKey: direct stream")
                         player.stop()
-                        startDirectStream(wanted ?: convertedStream(), position())
+                        startDirectStream(pickStream ?: wanted ?: convertedStream(), position())
+                    }
+                    pickStream != null && !streamFailed -> {
+                        Log.i(TAG, "start audio stream=${pickStream.id} saved pick not playable here key=$epKey: direct stream")
+                        player.stop()
+                        startDirectStream(pickStream, position())
                     }
                     wanted != null && !streamFailed -> {
                         Log.i(TAG, "start audio lang=${wanted.languageCode ?: "-"} stream=${wanted.id} not playable here key=$epKey: direct stream")
@@ -1449,6 +1486,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             if (exiting || switching || loaded?.ratingKey != epKey) return@launch
             convertedAudio = s.id
             vm.prefs.saveTrackChoice(it.titleOwnerKey, s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }, savedSubtitleChoice(player))
+            vm.prefs.saveAudioPick(it.titleOwnerKey, AudioPick.of(s))
             // A stream whose multichannel PCM the TV refused goes to the direct stream first, with the downmix as the fallback.
             surroundMode = s.id in surroundIds && !engine.downmix
             surroundId = s.id.takeIf { surroundMode }
@@ -1510,7 +1548,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                             cont.invokeOnCancellation { player.removeListener(l) }
                         }
                     }
-                    rememberTracks(vm, it, player, scope)
+                    rememberTracks(vm, it, player, scope, audioPicked = !transcoding)
                 }
             }
             // While converting, the audio rows are the file's own streams (none listed: the player's, as before). When some
@@ -1736,6 +1774,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         setBottomPaddingFraction(SUBTITLES_NORMAL)
                     }
                     this.player = player
+                    // After the player's own callback (set above): the surface is already the player's output when this runs.
+                    (videoSurfaceView as? android.view.SurfaceView)?.holder?.let { h ->
+                        if (h.surface.isValid) surfaceReady.complete(Unit)
+                        h.addCallback(object : android.view.SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: android.view.SurfaceHolder) { timing.trace.onSurfaceCreated(); surfaceReady.complete(Unit) }
+                            override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                            override fun surfaceDestroyed(holder: android.view.SurfaceHolder) = Unit
+                        })
+                    }
                 }
             },
             // Parked: the (still tunneled, paused) video shrinks to a few pixels in one step, on
@@ -2298,9 +2345,10 @@ fun QualityBadges(badges: List<String>) {
 
 /**
  * Remember the chosen audio/subtitle languages for this show/movie (applies to its next
- * episodes too) and save the matching streams in Plex so other devices follow.
+ * episodes too; an audio track picked here also as the stream, see [audioPicked]) and save the matching streams in Plex
+ * so other devices follow.
  */
-private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer, scope: kotlinx.coroutines.CoroutineScope) {
+private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer, scope: kotlinx.coroutines.CoroutineScope, audioPicked: Boolean) {
     val params = player.trackSelectionParameters
     val subsOff = params.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
     var audio: androidx.media3.common.Format? = null
@@ -2313,7 +2361,13 @@ private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer
 
     val server = vm.server ?: return
     val part = item.media.firstOrNull()?.parts?.firstOrNull() ?: return
-    val audioId = audio?.let { f -> plexStreamFor(part, 2, f)?.id }
+    val audioStream = audio?.let { f -> plexStreamFor(part, 2, f) }
+    val audioId = audioStream?.id
+    // Only a track chosen in the panel (an audio override) is a pick: a subtitle pick must not save what Media3 chose by itself,
+    // and while converting the player's audio is the server's, not one of the file's streams.
+    if (audioPicked && audioStream != null && params.overrides.values.any { o -> o.type == C.TRACK_TYPE_AUDIO }) {
+        vm.prefs.saveAudioPick(item.titleOwnerKey, AudioPick.of(audioStream))
+    }
     val subId = if (subsOff) 0L else text?.let { f -> plexStreamFor(part, 3, f)?.id }
     scope.launch { val _ = runCatching { vm.plex.setStreams(server, part.id, audioId, subId) } }
 }
