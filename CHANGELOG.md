@@ -29,7 +29,6 @@ Verification levels used below:
   - seek (new session at the target), pause over a minute (`direct stream ping ok`), Back (`direct stream stop`), standby and wake, next episode, resume position, Skip Credits (a session at the very end)
   - a pick back to a directly playable track returns to direct play at the same position
   - sidecar subtitles in sync after a start at an offset (the file's embedded ones: see the 1.6.0 list)
-  - Dolby Vision titles play as HDR10 in direct stream (the server drops DV); a DV file without an HDR10 base layer is untested
   - plain direct play and the 1080p HLS transcode unchanged
 - **TrueHD (also as Dolby MAT or IEC61937) cannot leave this TV from an app**, on firmware S136 and S158, Digital audio out Auto 1 and Auto 2, eARC on, Sonos Arc Ultra: an AudioTrack for encodings 14, 19 and 13 is refused ("Cannot create AudioTrack"), E-AC3 5.1/7.1, E-AC3-JOC and DTS-HD are accepted, PCM is stereo (probe run with `app_process`, 2026-12-11). The official Plex app plays such a track as server-made E-AC3 (Sonos: "Dolby Digital Plus 7.1"). TrueHD reaches the sound system only from a device on an HDMI input. The TrueHD Passthrough setting stays for other TVs; with it on here a TrueHD pick costs two refused attempts first.
 - **Eyeball 1.5.10-1.5.11 on the TV** (`adb logcat -s ShelfPlayer`; the downmix step itself is confirmed, see 1.5.11):
@@ -97,6 +96,22 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.6.2] - 2026-12-21
+
+### Fixed
+- Dolby Vision was lost on every start that used the preload: the TV stayed out of Dolby Vision (picture modes only Custom etc., dark picture) and a track switch kept it so. The preloaded source let the video decoder start before PlayerView's surface existed, so it was configured with Media3's placeholder and moved to the real surface ~0.2 s later; this TV's Dolby Vision path only engages for the surface the decoder starts with. The first start now waits for the surface (at most 1 s, normally tens of ms) before `prepare()`. TV, Dune Part Two (`dvhe.07.06`): before, every `preload=hit` start logged two surface sets and no `onReceiveHdrSignal`; after, 3 preloaded and 1 non-preloaded starts, direct play and direct stream, each logged one surface set and `onReceiveHdrSignal signalType=3` (picture modes DV Vivid/Bright/Dark). `starttrace` ends with `surfaceSets=<n>`.
+- The audio track picked in the player was kept only as its language, so a title with TrueHD and AC3 in one language always started on the AC3 track. The exact pick is now saved per title (`audio_pick_<owner>`: the stream, else the same language, codec and channels for a show's next episode); a track the TV cannot play starts in the direct stream (`start audio stream=<id> saved pick not playable here key=<k>: direct stream`), a playable one is selected (`… saved pick selected here …: override`). TV: a TrueHD pick restarted as `mode=directstream` E-AC3 7.1.
+- Corrected: the direct stream keeps Dolby Vision (`video=copy`, the server's MKV still signals `dvhe.07.06`, the TV's DV decoder plays it). The note that the server drops DV was wrong.
+
+### Changed
+- `versionName 1.6.2` / `versionCode 28`.
+
+### Open
+- A HOME press and return during playback recreates the surface; the decoder moves to the new one (`surfaceSets` grows). Not checked whether Dolby Vision survives that.
+- Shelf 1.6.1 crashed once on the TV (2026-12-21 18:16, `kotlinx.coroutines.DefaultExecutor`, "Exception in invokeOnCancellation handler"). Not investigated.
+
+Verification: built, lint clean (0 errors), unit tests pass (10 new for the saved pick), installed; checked on the TV over adb as above, and eyeballed (playback tried several ways, Dolby Vision each time). Commit: 002719f.
 
 ## [1.6.1] - 2026-12-13
 
