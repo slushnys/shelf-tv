@@ -754,6 +754,22 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { val _ = runCatching { plex.stopTranscode(s, session) } }
     }
 
+    /**
+     * Stops a server transcode session and waits for the server's answer, at most [timeoutMs] (suspends, blocks nothing): the
+     * next session of the same title starts only after the old one is gone, so the two do not race on the server. Runs in the
+     * caller's coroutine: when that is cancelled the request is too (the caller stops the session again or leaves).
+     */
+    suspend fun stopTranscodeAndWait(session: String, timeoutMs: Long = 1000) {
+        val s = server ?: return
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { plex.stopTranscode(s, session) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A failed stop is no reason not to go on (the server drops an idle session by itself).
+        }
+    }
+
     /** Swap the running player for another title without stacking screens. */
     fun replacePlayer(next: PlexItem) {
         if (screen is Screen.Player) stack[stack.lastIndex] = Screen.Player(next.ratingKey)

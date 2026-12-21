@@ -394,11 +394,6 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var streamFailed by remember(epKey) { mutableStateOf(false) }
     /** A direct stream session on its way (decision, then start): replaced by the next one, cancelled on leaving. */
     var streamJob by remember(epKey) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    /**
-     * The last accepted decision and the request it answered ([decisionKey]): a seek asks the same stream choice again from
-     * another position, and the server's answer cannot differ, so it is not asked twice. Dropped when a start fails.
-     */
-    val decided = remember(epKey) { arrayOfNulls<Pair<String, StreamDecision>>(1) }
     /** A new session is loading while the player holds the last frame (paused): playback goes on when it is on the player. */
     val resumeAfterLoad = remember(epKey) { booleanArrayOf(false) }
     /**
@@ -550,6 +545,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     LaunchedEffect(epKey) {
         val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return@LaunchedEffect
         bif = vm.plex.scrubIndex(server, part)
+        // Plex makes them only with "Generate video preview thumbnails" on: say which, the scrubber shows none either way.
+        Log.i(TAG, "scrub thumbnails key=$epKey indexes=${part.indexes ?: "-"} count=${bif?.size ?: 0}")
     }
 
     // Network errors: retry the same stream (a Wi-Fi blip must not downgrade a 4K remux); when the retries run out the
@@ -557,6 +554,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // Anything else (decoder, format): fall back to a server transcode once if the TV can't play the file itself.
     var netRetries by remember(epKey) { mutableStateOf(0) }
     var netFailed by remember(epKey) { mutableStateOf(false) }
+    /** A direct stream session the server refused (4xx) was already started again with a fresh decision: the next refusal goes to direct play. */
+    var freshTried by remember(epKey) { mutableStateOf(false) }
     // Direct play whose audio output the TV refuses (won't open the AudioTrack, or stops taking its data): the picture is
     // fine, so the same stream starts again where it was with gentler audio, each step once per title. Multichannel PCM
     // (AAC 5.1/7.1) first goes to the server's conversion, the direct stream (E-AC3 5.1/7.1, video copied); only when that
@@ -575,7 +574,6 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var surroundId by remember(epKey) { mutableStateOf<Long?>(null) }
 
     fun fallBackToTranscode() {
-        decided[0] = null
         resumeAfterLoad[0] = false
         // From the direct stream: the HLS transcode is a session of its own, and the direct stream's ends.
         if (streaming) { vm.stopTranscode(session); session = UUID.randomUUID().toString() }
@@ -685,7 +683,6 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         streaming = false
         baseOffset = 0L
         surroundMode = false
-        decided[0] = null
         directAudio = s?.id // selected once direct play's tracks are known (onTracksChanged)
         carriedSub = null
         subResolved = false // a later direct stream starts from what direct play shows then
@@ -730,7 +727,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     /**
      * Starts a direct stream session at [atMs] converting Plex audio stream [s] (null: the server's selected one) and carrying
      * the embedded subtitle [wantedSub], if any: a new session, its decision, then the stream; the session it replaces ends
-     * once the new one is on the player. [saveSub]: a subtitle just picked, saved on the part like an audio pick is (the
+     * first (stop awaited, at most 1 s), then the new one goes on the player. [saveSub]: a subtitle just picked, saved on the part like an audio pick is (the
      * server takes the part's selected streams). Meanwhile whatever plays plays on, and [position] reads [atMs].
      */
     fun startDirectStream(s: PlexStream?, atMs: Long, saveSub: Long? = null) {
@@ -766,15 +763,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         "direct stream params key=$epKey at=${atMs}ms${if (hook.isNotEmpty()) " debug.shelf.ds=\"$hook\"" else ""}: " +
                             params.joinToString(" ") { (k, v) -> "$k=$v" } + " X-Plex-Token=redacted",
                     )
-                    val asked = decisionKey(params)
-                    val reused = decided[0]?.takeIf { c -> c.first == asked }?.second
-                    val answer = if (reused != null) Result.success(reused) else runCatching { vm.plex.streamDecision(server, params) }
+                    // Asked for every session, a seek's too: a start after a decision reused from the session before was
+                    // refused (HTTP 400) about every other time on the TV; with its own decision none was.
+                    val answer = runCatching { vm.plex.streamDecision(server, params) }
                     ensureActive()
                     if (exiting || switching || loaded?.ratingKey != epKey) return@launch
                     d = answer.getOrNull()
-                    if (d != null && d.status in 200..299) Log.i(TAG, "direct stream decision key=$epKey${if (reused != null) " (reused)" else ""} ${d.summary()}")
+                    if (d != null && d.status in 200..299) Log.i(TAG, "direct stream decision key=$epKey ${d.summary()}")
                     why = if (d != null) d.refusal(subtitleAsked = subId != null) else answer.exceptionOrNull().let { e -> "decision failed ${e?.javaClass?.simpleName}: ${e?.message}" }
-                    if (why == null && d != null) decided[0] = asked to d
                     if (why == null || subId == null) break
                     // Same stream without the subtitle (a new session: the old one may keep its decision).
                     Log.w(TAG, "direct stream subtitle stream=$subId refused key=$epKey: ${redact(why)}: without it")
@@ -790,7 +786,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     streamTarget = null
                     return@launch
                 }
-                val old = session.takeIf { transcoding }
+                // The session it replaces ends first, and the new one starts once the server has answered the stop (bounded):
+                // started together they raced on the server (400 on start.mkv, TV log 2026-12-21). The player still holds the
+                // old stream meanwhile (paused, last frame): an error from it is ignored (onPlayerError).
+                session.takeIf { transcoding }?.let { old ->
+                    Log.i(TAG, "direct stream stop session=$old key=$epKey: replaced")
+                    vm.stopTranscodeAndWait(old)
+                    ensureActive()
+                    if (exiting || switching || loaded?.ratingKey != epKey) return@launch
+                }
                 session = next
                 transcoding = true
                 streaming = true
@@ -820,7 +824,6 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 started = true
                 streamTarget = null
                 if (resumeAfterLoad[0]) { resumeAfterLoad[0] = false; player.playWhenReady = true }
-                old?.let { o -> vm.stopTranscode(o) }
                 Log.i(TAG, "direct stream start key=$epKey at=${atMs}ms session=$next audio stream=${s?.id ?: "-"} subtitle stream=${carriedSub ?: "-"}")
             } finally {
                 // Asked about but never started (replaced, refused, left): the server may still hold it.
@@ -872,18 +875,43 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) { if (playing) netRetries = 0 }
+            override fun onIsPlayingChanged(playing: Boolean) { if (playing) { netRetries = 0; freshTried = false } }
             override fun onPlayerError(e: PlaybackException) {
                 Log.w(TAG, "playback error ${e.errorCodeName}", e)
-                // The server refused the direct stream (an HTTP error on start.mkv, its one request): the HLS transcode.
+                // A session on its way replaces the stream on the player (its old session is being stopped): that stream's
+                // errors do not matter, the new one starts from the same target.
+                if (streaming && streamTarget != null) return
+                val status = generateSequence(e.cause) { c -> c.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+                // The server refused the direct stream (an HTTP error on start.mkv, its one request).
                 val refused = (e.cause as? HttpDataSource.InvalidResponseCodeException)
                     ?.takeIf { x -> streaming && x.dataSpec.uri.path?.endsWith("/start.mkv") == true }
                 if (refused != null) {
                     val body = redact(String(refused.responseBody).take(300).replace(Regex("\\s+"), " "))
-                    Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: ${if (surroundMode && !engine.downmix) "stereo downmix" else "transcode"}")
-                    streamUnavailable()
+                    val part = it.media.firstOrNull()?.parts?.firstOrNull()
+                    // The stereo downmix is the fallback of a surround pick (a stream the TV cannot play as it is): not this one.
+                    val bestAudio = bestPlayableAudio(part, playableAudio, convertedStream()).takeUnless { surroundMode && !engine.downmix }
+                    val fallback = if (surroundMode && !engine.downmix) "stereo downmix" else "transcode"
+                    when (startFailureStep(refused.responseCode, freshTried, bestAudio != null)) {
+                        StartFailureStep.FRESH_SESSION -> {
+                            Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: new session, fresh decision")
+                            freshTried = true
+                                                startDirectStream(convertedStream(), position())
+                        }
+                        StartFailureStep.DIRECT_PLAY -> {
+                            Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: refused twice, direct play with audio stream=${bestAudio?.id} codec=${bestAudio?.codec} ch=${bestAudio?.channels}")
+                            val resume = resumeAfterLoad[0]
+                            resumeAfterLoad[0] = false
+                            streamFailed = true // seeks stay in direct play from here: no flapping between the modes
+                            backToDirectPlay(bestAudio)
+                            if (resume) player.playWhenReady = true
+                        }
+                        StartFailureStep.SERVER_FALLBACK -> {
+                            Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: $fallback")
+                            streamUnavailable()
+                        }
+                    }
                 } else if (e.errorCode in 2000..2999) {
-                    if (netRetries < 4) {
+                    if (isRetryableNetworkError(e.errorCode, status) && netRetries < 4) {
                         netRetries++
                         scope.launch {
                             delay(1500L * netRetries)
@@ -893,7 +921,11 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         }
                     } else {
                         netFailed = true
-                        error = "Can't reach the server (${e.errorCodeName}). Press OK to try again."
+                        // A refusal (4xx) is the server's answer, not a lost connection: retrying it only buffers for ever.
+                        error = if (isRefusalStatus(status)) {
+                            Log.w(TAG, "playback refused http=$status code=${e.errorCodeName} key=$epKey mode=${playMode()}: not retried")
+                            "The server refused the request (HTTP $status). Press OK to try again."
+                        } else "Can't reach the server (${e.errorCodeName}). Press OK to try again."
                     }
                 } else if (!transcoding) {
                     val audioOut = e.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
@@ -1339,6 +1371,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
+                    // The old session of a seek is being stopped on purpose: its end is not the title's.
+                    if (streamTarget != null) return
                     // A direct stream ending a minute or more before the title does was cut off (its session ended): a new
                     // one from there, if it played on for a while since the last such restart (so a short file still ends).
                     if (streaming && duration() - position() > 60_000 && position() > earlyEndAt + 30_000) {
@@ -1536,17 +1570,21 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 panel = false
                 // currentTracks only reflects the new choice after ExoPlayer re-selects; wait for it.
                 scope.launch {
-                    kotlinx.coroutines.withTimeoutOrNull(3000) {
-                        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
-                            val l = object : Player.Listener {
-                                override fun onTracksChanged(tracks: Tracks) {
-                                    player.removeListener(this)
-                                    if (cont.isActive) cont.resumeWith(Result.success(Unit))
-                                }
+                    // The listener is removed in finally, on this (main) scope: an invokeOnCancellation handler runs on
+                    // the timeout's thread, and the player may only be touched on main (crashed 1.6.1 at the 3 s timeout).
+                    var l: Player.Listener? = null
+                    try {
+                        kotlinx.coroutines.withTimeoutOrNull(3000) {
+                            kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                                l = object : Player.Listener {
+                                    override fun onTracksChanged(tracks: Tracks) {
+                                        if (cont.isActive) cont.resumeWith(Result.success(Unit))
+                                    }
+                                }.also { x -> player.addListener(x) }
                             }
-                            player.addListener(l)
-                            cont.invokeOnCancellation { player.removeListener(l) }
                         }
+                    } finally {
+                        l?.let { x -> player.removeListener(x) }
                     }
                     rememberTracks(vm, it, player, scope, audioPicked = !transcoding)
                 }

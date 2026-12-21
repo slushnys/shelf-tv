@@ -61,13 +61,6 @@ internal fun directStreamBaseOffsetMs(atMs: Long, keepsTimestamps: Boolean): Lon
 internal fun titlePositionMs(streamTargetMs: Long?, baseOffsetMs: Long, playerPositionMs: Long): Long =
     streamTargetMs ?: (baseOffsetMs + playerPositionMs.coerceAtLeast(0))
 
-/** Parameters that name a stream choice: everything but where it starts and which session it is (a seek does not change the decision). */
-private val SESSION_PARAMS = setOf("offset", "session", "X-Plex-Session-Identifier")
-
-/** Two direct stream requests with the same key get the same decision from the server (see PlayerScreen.startDirectStream). */
-internal fun decisionKey(params: List<Pair<String, String>>): String =
-    params.filter { (k, _) -> k !in SESSION_PARAMS }.joinToString("&") { (k, v) -> "$k=$v" }
-
 /** Audio the decoder turns into multichannel PCM, which this TV's audio output refuses: it never passes through as it is. */
 private val PCM_DECODED_AUDIO = setOf(
     MimeTypes.AUDIO_AAC, "audio/mp4a-latm", MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_VORBIS, MimeTypes.AUDIO_RAW,
@@ -76,3 +69,46 @@ private val PCM_DECODED_AUDIO = setOf(
 /** True if playing [f] (an audio track of the file) hands the audio sink more than two channels of PCM. */
 internal fun decodesToMultichannelPcm(f: Format): Boolean =
     f.sampleMimeType in PCM_DECODED_AUDIO && f.channelCount > 2
+
+/**
+ * True for an HTTP status in which the server answered and refused (4xx): asking again gets the same answer, so it is no
+ * network blip. 408 and 429 ask for another try later and stay retryable.
+ */
+internal fun isRefusalStatus(status: Int?): Boolean = status != null && status in 400..499 && status != 408 && status != 429
+
+/**
+ * Whether a playback error is a network blip worth the same request again (Wi-Fi loss, a timeout, a 5xx): Media3's IO
+ * error codes (2000..2999), unless [httpStatus] (of the response behind it, if any) is a refusal ([isRefusalStatus]).
+ */
+internal fun isRetryableNetworkError(errorCode: Int, httpStatus: Int?): Boolean = errorCode in 2000..2999 && !isRefusalStatus(httpStatus)
+
+/** What follows a direct stream session whose start.mkv the server answered with an HTTP error. */
+internal enum class StartFailureStep {
+    /** A new session with a fresh decision, once the failed one is stopped (a 4xx the first time). */
+    FRESH_SESSION,
+    /** Direct play again at the same position, with the best audio track the TV plays as it is (a 4xx twice). */
+    DIRECT_PLAY,
+    /** The step the title was already on: the stereo downmix or the HLS transcode (not a 4xx, or no track to fall back to). */
+    SERVER_FALLBACK,
+}
+
+/** The step after a start failure with [httpStatus]; [freshTried]: the fresh session was already tried; [canDirectPlay]: a playable audio track exists. */
+internal fun startFailureStep(httpStatus: Int, freshTried: Boolean, canDirectPlay: Boolean): StartFailureStep = when {
+    !isRefusalStatus(httpStatus) -> StartFailureStep.SERVER_FALLBACK
+    !freshTried -> StartFailureStep.FRESH_SESSION
+    canDirectPlay -> StartFailureStep.DIRECT_PLAY
+    else -> StartFailureStep.SERVER_FALLBACK
+}
+
+/**
+ * The audio stream of [part] to direct play when the server's stream failed: among the streams in [playable] (the ones the TV
+ * plays as they are; null = not known yet, so none), the language of [like] (the stream that was being converted; no
+ * language: any), the most channels first, then the file's selected one, then the file's order. Null when there is none.
+ */
+internal fun bestPlayableAudio(part: PlexPart?, playable: Set<Long>?, like: PlexStream?): PlexStream? {
+    if (playable.isNullOrEmpty()) return null
+    val lang = normLanguage(like?.languageCode)
+    return part?.streams.orEmpty()
+        .filter { s -> s.streamType == 2 && s.id in playable && (lang == null || normLanguage(s.languageCode) == lang) }
+        .maxWithOrNull(compareBy<PlexStream>({ s -> s.channels ?: 0 }, { s -> s.selected }))
+}

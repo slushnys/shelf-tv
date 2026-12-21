@@ -50,14 +50,6 @@ class DirectStreamTest {
         add("X-Plex-Platform" to "Generic")
     }
 
-    @Test fun aSeekKeepsTheDecisionKeyButAChoiceChangesIt() {
-        val first = decisionKey(params("90", "s1", "5"))
-        assertEquals(first, decisionKey(params("3600", "s2", "5")))
-        assertNotEquals(first, decisionKey(params("90", "s1", "6"))) // another audio stream
-        assertNotEquals(first, decisionKey(params("90", "s1", "5", sub = "9"))) // a subtitle
-        assertFalse("session" in first || "offset" in first)
-    }
-
     // ---------- embedded subtitles ----------
 
     private val engEmbedded = PlexStream(id = 10, streamType = 3, codec = "srt", languageCode = "eng", selected = true)
@@ -118,5 +110,74 @@ class DirectStreamTest {
         assertFalse(decodesToMultichannelPcm(audioFormat(MimeTypes.AUDIO_AC3, 6)))
         assertFalse(decodesToMultichannelPcm(audioFormat(MimeTypes.AUDIO_TRUEHD, 8)))
         assertFalse(decodesToMultichannelPcm(Format.Builder().build()))
+    }
+
+    // ---------- start failures ----------
+
+    @Test fun aRefusalIsA4xxExceptTheOnesThatAskForAnotherTry() {
+        for (c in listOf(400, 401, 403, 404, 410, 499)) assertTrue("$c", isRefusalStatus(c))
+        for (c in listOf(408, 429, 500, 502, 503, 200, 301)) assertFalse("$c", isRefusalStatus(c))
+        assertFalse(isRefusalStatus(null))
+    }
+
+    @Test fun onlyNetworkBlipsAreRetried() {
+        val badStatus = 2004 // ERROR_CODE_IO_BAD_HTTP_STATUS
+        assertFalse(isRetryableNetworkError(badStatus, 400)) // the log of 2026-12-21: 400 on every retry
+        assertFalse(isRetryableNetworkError(badStatus, 404))
+        assertTrue(isRetryableNetworkError(badStatus, 503))
+        assertTrue(isRetryableNetworkError(badStatus, 408))
+        assertTrue(isRetryableNetworkError(2001, null)) // network connection failed
+        assertTrue(isRetryableNetworkError(2002, null)) // timeout
+        assertFalse(isRetryableNetworkError(4001, null)) // not an IO error at all
+        assertFalse(isRetryableNetworkError(3001, null))
+    }
+
+    @Test fun aRefusedStartIsStartedAgainOnceThenDirectPlayedThenFallsBackToTheServer() {
+        assertEquals(StartFailureStep.FRESH_SESSION, startFailureStep(400, freshTried = false, canDirectPlay = true))
+        assertEquals(StartFailureStep.FRESH_SESSION, startFailureStep(400, freshTried = false, canDirectPlay = false))
+        assertEquals(StartFailureStep.DIRECT_PLAY, startFailureStep(400, freshTried = true, canDirectPlay = true))
+        assertEquals(StartFailureStep.SERVER_FALLBACK, startFailureStep(400, freshTried = true, canDirectPlay = false))
+    }
+
+    @Test fun otherStartFailuresKeepTheServerFallback() {
+        for (fresh in listOf(false, true)) for (direct in listOf(false, true)) {
+            assertEquals(StartFailureStep.SERVER_FALLBACK, startFailureStep(500, fresh, direct))
+            assertEquals(StartFailureStep.SERVER_FALLBACK, startFailureStep(503, fresh, direct))
+        }
+    }
+
+    private fun audio(id: Long, codec: String, ch: Int, lang: String = "eng", selected: Boolean = false) =
+        PlexStream(id = id, streamType = 2, codec = codec, languageCode = lang, channels = ch, selected = selected)
+
+    private val dune = PlexPart(streams = listOf(
+        audio(19092, "truehd", 8, selected = true), // the saved pick: not playable here
+        audio(19093, "ac3", 6),
+        audio(19094, "ac3", 2),
+        audio(19095, "ac3", 6, lang = "rus"),
+        PlexStream(id = 20000, streamType = 3, codec = "srt", languageCode = "eng"),
+    ))
+
+    @Test fun theBestDirectPlayAudioIsTheSameLanguageWithMostChannels() {
+        val playable = setOf(19093L, 19094L, 19095L)
+        assertEquals(19093L, bestPlayableAudio(dune, playable, dune.streams[0])?.id) // TrueHD pick -> AC3 5.1, not stereo, not Russian
+        assertEquals(19095L, bestPlayableAudio(dune, playable, dune.streams[3])?.id)
+    }
+
+    @Test fun theBestDirectPlayAudioNeedsAPlayableTrackOfTheLanguage() {
+        assertNull(bestPlayableAudio(dune, setOf(19095L), dune.streams[0])) // only Russian plays
+        assertNull(bestPlayableAudio(dune, emptySet(), dune.streams[0]))
+        assertNull(bestPlayableAudio(dune, null, dune.streams[0])) // direct play's tracks not seen yet
+        assertNull(bestPlayableAudio(null, setOf(1L), null))
+        assertNull(bestPlayableAudio(dune, setOf(20000L), null)) // a subtitle stream is no audio
+    }
+
+    @Test fun equalChannelsPreferTheSelectedStreamThenTheFilesOrder() {
+        val part = PlexPart(streams = listOf(audio(1, "ac3", 6), audio(2, "eac3", 6, selected = true), audio(3, "ac3", 6)))
+        assertEquals(2L, bestPlayableAudio(part, setOf(1L, 2L, 3L), part.streams[0])?.id)
+        assertEquals(1L, bestPlayableAudio(part, setOf(1L, 3L), part.streams[0])?.id)
+    }
+
+    @Test fun withoutAReferenceStreamAnyLanguageCounts() {
+        assertEquals(19093L, bestPlayableAudio(dune, setOf(19093L, 19095L), null)?.id)
     }
 }
