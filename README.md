@@ -37,8 +37,8 @@ Captured from a Sony BRAVIA XR A80J over adb. No player shots: video shows up bl
 
 ## What you need
 
-- A **Plex Media Server** with at least one Movies or TV Shows library. Music, photos and live TV are not shown. Shelf has a type.
-- A **Plex account**. First launch shows a short code: type it in at [plex.tv/link](https://plex.tv/link) on your phone or computer. Nobody types a password with a TV remote, we are not monsters.
+- A **Plex Media Server** or a **Jellyfin server** with at least one Movies or TV Shows library. Music, photos and live TV are not shown. Shelf has a type.
+- A **Plex account** or a **Jellyfin user**. First launch looks for servers on your network, then shows a short code: type it in at [plex.tv/link](https://plex.tv/link) for Plex, or under Settings → Quick Connect in another Jellyfin app. Nobody types a password with a TV remote, we are not monsters.
 - A **supported TV** (see below), on the same network as your computer while you install.
 - A **computer** with `adb` (Android platform-tools) to install. Never heard of it? That is fine, the [AI install prompt](INSTALL_WITH_AI.md) sets it up for you.
 
@@ -92,7 +92,7 @@ For people who read the manual before assembling the furniture:
    - **disables the stock home-screen packages** it finds (Google TV's launcher, or the Android TV home and its recommendations), so that Shelf becomes the home app
    - makes the Shelf screensaver the TV's screensaver, and saves the old one for undo
    - presses HOME
-5. **Sign in.** Shelf shows a code. Enter it at [plex.tv/link](https://plex.tv/link), pick your server, and your library appears.
+5. **Sign in.** Pick the Plex or Jellyfin server Shelf finds, and it shows a code. Enter it at [plex.tv/link](https://plex.tv/link) (Plex) or in another Jellyfin app under Settings → Quick Connect (Jellyfin; user name and password work too), and your library appears. Settings → Media Server switches between the two later.
 
 On Windows, run the script in WSL or Git Bash, or run the same `adb` commands by hand. [`INSTALL_WITH_AI.md`](INSTALL_WITH_AI.md) lists them.
 

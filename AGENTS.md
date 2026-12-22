@@ -1,7 +1,7 @@
 # Shelf: guide for agents
 
 Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compose for TV. It:
-- shows a Plex library (hero, Up Next, apps row, Recently Added, Movies/TV grids, detail pages)
+- shows a Plex or Jellyfin library (hero, Up Next, apps row, Recently Added, Movies/TV grids, detail pages)
 - plays titles with Media3
 - launches TV apps and HDMI inputs
 - provides a screensaver (`ShelfDream`)
@@ -14,6 +14,10 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - Unit tests: `./gradlew :app:testDebugUnitTest` (JVM, JUnit 4, `app/src/test`) cover the pure logic (request building and the `debug.shelf.ds` hook, the decision parser, the stereo downmix, track names, stream offsets). Lint: `./gradlew :app:lintRelease` (no `"level": "error"` in `app/build/reports/lint-results-release.sarif`). `.github/workflows/ci.yml` runs both and the release build. Everything else, the player and the UI, is verified by building plus checking on the TV. To check whether the TV has crashed:
   - crash log: `adb -s <ip>:5555 logcat -b crash -d`
   - screen: `adb exec-out screencap -p`. Video planes show as black, and so does a TV in standby (`dumpsys power | grep mWakefulness`).
+- Test hooks, set over adb as system properties and read through getprop (`data/DebugProps.kt`); unset, they change nothing:
+  - `adb shell "setprop debug.shelf.ds 'k=v&k=v'"`: replaces, adds or (empty value) removes direct stream parameters; read at each new session.
+  - `adb shell setprop debug.shelf.noaudio 1`: **silent testing.** Every player Shelf builds (the film's, a background trailer's) has its audio track type off, so no audio output is opened at all (a muted TV still passes a bitstream to the sound system). Read at the app's start and whenever Shelf comes to the foreground: set it, restart Shelf or press HOME, and check `adb logcat -s Shelf` for `debug.shelf.noaudio=1: every player is built without audio` before the first play (each player then logs `player without audio`). Without an audio track Media3 does not tunnel the video, and the `audioTrack`/passthrough lines stay empty. Clear with `setprop debug.shelf.noaudio ''`.
+- Tests on the TV change the server's user data (a title's saved position, play count, last played). Note the title's `UserData` before and put it back after (`POST /UserItems/<id>/UserData?userId=<user>` on Jellyfin).
 
 ## Code map (`app/src/main/java/dev/shelf/tv/`)
 
@@ -31,9 +35,11 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/Scrolling.kt` | BringIntoView springs, `Glide` easing |
 | `ui/Motion.kt` | sheen effect, `fadeWithoutBuffer`, `FadeVisibility`, list-item fade-in (`rememberAddedKeys`, `fadeInIfAdded`) |
 | `plex/` | PlexClient (API, URLs), models, `ParallelHttpDataSource` (multi-connection direct play), BIF scrub thumbnails |
+| `server/` | `MediaClient` (what the app asks of either server; PlexClient and JellyfinClient implement it), LAN discovery, `CrossServer` (a Jellyfin title's copy on Plex) |
+| `jellyfin/` | JellyfinClient (API, URLs, direct stream, trickplay) and the mapping of its items into the app's models (every id prefixed `jf:`) |
 | `net/Http.kt` | the single shared OkHttpClient. Derive variants with `newBuilder()`. |
 | `ShelfApp.kt` | Application: Coil ImageLoader and the package watcher |
-| `data/` | Prefs, and `HomeCache` (the `home.json` snapshot of Home) |
+| `data/` | Prefs, `HomeCache` (the `home.json` snapshot of Home; Jellyfin's is `home-jellyfin.json`), and `DebugProps` (the adb test hooks) |
 
 ## Target device (verified over adb)
 - Sony BRAVIA XR A80J (Google TV), Android 12. It reports the model "BRAVIA 4K VH2". It is the only TV Shelf is tested on.

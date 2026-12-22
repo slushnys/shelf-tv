@@ -14,8 +14,31 @@ import dev.shelf.tv.apps.TvApp
 import dev.shelf.tv.data.Prefs
 import dev.shelf.tv.plex.PlexClient
 import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexSection
 import dev.shelf.tv.plex.PlexServer
+import dev.shelf.tv.jellyfin.JellyfinClient
+import dev.shelf.tv.server.Discovery
+import dev.shelf.tv.server.DiscoveryChoice
+import dev.shelf.tv.server.FoundServer
+import dev.shelf.tv.server.MediaClient
+import dev.shelf.tv.server.ServerKind
+import dev.shelf.tv.server.StreamSelection
+import dev.shelf.tv.server.discoveryChoice
+import dev.shelf.tv.server.externalIds
+import dev.shelf.tv.server.isJellyfin
+import dev.shelf.tv.server.needsPlexForSurround
+import dev.shelf.tv.server.safeError
+import dev.shelf.tv.server.sameAddress
+import dev.shelf.tv.server.sameCodecName
+import dev.shelf.tv.server.sameEpisode
+import dev.shelf.tv.server.sameTitle
+import dev.shelf.tv.server.selectionChange
+import dev.shelf.tv.server.selectionOf
+import dev.shelf.tv.server.selectionRestore
+import dev.shelf.tv.server.twinCandidates
+import dev.shelf.tv.server.twinMediaIndex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -34,6 +57,9 @@ sealed interface Screen {
     data object Settings : Screen
     data object ManageApps : Screen
     data object Search : Screen
+    /** The servers found on the LAN, and the way to the other kind's sign-in (first run, Settings). */
+    data object ServerPick : Screen
+    data object JellyfinLogin : Screen
     data class Player(val ratingKey: String, val fromStart: Boolean = false) : Screen
 }
 
@@ -48,6 +74,19 @@ sealed interface PlexState {
 
 data class LibraryShelf(val section: PlexSection, val items: List<PlexItem>)
 
+/** The Jellyfin sign-in screen's steps. */
+sealed interface JellyfinSignIn {
+    /** The address field; [error] says why the last address did not answer. */
+    data class Address(val error: String? = null) : JellyfinSignIn
+    data object Checking : JellyfinSignIn
+    /**
+     * A server answered at [baseUrl]: Quick Connect's [code] to approve in another Jellyfin app (null while it is asked
+     * for, or when the server has Quick Connect off: [quickConnect]), and user name and password beside it.
+     */
+    data class Server(val baseUrl: String, val name: String, val quickConnect: Boolean, val code: String? = null, val error: String? = null) : JellyfinSignIn
+    data object SigningIn : JellyfinSignIn
+}
+
 
 /** Hold-OK menu entry. */
 data class MenuAction(val label: String, val run: () -> Unit)
@@ -55,8 +94,20 @@ data class MenuAction(val label: String, val run: () -> Unit)
 class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
     val plex = PlexClient(prefs.clientId)
+    val jellyfin = JellyfinClient(prefs.clientId, dev.shelf.tv.BuildConfig.VERSION_NAME, android.os.Build.MODEL ?: "Android TV")
+
+    /** The client of [s]'s kind: every library, art and playback call goes through it (see MediaClient). */
+    fun clientFor(s: PlexServer): MediaClient = if (s.isJellyfin) jellyfin else plex
+
     val apps = AppsRepo(app)
-    private val cache = dev.shelf.tv.data.HomeCache(app)
+    private val plexCache = dev.shelf.tv.data.HomeCache(app, ServerKind.PLEX)
+    private val jellyfinCache = dev.shelf.tv.data.HomeCache(app, ServerKind.JELLYFIN)
+    private fun cacheFor(kind: String) = if (kind == ServerKind.JELLYFIN) jellyfinCache else plexCache
+    /** The active server kind's Home snapshot. */
+    private val cache get() = cacheFor(prefs.activeBackend)
+
+    /** The active server kind has a sign-in: the Plex account's token, or a Jellyfin login. */
+    private fun signedIn(): Boolean = if (prefs.activeBackend == ServerKind.JELLYFIN) prefs.jellyfin != null else prefs.plexToken != null
 
     // navigation: simple back stack
     val stack = mutableStateListOf<Screen>(Screen.Home)
@@ -69,6 +120,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         while (stack.size > 1) stack.removeAt(stack.lastIndex)
         focus.enter(screen)
     }
+    /** [s] in place of the top screen (Back skips the one replaced). Entered like a pushed one: its default tile takes focus. */
+    private fun replaceTop(s: Screen) { stack[stack.lastIndex] = s; focus.enter(s) }
 
     var plexState by mutableStateOf<PlexState>(PlexState.Unknown); private set
     var servers by mutableStateOf<List<PlexServer>>(emptyList()); private set
@@ -156,8 +209,19 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (playableCache.size >= 4) playableCache.entries.minByOrNull { it.value.at }?.let { playableCache.remove(it.key) }
         playableCache[item.ratingKey] = PrefetchedPlayable(
             android.os.SystemClock.elapsedRealtime(), dataVersion,
-            viewModelScope.async { runCatchingIo { plex.playable(s, item.ratingKey) } },
+            viewModelScope.async { runCatchingIo { clientFor(s).playable(s, item.ratingKey) } },
         )
+    }
+
+    /**
+     * With "7.1 from Plex" on: [item]'s copy on Plex is looked up ahead (a title page, the next episode), once its prefetched
+     * metadata says it has a track for it, so Play rarely waits for the lookup (the player waits a few seconds at most).
+     */
+    fun prefetchPlexTwin(item: PlexItem) {
+        val s = server ?: return
+        if (!s.isJellyfin || !prefs.surroundFromPlex || prefs.plexToken == null || twins.containsKey(item.ratingKey)) return
+        val pending = playableCache[item.ratingKey]?.takeIf { p -> p.fresh() }?.result ?: return
+        viewModelScope.launch { pending.await()?.takeIf { p -> wantsPlexTwin(p) }?.let { p -> plexTwin(p) } }
     }
 
     /** True while a fresh prefetch of [ratingKey] is waiting for [playable] (the player's start timing logs it). */
@@ -171,7 +235,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = server ?: return null
         val hit = playableCache.remove(ratingKey)
         if (hit != null && hit.fresh()) hit.result.await()?.let { return it }
-        return plex.playable(s, ratingKey)
+        return clientFor(s).playable(s, ratingKey)
     }
 
     // ---------------- playback engine and preload ----------------
@@ -195,7 +259,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onForeground(on: Boolean) {
         foreground = on
-        if (!on) engine?.drop()
+        if (!on) engine?.drop() else viewModelScope.launch { dev.shelf.tv.data.DebugProps.refresh() }
     }
 
     /**
@@ -214,13 +278,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun preload(owner: String, target: PlexItem, stillWanted: () -> Boolean) {
-        if (!prefs.preload || prefs.playWithPlexApp || !foreground || !stillWanted()) return
         val s = server ?: return
+        if (!prefs.preload || (prefs.playWithPlexApp && !s.isJellyfin) || !foreground || !stillWanted()) return
         // Same metadata (not consumed) and same start the player will use: it takes the prefetch afterwards.
         prefetchPlayable(target)
         val item = playableCache[target.ratingKey]?.takeIf { it.fresh() }?.result?.await() ?: return
         val part = item.media.firstOrNull()?.parts?.firstOrNull() ?: return
-        val mediaItem = directMediaItem(plex, s, part)
+        val mediaItem = directMediaItem(clientFor(s), s, part)
         val e = withContext(Dispatchers.Default) { playEngine() } // the first build probes the codecs: not on the main thread
         if (!stillWanted() || !foreground) return // moved on meanwhile
         e.preload(owner, item, mediaItem, item.viewOffset ?: 0L)
@@ -339,18 +403,19 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Paint the last known home immediately; the network refresh replaces it moments later. */
     private fun restoreSnapshot() {
-        if (prefs.plexToken == null || !cache.exists()) return
+        if (!signedIn() || !cache.exists()) return
+        val file = cache
         restoringSnapshot = true
         viewModelScope.launch {
             try {
                 // Reading and decoding the file is the slow part: keep it off the main thread.
                 val snap = withContext(kotlinx.coroutines.Dispatchers.IO) {
                     // A start that follows a crash seconds after launch may be crashing on the cached Home: drop it, rebuild from the network.
-                    if (dev.shelf.tv.data.CrashLog.previousRunCrashedEarly()) { cache.clear(); null } else cache.load()
+                    if (dev.shelf.tv.data.CrashLog.previousRunCrashedEarly()) { file.clear(); null } else file.load()
                 }
                 val s = snap?.server ?: return@launch
-                // A connect/sign-out that finished meanwhile knows better than the file.
-                if (plexState is PlexState.Ready || prefs.plexToken == null) return@launch
+                // A connect/sign-out that finished meanwhile knows better than the file (or a switch to the other server kind).
+                if (plexState is PlexState.Ready || !signedIn() || s.kind != prefs.activeBackend) return@launch
                 savedSnapshot = snap
                 continueWatching = snap.continueWatching
                 recent = snap.recent.map { LibraryShelf(it.section, it.items) }
@@ -368,8 +433,28 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- plex auth ----------------
 
+    /**
+     * Debug builds: sign in to the Jellyfin server at [url] with [token] (a user's token, or an API key: then [userId], or the
+     * server's first administrator) and make it the active server, skipping the sign-in screen.
+     */
+    fun debugConnectJellyfin(url: String, token: String, userId: String?) {
+        val base = dev.shelf.tv.jellyfin.normalizeJellyfinAddress(url) ?: return
+        viewModelScope.launch {
+            try {
+                val info = jellyfin.publicInfo(base)
+                val user = userId ?: jellyfin.firstAdminId(base, token) ?: return@launch
+                finishJellyfinSignIn(base, info.id, info.serverName, token, user, null)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "debug jellyfin sign-in: ${safeError(e)}")
+            }
+        }
+    }
+
     /** Debug builds: point straight at a server, skipping plex.tv (used for UI testing). */
     fun debugConnect(url: String, token: String) {
+        prefs.backend = ServerKind.PLEX
         cancelReconnect(); connectJob?.cancel()
         prefs.plexToken = token
         servers = listOf(PlexServer("debug", "Debug Server", url.trimEnd('/'), token))
@@ -401,7 +486,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun onNetworkAvailable() {
-        if (prefs.plexToken == null) return
+        if (!signedIn()) return
         // The callback also fires for the network already up when it is registered: that connect is under way.
         if (System.currentTimeMillis() - lastDiscovery < 3_000) return
         if (plexState is PlexState.Ready && retryJob?.isActive != true && !refreshFailed) refresh() else connect()
@@ -416,7 +501,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             delay(wait)
             // Screensaver, standby, another app: wait until the TV is in use again instead of polling plex.tv all night.
             snapshotFlow { foreground }.first { it }
-            if (prefs.plexToken != null) startConnect(quiet = true)
+            if (signedIn()) startConnect(quiet = true)
         }
     }
 
@@ -432,10 +517,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** [quiet]: an automatic retry, which leaves the visible state (an error with its Retry button) alone until it has an answer. */
     private fun startConnect(quiet: Boolean) {
+        if (prefs.activeBackend == ServerKind.JELLYFIN) { startJellyfinConnect(quiet); return }
         val token = prefs.plexToken
         if (token == null) {
             plexState = PlexState.SignedOut
-            if (!prefs.plexSkipped) push(Screen.Login)
+            // First run: the servers on the LAN first, so the user can pick Jellyfin or Plex (an install from before signs in to Plex as it did).
+            if (!prefs.plexSkipped && screen != Screen.Login && screen != Screen.ServerPick) push(if (prefs.backend == null) Screen.ServerPick else Screen.Login)
             return
         }
         if (!quiet && plexState !is PlexState.Ready) plexState = PlexState.Connecting
@@ -465,17 +552,60 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 if (!isActive) return@launch // superseded by a newer connect
-                Log.w(TAG, "connect", e)
+                // The kind only: a decoder's message would quote plex.tv's resources answer, every server's token in it.
+                Log.w(TAG, "connect: ${safeError(e)}")
                 if (e is dev.shelf.tv.plex.PlexHttpException && e.code == 401) {
                     // Token revoked or expired: ask to link again.
                     cancelReconnect()
                     prefs.signOut()
                     cache.clear()
                     savedSnapshot = null
+                    playableCache.clear()
+                    clearSignInCaches()
                     plexState = PlexState.SignedOut
                     push(Screen.Login)
                 } else {
-                    if (plexState !is PlexState.Ready) plexState = PlexState.Error(e.message ?: "Could not reach Plex")
+                    if (plexState !is PlexState.Ready) plexState = PlexState.Error("Could not reach Plex (${safeError(e)})")
+                    scheduleReconnect()
+                }
+            }
+        }
+    }
+
+    /** The saved Jellyfin sign-in, checked once (an invalid token signs out), then the server is selected as a Plex one is. */
+    private fun startJellyfinConnect(quiet: Boolean) {
+        val login = prefs.jellyfin
+        if (login == null) {
+            plexState = PlexState.SignedOut
+            if (!prefs.plexSkipped && screen != Screen.JellyfinLogin && screen != Screen.ServerPick) push(Screen.JellyfinLogin)
+            return
+        }
+        val s = JellyfinClient.server(login.url, login.serverId, login.name, login.token, login.userId)
+        if (!quiet && plexState !is PlexState.Ready) plexState = PlexState.Connecting
+        connectJob?.cancel()
+        lastDiscovery = System.currentTimeMillis()
+        connectJob = viewModelScope.launch {
+            try {
+                jellyfin.validate(s)
+                servers = listOf(s)
+                if (s != server) selectServer(s) else if (refreshFailed) refresh(force = true)
+                cancelReconnect()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isActive) return@launch
+                Log.w(TAG, "connect jellyfin: ${safeError(e)}")
+                if (e is dev.shelf.tv.plex.PlexHttpException && e.code == 401) {
+                    cancelReconnect()
+                    prefs.jellyfin = null
+                    cache.clear()
+                    savedSnapshot = null
+                    playableCache.clear()
+                    clearSignInCaches()
+                    plexState = PlexState.SignedOut
+                    push(Screen.JellyfinLogin)
+                } else {
+                    if (plexState !is PlexState.Ready) plexState = PlexState.Error("Could not reach Jellyfin (${safeError(e)})")
                     scheduleReconnect()
                 }
             }
@@ -484,12 +614,188 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retry() = connect()
 
+    // ---------------- server choice ----------------
+
+    /** The servers the LAN scan found (see Discovery); null while it runs. */
+    var discovered by mutableStateOf<List<FoundServer>?>(null); private set
+    private var scanJob: Job? = null
+    private var pickJob: Job? = null
+
+    /** Scans the LAN for Plex and Jellyfin servers. At the first run ([firstRun]) a single server found is taken as the choice at once. */
+    fun scanServers(firstRun: Boolean) {
+        // One scan at a time: the one before is cancelled and waited for (its probes in flight end within their timeouts),
+        // so two never compete for the network and the CPU (Search Again while the screen's own scan runs).
+        val before = scanJob
+        before?.cancel()
+        discovered = null
+        scanJob = viewModelScope.launch {
+            before?.join()
+            val found = runCatchingIo { Discovery.scan() } ?: emptyList()
+            discovered = found
+            val only = discoveryChoice(found) as? DiscoveryChoice.Only
+            if (firstRun && only != null && screen == Screen.ServerPick) pickFound(only.server)
+        }
+    }
+
+    /** True at the first run: no server kind was ever chosen and nothing is signed in. */
+    val firstRun: Boolean get() = prefs.backend == null && prefs.plexToken == null
+
+    /**
+     * A server from the scan: its sign-in, or, when already signed in to it, straight to it. Signed in to it at another
+     * address (the server moved: a new DHCP lease) and the saved address no longer answers as that server: its sign-in at
+     * the address found, since a token only ever goes to the address it was issued for.
+     */
+    fun pickFound(f: FoundServer) {
+        if (f.kind == ServerKind.JELLYFIN) {
+            val login = prefs.jellyfin?.takeIf { l -> l.serverId == f.id }
+            prefs.jellyfinAddress = f.address
+            pickJob?.cancel()
+            pickJob = viewModelScope.launch {
+                val useSaved = login != null && (sameAddress(login.url, f.address) ||
+                    runCatchingIo { jellyfin.publicInfo(login.url) }?.id == login.serverId)
+                if (screen != Screen.ServerPick && screen != Screen.JellyfinLogin) return@launch // left meanwhile
+                if (useSaved) { leaveServerScreens(); useBackend(ServerKind.JELLYFIN); return@launch }
+                if (login != null) Log.i(TAG, "jellyfin server found at another address than the sign-in's, which does not answer: sign-in there")
+                jfSignIn = JellyfinSignIn.Address()
+                if (screen == Screen.ServerPick) replaceTop(Screen.JellyfinLogin) else if (screen != Screen.JellyfinLogin) push(Screen.JellyfinLogin)
+                jellyfinConnectTo(f.address)
+            }
+        } else {
+            prefs.serverId = f.id // the server picked is the one chosen once the account is linked (and whenever it answers)
+            leaveServerScreens()
+            useBackend(ServerKind.PLEX)
+        }
+    }
+
+    /** Plex by its account (plex.tv/link), whatever the scan found. */
+    fun usePlexAccount() { leaveServerScreens(); useBackend(ServerKind.PLEX) }
+
+    /** The Jellyfin sign-in with an address to type. */
+    fun typeJellyfinAddress() {
+        jfSignIn = JellyfinSignIn.Address()
+        if (screen == Screen.ServerPick) replaceTop(Screen.JellyfinLogin) else push(Screen.JellyfinLogin)
+    }
+
+    private fun leaveServerScreens() {
+        while (screen == Screen.ServerPick || screen == Screen.JellyfinLogin || screen == Screen.Login) if (!back()) break
+    }
+
+    /**
+     * Makes [kind] the server Shelf shows. The other kind's Home goes, its sign-in stays (switching back needs none); with
+     * no sign-in for [kind] its sign-in screen opens (connect). [force]: connect again even if [kind] is showing already.
+     */
+    fun useBackend(kind: String, force: Boolean = false) {
+        val same = prefs.backend == kind
+        prefs.backend = kind
+        if (kind == ServerKind.PLEX) prefs.plexSkipped = false
+        if (!force && same && plexState is PlexState.Ready && server?.kind == kind) return
+        cancelReconnect(); connectJob?.cancel(); refreshJob?.cancel(); liveRefreshJob?.cancel(); linkJob?.cancel()
+        refreshFailed = false
+        socket?.cancel(); socket = null; socketServerId = null
+        savedSnapshot = null
+        continueWatching = emptyList(); recent = emptyList(); sections = emptyList(); servers = emptyList()
+        libraryCache.clear(); libraryLoads.clear(); playableCache.clear()
+        clearSignInCaches()
+        spotlight = null
+        engine?.drop()
+        plexState = PlexState.Unknown
+        connect()
+    }
+
+    // ---------------- jellyfin sign-in ----------------
+
+    var jfSignIn by mutableStateOf<JellyfinSignIn>(JellyfinSignIn.Address()); private set
+    private var jfJob: Job? = null
+
+    /** Asks the server at [typed] who it is, then starts Quick Connect when the server has it on. */
+    fun jellyfinConnectTo(typed: String) {
+        val base = dev.shelf.tv.jellyfin.normalizeJellyfinAddress(typed)
+        if (base == null) { jfSignIn = JellyfinSignIn.Address("Enter the server's address"); return }
+        jfJob?.cancel()
+        jfSignIn = JellyfinSignIn.Checking
+        jfJob = viewModelScope.launch {
+            val info = try {
+                jellyfin.publicInfo(base)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "jellyfin probe $base: ${safeError(e)}")
+                jfSignIn = JellyfinSignIn.Address("No Jellyfin server answered at ${base.substringAfter("://")}")
+                return@launch
+            }
+            prefs.jellyfinAddress = base
+            val qc = jellyfin.quickConnectEnabled(base)
+            var state = JellyfinSignIn.Server(base, info.serverName.ifBlank { "Jellyfin" }, qc)
+            jfSignIn = state
+            if (!qc) return@launch
+            try {
+                var started = System.currentTimeMillis()
+                var request = jellyfin.quickConnectInitiate(base)
+                state = state.copy(code = request.code); jfSignIn = state
+                while (isActive) {
+                    delay(2000)
+                    // A code lasts a few minutes on the server: a fresh one before it runs out.
+                    if (System.currentTimeMillis() - started > 4 * 60_000) {
+                        request = jellyfin.quickConnectInitiate(base); started = System.currentTimeMillis()
+                        state = state.copy(code = request.code); jfSignIn = state
+                    }
+                    val checked = runCatching { jellyfin.quickConnectState(base, request.secret) }.getOrNull() ?: continue
+                    if (checked.authenticated) {
+                        jfSignIn = JellyfinSignIn.SigningIn
+                        val auth = jellyfin.authenticateQuickConnect(base, request.secret)
+                        finishJellyfinSignIn(base, auth.serverId.ifBlank { info.id }, state.name, auth.accessToken, auth.user.id, auth.user.name)
+                        break
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "jellyfin quick connect: ${safeError(e)}")
+                jfSignIn = state.copy(quickConnect = false, code = null, error = "Quick Connect failed: sign in with your user name and password")
+            }
+        }
+    }
+
+    /** Signs in with [user] and [password] on the server the screen shows. */
+    fun jellyfinPassword(user: String, password: String) {
+        val at = jfSignIn as? JellyfinSignIn.Server ?: return
+        if (user.isBlank()) { jfSignIn = at.copy(error = "Enter your user name"); return }
+        jfJob?.cancel()
+        jfSignIn = JellyfinSignIn.SigningIn
+        jfJob = viewModelScope.launch {
+            try {
+                val auth = jellyfin.authenticateByName(at.baseUrl, user.trim(), password)
+                finishJellyfinSignIn(at.baseUrl, auth.serverId, at.name, auth.accessToken, auth.user.id, auth.user.name)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "jellyfin sign-in: ${safeError(e)}")
+                val wrong = e is dev.shelf.tv.plex.PlexHttpException && e.code == 401
+                jfSignIn = at.copy(quickConnect = false, code = null, error = if (wrong) "Wrong user name or password" else "Could not sign in (${safeError(e)})")
+            }
+        }
+    }
+
+    /** Leaving the sign-in screen: Quick Connect stops asking. */
+    fun stopJellyfinSignIn() {
+        jfJob?.cancel()
+        if (jfSignIn !is JellyfinSignIn.Address) jfSignIn = JellyfinSignIn.Address()
+    }
+
+    private fun finishJellyfinSignIn(base: String, serverId: String, name: String, token: String, userId: String, userName: String?) {
+        prefs.jellyfin = dev.shelf.tv.data.JellyfinLogin(base, token, userId, serverId, name, userName)
+        jfSignIn = JellyfinSignIn.Address()
+        leaveServerScreens()
+        useBackend(ServerKind.JELLYFIN, force = true) // a new sign-in: connect with it even if Jellyfin was showing
+
+    }
+
     /**
      * [persist] = false uses [s] for this session only: a stand-in while the saved server is unreachable must not
      * replace the saved choice. Only an explicit pick (Settings) or the first link saves it.
      */
     fun selectServer(s: PlexServer, persist: Boolean = true) {
-        if (persist) prefs.serverId = s.id
+        if (persist && !s.isJellyfin) prefs.serverId = s.id
         plexState = PlexState.Ready(s)
         libraryCache.clear()
         refresh(force = true)
@@ -498,6 +804,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Live updates: Plex pushes an event when playback stops or the library changes. */
     private fun openNotifications(s: PlexServer) {
+        // Plex's socket only (Jellyfin's own is not used yet: Home refreshes on resume and after playback).
+        if (s.isJellyfin) { socket?.cancel(); socket = null; socketServerId = null; return }
         if (socketServerId == s.id && socketUrl == s.baseUrl && socket != null) return
         socket?.cancel()
         socketServerId = s.id
@@ -574,8 +882,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "link", e)
-                plexState = PlexState.Error(e.message ?: "Could not reach plex.tv")
+                // The kind only: a PIN answer carries the account's token.
+                Log.w(TAG, "link: ${safeError(e)}")
+                plexState = PlexState.Error("Could not reach plex.tv (${safeError(e)})")
             }
         }
     }
@@ -588,19 +897,36 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun skipPlex() {
         stopLinking()
         prefs.plexSkipped = true
-        if (screen == Screen.Login) back()
+        if (screen == Screen.Login || screen == Screen.ServerPick) back()
     }
 
     fun signOut() {
         cancelReconnect(); connectJob?.cancel(); refreshJob?.cancel(); liveRefreshJob?.cancel()
         refreshFailed = false
-        prefs.signOut()
+        if (prefs.activeBackend == ServerKind.JELLYFIN) {
+            server?.takeIf { s -> s.isJellyfin }?.let { s -> viewModelScope.launch { val _ = runCatching { jellyfin.logout(s) } } }
+            prefs.jellyfin = null
+        } else prefs.signOut()
         cache.clear()
         savedSnapshot = null
         socket?.cancel(); socket = null; socketServerId = null
         continueWatching = emptyList(); recent = emptyList(); sections = emptyList(); servers = emptyList()
+        playableCache.clear()
+        clearSignInCaches()
+        engine?.drop()
         spotlight = null
         plexState = PlexState.SignedOut
+    }
+
+    /**
+     * What holds a sign-in's token (trailer URLs carry it, the Plex stand-in and its twins are the account's): gone with it.
+     * A twin lookup still running is cancelled, so it cannot put its server back.
+     */
+    private fun clearSignInCaches() {
+        trailerCache.clear()
+        plexStandby = null
+        twins.values.forEach { d -> d.cancel() }
+        twins.clear()
     }
 
     // ---------------- plex content ----------------
@@ -615,11 +941,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 // coroutineScope: a failing child is rethrown here and caught below instead of
                 // crashing the process (a launcher must survive a sleeping/offline server).
+                val c = clientFor(s)
                 val (cw, secs, shelves) = kotlinx.coroutines.coroutineScope {
-                    val cw = async { plex.continueWatching(s) }
-                    val secs = plex.sections(s)
+                    val cw = async { c.continueWatching(s) }
+                    val secs = c.sections(s)
                     val shelves = secs.map { sec ->
-                        async { LibraryShelf(sec, runCatchingIo { plex.recentlyAdded(s, sec) } ?: emptyList()) }
+                        async { LibraryShelf(sec, runCatchingIo { c.recentlyAdded(s, sec) } ?: emptyList()) }
                     }
                     Triple(cw.await(), secs, shelves.awaitAll())
                 }
@@ -635,7 +962,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 if (snap != savedSnapshot) {
                     savedSnapshot = snap
-                    launch(kotlinx.coroutines.Dispatchers.IO) { cache.save(snap) }
+                    val file = cacheFor(s.kind)
+                    launch(kotlinx.coroutines.Dispatchers.IO) { file.save(snap) }
                 }
                 loadedOnce = true
                 refreshFailed = false
@@ -652,7 +980,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 loadedOnce = true
                 refreshFailed = true
-                Log.w(TAG, "refresh", e)
+                Log.w(TAG, "refresh: ${safeError(e)}")
                 // Server unreachable at its saved address (IP changed, or a relay was picked
                 // while the LAN probe timed out): look it up again, at most once a minute.
                 if (e !is dev.shelf.tv.plex.PlexHttpException && now - lastDiscovery > 60_000) connect()
@@ -660,13 +988,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Like runCatching, but never swallows coroutine cancellation. */
+    /** Like runCatching, but never swallows coroutine cancellation. Logs the failure's kind only (safeError: no answer quoted). */
     private suspend fun <T> runCatchingIo(block: suspend () -> T): T? = try {
         block()
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (e: Exception) {
-        Log.w(TAG, "request", e); null
+        Log.w(TAG, "request: ${safeError(e)}"); null
     }
 
     /** What a cached library grid was loaded for: [stamp] = content signature, [version] = dataVersion of its watched marks. */
@@ -696,7 +1024,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             var start = 0
             var total = Int.MAX_VALUE
             while (start < total) {
-                val page = plex.allPage(s, sec, sort, start, if (start == 0) 70 else 500) // small first page: the grid shows fast
+                val page = clientFor(s).allPage(s, sec, sort, start, if (start == 0) 70 else 500) // small first page: the grid shows fast
                 if (page.items.isEmpty()) break
                 page.items.filterTo(out) { seen.add(it.ratingKey) }
                 start += page.items.size
@@ -711,14 +1039,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun loadLibraryWindow(type: String, sort: String, from: Int, count: Int): List<PlexItem>? {
         val s = server ?: return null
         val sec = sections.filter { it.type == type }.singleOrNull() ?: return null
-        return plex.allPage(s, sec, sort, from, count).items
+        return clientFor(s).allPage(s, sec, sort, from, count).items
     }
 
-    suspend fun loadItem(ratingKey: String): PlexItem? = server?.let { plex.metadata(it, ratingKey) }
-    suspend fun loadChildren(ratingKey: String): List<PlexItem> = server?.let { plex.children(it, ratingKey) } ?: emptyList()
+    suspend fun loadItem(ratingKey: String): PlexItem? = server?.let { clientFor(it).metadata(it, ratingKey) }
+    suspend fun loadChildren(ratingKey: String): List<PlexItem> = server?.let { clientFor(it).children(it, ratingKey) } ?: emptyList()
 
     fun image(path: String?, w: Int, h: Int, png: Boolean = false): String? =
-        server?.let { plex.imageUrl(it, path, w, h, png) }
+        server?.let { clientFor(it).imageUrl(it, path, w, h, png) }
 
     /** The item Play was pressed on: the player shows its artwork and title while the full metadata loads. */
     var playPreview: PlexItem? = null
@@ -731,8 +1059,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         playerFolded = false
         playPreview = item
         playPressedAt = android.os.SystemClock.elapsedRealtime()
-        if (prefs.playWithPlexApp) apps.playInPlex(s, item) else {
+        if (prefs.playWithPlexApp && !s.isJellyfin) apps.playInPlex(s, item) else {
             prefetchPlayable(item) // no-op when Home's dwell already did it
+            prefetchPlexTwin(item)
             push(Screen.Player(item.ratingKey, fromStart))
         }
     }
@@ -742,16 +1071,16 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = server ?: return
         playableCache.clear() // viewOffset is about to change
         viewModelScope.launch {
-            val _ = runCatching { plex.timeline(s, item, "stopped", atMs, durationMs) }
+            val _ = runCatching { clientFor(s).timeline(s, item, "stopped", atMs, durationMs) }
             delay(600)
             refresh(force = true)
         }
     }
 
-    /** Stops a server transcode session the player has left. Fire and forget: nothing waits for it. */
-    fun stopTranscode(session: String) {
-        val s = server ?: return
-        viewModelScope.launch { val _ = runCatching { plex.stopTranscode(s, session) } }
+    /** Stops a server transcode session the player has left, on [on] (the session's server; default the one shown). Fire and forget: nothing waits for it. */
+    fun stopTranscode(session: String, on: PlexServer? = null) {
+        val s = on ?: server ?: return
+        viewModelScope.launch { val _ = runCatching { clientFor(s).stopTranscode(s, session) } }
     }
 
     /**
@@ -759,10 +1088,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
      * next session of the same title starts only after the old one is gone, so the two do not race on the server. Runs in the
      * caller's coroutine: when that is cancelled the request is too (the caller stops the session again or leaves).
      */
-    suspend fun stopTranscodeAndWait(session: String, timeoutMs: Long = 1000) {
-        val s = server ?: return
+    suspend fun stopTranscodeAndWait(session: String, on: PlexServer? = null, timeoutMs: Long = 1000) {
+        val s = on ?: server ?: return
         try {
-            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { plex.stopTranscode(s, session) }
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { clientFor(s).stopTranscode(s, session) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -779,13 +1108,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = server ?: return null
         return runCatching {
             val season = ep.parentRatingKey ?: return null
-            val eps = plex.children(s, season)
+            val c = clientFor(s)
+            val eps = c.children(s, season)
             eps.firstOrNull { (it.index ?: 0) > (ep.index ?: 0) } ?: run {
                 val show = ep.grandparentRatingKey ?: return null
-                val nextSeason = plex.children(s, show)
+                val nextSeason = c.children(s, show)
                     .filter { it.isSeason }
                     .firstOrNull { (it.index ?: 0) > (ep.parentIndex ?: 0) } ?: return null
-                plex.children(s, nextSeason.ratingKey).firstOrNull()
+                c.children(s, nextSeason.ratingKey).firstOrNull()
             }
         }.getOrNull()
     }
@@ -794,21 +1124,22 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = server ?: return null
         return runCatching {
             val season = ep.parentRatingKey ?: return null
-            val eps = plex.children(s, season)
+            val c = clientFor(s)
+            val eps = c.children(s, season)
             eps.lastOrNull { (it.index ?: 0) < (ep.index ?: 0) } ?: run {
                 val show = ep.grandparentRatingKey ?: return null
                 // Season 0 is Specials: never step back into it from Season 1.
-                val prevSeason = plex.children(s, show)
+                val prevSeason = c.children(s, show)
                     .filter { it.isSeason && (it.index ?: 0) > 0 }
                     .lastOrNull { (it.index ?: 0) < (ep.parentIndex ?: 0) } ?: return null
-                plex.children(s, prevSeason.ratingKey).lastOrNull()
+                c.children(s, prevSeason.ratingKey).lastOrNull()
             }
         }.getOrNull()
     }
 
     suspend fun search(query: String): List<PlexItem> {
         val s = server ?: return emptyList()
-        return plex.search(s, query)
+        return clientFor(s).search(s, query)
     }
 
     // ---------------- title logos ----------------
@@ -865,7 +1196,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (!logoRequests.add(owner)) return null
         return viewModelScope.launch {
             try {
-                val meta = plex.metadata(s, owner)
+                val meta = clientFor(s).metadata(s, owner)
                 imdbScores[owner] = meta?.imdbRating ?: Double.NaN
                 logos[owner] = meta?.clearLogo ?: ""
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -900,15 +1231,135 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val todo = episodes.filter { it.imdbRating == null && !episodeScores.containsKey(it.ratingKey) }
         for (chunk in todo.chunked(EPISODE_SCORE_BATCH)) {
             val byKey = try {
-                plex.metadataBatch(s, chunk.map { it.ratingKey }).associateBy { it.ratingKey }
+                clientFor(s).metadataBatch(s, chunk.map { it.ratingKey }).associateBy { it.ratingKey }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w("Shelf", "episode scores: batch failed: ${e.javaClass.simpleName}: ${e.message}")
+                Log.w("Shelf", "episode scores: batch failed: ${safeError(e)}")
                 continue
             }
             for (e in chunk) episodeScores[e.ratingKey] = byKey[e.ratingKey]?.imdbRating ?: Double.NaN
         }
+    }
+
+    // ---------------- the same title on Plex (7.1 for a Jellyfin title) ----------------
+
+    /**
+     * A Jellyfin title's copy on Plex: [server] is the Plex server, [item] its full metadata (media, streams), [mediaIndex]
+     * the one of its copies that is the Jellyfin file (the same length: see twinMediaIndex).
+     */
+    class PlexTwin(val server: PlexServer, val item: PlexItem, val mediaIndex: Int) {
+        val part: PlexPart get() = item.media[mediaIndex].parts.first()
+    }
+
+    /** The Plex server a stream comes from while Jellyfin is shown (the saved one, else the first plex.tv lists): found once. */
+    private var plexStandby: PlexServer? = null
+    private val twins = HashMap<String, kotlinx.coroutines.Deferred<PlexTwin?>>()
+
+    /** True when [item] (Jellyfin's, its full metadata) has a track a twin is for: above 5.1 and not playable on the TV as it is. */
+    fun wantsPlexTwin(item: PlexItem): Boolean =
+        server?.isJellyfin == true && item.media.firstOrNull()?.parts?.firstOrNull()?.streams.orEmpty()
+            .any { s -> needsPlexForSurround(s) && sameCodecName(s.codec) !in TV_PASSTHROUGH }
+
+    /**
+     * [item]'s copy on Plex (looked up once per title, in the background), for a 7.1 track Jellyfin would convert to 5.1:
+     * null when Jellyfin is not shown, Plex is not signed in or "7.1 from Plex" is off (the default). Plex is only the
+     * stream's source: nothing is reported to it, and a stream choice it needs set on its part is put back (selectPlexStreams).
+     */
+    fun plexTwin(item: PlexItem): kotlinx.coroutines.Deferred<PlexTwin?>? {
+        if (server?.isJellyfin != true || prefs.plexToken == null || !prefs.surroundFromPlex) return null
+        twins[item.ratingKey]?.let { return it }
+        val d = viewModelScope.async { runCatchingIo { findPlexTwin(item) } }
+        twins[item.ratingKey] = d
+        d.invokeOnCompletion { viewModelScope.launch { if (twins[item.ratingKey] === d && d.await() == null) twins.remove(item.ratingKey) } } // none found: asked again next time
+        return d
+    }
+
+    private suspend fun findPlexTwin(item: PlexItem): PlexTwin? {
+        val jf = server?.takeIf { s -> s.isJellyfin } ?: return null
+        val ps = plexStandby ?: run {
+            val token = prefs.plexToken ?: return null
+            val list = plex.discoverServers(token)
+            (list.firstOrNull { s -> s.id == prefs.serverId } ?: list.firstOrNull())?.also { s -> plexStandby = s }
+        } ?: return null
+        val found = if (item.isEpisode) {
+            val show = item.grandparentRatingKey?.let { k -> jellyfin.metadata(jf, k) } ?: return null
+            val plexShow = plexTitle(ps, show) ?: return null
+            val season = plex.children(ps, plexShow.ratingKey).firstOrNull { x -> x.index == item.parentIndex } ?: return null
+            sameEpisode(item, plex.children(ps, season.ratingKey))?.let { e -> plex.playable(ps, e.ratingKey) }
+        } else plexTitle(ps, item)
+        // The copy that is this file: the same length (another cut would put the resume point, subtitles and markers off).
+        val file = item.media.firstOrNull()
+        val at = found?.let { f -> file?.let { m -> twinMediaIndex(m, f.media) } }
+        Log.i(
+            TAG,
+            "plex twin key=${item.ratingKey}: " + when {
+                found == null -> "none"
+                at == null -> "${found.ratingKey} on ${ps.name} has no copy of ${file?.parts?.firstOrNull()?.duration ?: "-"}ms " +
+                    "(${found.media.joinToString { m -> "${m.parts.firstOrNull()?.duration ?: "-"}ms" }}): none"
+                else -> "${found.ratingKey} media=$at of ${found.media.size} on ${ps.name}"
+            },
+        )
+        return if (found != null && at != null) PlexTwin(ps, found, at) else null
+    }
+
+    // Plex converts its part's selected streams: a twin's stream may need its tracks selected there. Whatever was set is put
+    // back once Plex has started the session (restorePlexStreams), so the user's other Plex apps keep their choice.
+    /** Parts whose selection a twin's stream changed: part id → the selection to put back and the server. */
+    private val plexRestores = HashMap<Long, Pair<PlexServer, StreamSelection>>()
+    /** What a part with a restore pending has selected now (Shelf set it); without one, the part's selection is read fresh. */
+    private val plexSelected = HashMap<Long, StreamSelection>()
+    /** One selection request at a time, in order: a restore never overtakes the next session's selection, or the reverse. */
+    private val plexSelectLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Selects [want] on [twin]'s part for the next session, when Plex has something else selected (read fresh first). Runs to
+     * the end even if the caller is cancelled. False when it could not be set; true when set or already so.
+     */
+    suspend fun selectPlexStreams(twin: PlexTwin, want: StreamSelection): Boolean = viewModelScope.async {
+        plexSelectLock.withLock {
+            val partId = twin.part.id
+            val now = plexSelected[partId] ?: runCatchingIo { plex.playable(twin.server, twin.item.ratingKey) }
+                ?.media?.getOrNull(twin.mediaIndex)?.parts?.firstOrNull()?.let(::selectionOf)
+                ?: selectionOf(twin.part)
+            val change = selectionChange(now, want) ?: return@withLock true
+            val ok = runCatchingIo { plex.setStreams(twin.server, partId, change.audio, change.subtitle) } != null
+            Log.i(TAG, "plex streams part=$partId audio=${change.audio ?: "-"} subtitle=${change.subtitle ?: "-"} for a stream: ${if (ok) "set, to be put back to audio=${now.audio ?: "-"} subtitle=${now.subtitle ?: "-"}" else "failed"}")
+            if (ok) {
+                if (partId !in plexRestores) plexRestores[partId] = twin.server to now
+                plexSelected[partId] = StreamSelection(change.audio ?: now.audio, change.subtitle ?: now.subtitle)
+            }
+            ok
+        }
+    }.await()
+
+    val hasPlexStreamsToRestore: Boolean get() = plexRestores.isNotEmpty()
+
+    /** Puts back every part selection a twin's stream changed (once Plex has started that session, or the player left). Fire and forget. */
+    fun restorePlexStreams() {
+        if (plexRestores.isEmpty()) return
+        viewModelScope.launch {
+            plexSelectLock.withLock {
+                for ((partId, entry) in plexRestores.toList()) {
+                    val (ps, before) = entry
+                    val set = plexSelected[partId] ?: before
+                    val back = selectionRestore(before, set)
+                    val ok = back == null || runCatchingIo { plex.setStreams(ps, partId, back.audio, back.subtitle) } != null
+                    Log.i(TAG, "plex streams part=$partId put back audio=${back?.audio ?: "-"} subtitle=${back?.subtitle ?: "-"}: ${if (ok) "done" else "failed, again later"}")
+                    if (ok) { plexRestores.remove(partId); plexSelected.remove(partId) } // read fresh next time: the user may change it elsewhere
+                }
+            }
+        }
+    }
+
+    /** The movie or show on [ps] that is [like] (by its IMDb/TMDB/TVDB ids), from a search for its title; null when there is none. */
+    private suspend fun plexTitle(ps: PlexServer, like: PlexItem): PlexItem? {
+        if (externalIds(like).isEmpty()) return null
+        for (c in twinCandidates(like, plex.search(ps, like.title)).take(4)) {
+            val full = plex.playable(ps, c.ratingKey) ?: continue
+            if (sameTitle(like, full)) return full
+        }
+        return null
     }
 
     // ---------------- trailers ----------------
@@ -918,17 +1369,18 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val key = item.titleOwnerKey
         trailerCache[key]?.let { return it.ifEmpty { null } }
         val url = runCatchingIo {
-            val extras = plex.extras(s, key)
+            val extras = clientFor(s).extras(s, key)
             val t = extras.firstOrNull { it.subtype == "trailer" || it.extraType == 1 } ?: extras.firstOrNull()
             val part = t?.media?.firstOrNull()?.parts?.firstOrNull()
             when {
                 part == null -> null
                 part.key.startsWith("http") -> part.key
-                else -> plex.directPlayUrl(s, part)
+                else -> clientFor(s).directPlayUrl(s, part)
             }
         }
             ?: runCatchingIo {
                 // No trailer files on the server: use Plex's online trailer for this title.
+                if (s.isJellyfin) return@runCatchingIo null
                 val guid = (if (key == item.ratingKey) item.guid else null) ?: plex.metadata(s, key)?.guid
                 val token = prefs.plexToken ?: s.token
                 guid?.let { plex.onlineTrailer(token, it) }
@@ -971,10 +1423,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             list += MenuAction(if (resume) "Resume" else "Play") { menuFor = null; play(item) }
         }
         if (resume) list += MenuAction("Play from Beginning") { menuFor = null; play(item, fromStart = true) }
-        list += if (item.watched) MenuAction("Mark as Unwatched") { act { plex.markUnwatched(s, item.ratingKey) } }
-        else MenuAction("Mark as Watched") { act { plex.markWatched(s, item.ratingKey) } }
-        if (continueWatching.any { it.ratingKey == item.ratingKey }) {
-            list += MenuAction("Remove from Up Next") { act { plex.removeFromContinueWatching(s, item.ratingKey) } }
+        val c = clientFor(s)
+        list += if (item.watched) MenuAction("Mark as Unwatched") { act { c.markUnwatched(s, item.ratingKey) } }
+        else MenuAction("Mark as Watched") { act { c.markWatched(s, item.ratingKey) } }
+        if (continueWatching.any { it.ratingKey == item.ratingKey } && c.canRemoveFromContinueWatching(item)) {
+            list += MenuAction("Remove from Up Next") { act { c.removeFromContinueWatching(s, item.ratingKey) } }
         }
         return list
     }
@@ -1039,6 +1492,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     init {
         loadApps()
         restoreSnapshot()
+        viewModelScope.launch { dev.shelf.tv.data.DebugProps.refresh() } // the adb test hooks (debug.shelf.noaudio)
         // Focus resting on a movie/episode warms the metadata the player would wait for.
         viewModelScope.launch {
             snapshotFlow { spotlight }.collectLatest { s -> delay(500); if (s != null) prefetchPlayable(s) }

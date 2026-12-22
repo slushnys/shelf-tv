@@ -4,6 +4,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexStream
+import dev.shelf.tv.server.ServerKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -179,5 +180,55 @@ class DirectStreamTest {
 
     @Test fun withoutAReferenceStreamAnyLanguageCounts() {
         assertEquals(19093L, bestPlayableAudio(dune, setOf(19093L, 19095L), null)?.id)
+    }
+}
+
+class ParallelReaderTest {
+    @org.junit.Test fun directPlayUrlsOnly() {
+        org.junit.Assert.assertTrue(readsInParallel("/library/parts/123/456/file.mkv", "X-Plex-Token=t"))
+        org.junit.Assert.assertTrue(readsInParallel("/Videos/e7f3/stream", "static=true&MediaSourceId=e7f3&ApiKey=t"))
+        org.junit.Assert.assertFalse(readsInParallel("/Videos/e7f3/stream", "MediaSourceId=e7f3"))
+        org.junit.Assert.assertFalse(readsInParallel("/Videos/e7f3/stream.mkv", "Static=false&AudioCodec=eac3"))
+        org.junit.Assert.assertFalse(readsInParallel("/video/:/transcode/universal/start.mkv", "session=s"))
+        org.junit.Assert.assertFalse(readsInParallel(null, null))
+    }
+
+    @Test fun directStreamRequestOfEitherServer() {
+        assertTrue(isDirectStreamPath("/video/:/transcode/universal/start.mkv"))
+        assertTrue(isDirectStreamPath("/Videos/0123456789abcdef0123456789abcdef/stream.mkv"))
+        assertFalse(isDirectStreamPath("/Videos/e7f3/stream"))
+        assertFalse(isDirectStreamPath("/library/parts/1/file.mkv"))
+        assertFalse(isDirectStreamPath(null))
+    }
+
+    // ---------- what plays, and who sends it ----------
+
+    @Test fun theBadgeSaysWhoConvertsAndToWhat() {
+        assertEquals("Direct play", playModeBadge("direct", ServerKind.JELLYFIN, null, null))
+        assertEquals("Audio converted by Plex, E-AC3 7.1", playModeBadge("directstream", ServerKind.PLEX, MimeTypes.AUDIO_E_AC3, 8))
+        assertEquals("Audio converted by Jellyfin, E-AC3 5.1", playModeBadge("directstream", ServerKind.JELLYFIN, MimeTypes.AUDIO_E_AC3, 6))
+        assertEquals("Audio converted by Jellyfin", playModeBadge("directstream", ServerKind.JELLYFIN, null, null)) // not known yet
+        assertEquals("Converted by Plex", playModeBadge("transcode", ServerKind.PLEX, MimeTypes.AUDIO_AAC, 2))
+    }
+
+    @Test fun aConvertedRowSaysWhatItBecomes() {
+        assertEquals("Plex, E-AC3 7.1", expectedConversion(ServerKind.PLEX, 8))
+        assertEquals("Jellyfin, E-AC3 5.1", expectedConversion(ServerKind.JELLYFIN, 8)) // Jellyfin's encoder stops at 5.1
+        assertEquals("Jellyfin, E-AC3 5.1", expectedConversion(ServerKind.JELLYFIN, 6))
+        assertEquals("Plex, E-AC3 Stereo", expectedConversion(ServerKind.PLEX, 2))
+        assertEquals("Plex, E-AC3", expectedConversion(ServerKind.PLEX, null))
+        assertEquals("Plex, AC3 5.1", conversionText(ServerKind.PLEX, convertedCodecName(MimeTypes.AUDIO_AC3), 6))
+        assertEquals("Jellyfin direct play", playSourceText(ServerKind.JELLYFIN, "direct"))
+        assertEquals("Plex direct stream", playSourceText(ServerKind.PLEX, "directstream"))
+        assertEquals("Plex transcode", playSourceText(ServerKind.PLEX, "transcode"))
+    }
+
+    @Test fun theCopiedVideoIsTheFilesOwn() {
+        assertTrue(copiedVideo("hevc", dolbyVision = true, MimeTypes.VIDEO_DOLBY_VISION))
+        assertFalse(copiedVideo("hevc", dolbyVision = true, MimeTypes.VIDEO_H265)) // Dolby Vision lost
+        assertTrue(copiedVideo("hevc", dolbyVision = false, MimeTypes.VIDEO_H265))
+        assertFalse(copiedVideo("hevc", dolbyVision = false, MimeTypes.VIDEO_H264)) // converted
+        assertTrue(copiedVideo("h264", dolbyVision = false, MimeTypes.VIDEO_H264))
+        assertTrue(copiedVideo("vc1", dolbyVision = false, MimeTypes.VIDEO_H264)) // unknown: not judged
     }
 }

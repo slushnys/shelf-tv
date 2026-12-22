@@ -104,6 +104,10 @@ class TrackNamesTest {
         assertEquals(listOf("HD"), playingVideoBadges(f(1920, 1080)))
         assertEquals(listOf("HD", "HLG"), playingVideoBadges(f(1280, 720, C.COLOR_TRANSFER_HLG)))
         assertEquals(listOf("SD"), playingVideoBadges(f(720, 480)))
+        // Dolby Vision kept by the direct stream (its HDR10 base layer is not named beside it).
+        val dv = Format.Builder().setWidth(3840).setHeight(2160).setSampleMimeType(androidx.media3.common.MimeTypes.VIDEO_DOLBY_VISION)
+            .setColorInfo(androidx.media3.common.ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_ST2084).build()).build()
+        assertEquals(listOf("4K", "Dolby Vision"), playingVideoBadges(dv))
     }
 
     @Test fun scrubSteps() {

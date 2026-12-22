@@ -49,9 +49,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import dev.shelf.tv.ui.LibraryTab
+import dev.shelf.tv.ui.JellyfinLoginScreen
 import dev.shelf.tv.ui.LoginScreen
 import dev.shelf.tv.ui.ManageAppsScreen
 import dev.shelf.tv.ui.Screen
+import dev.shelf.tv.ui.ServerPickScreen
 import dev.shelf.tv.ui.SettingsScreen
 import dev.shelf.tv.ui.SearchScreen
 import dev.shelf.tv.ui.PlayerScreen
@@ -139,8 +141,13 @@ class MainActivity : ComponentActivity() {
 
 private fun MainActivity.debugHook(intent: Intent?) {
     if (!BuildConfig.DEBUG) return
-    val url = intent?.getStringExtra("debug_server") ?: return
     val vm: ShelfViewModel by viewModels()
+    // Jellyfin: `--es debug_jellyfin http://host:8096 --es debug_token <token or API key> [--es debug_user <userId>]`.
+    intent?.getStringExtra("debug_jellyfin")?.let { url ->
+        vm.debugConnectJellyfin(url, intent.getStringExtra("debug_token") ?: return, intent.getStringExtra("debug_user"))
+        return
+    }
+    val url = intent?.getStringExtra("debug_server") ?: return
     vm.debugConnect(url, intent.getStringExtra("debug_token") ?: "debug")
 }
 
@@ -183,7 +190,7 @@ private fun SpotlightBackdrop(vm: ShelfViewModel, screen: Screen, underPlayer: B
         val dim = when (screen) {
             Screen.Home, is Screen.Detail, is Screen.Player -> 0f
             Screen.Search -> 0.685f
-            Screen.Login -> 0.72f
+            Screen.Login, Screen.ServerPick, Screen.JellyfinLogin -> 0.72f
             Screen.Settings -> 0.79f
             Screen.ManageApps -> 0.825f
         }
@@ -420,6 +427,8 @@ private fun Root(vm: ShelfViewModel) {
                         is Screen.Detail -> DetailScreen(vm, s.ratingKey)
                         is Screen.Player -> key(s.ratingKey) { PlayerScreen(vm, s.ratingKey, s.fromStart) }
                         Screen.Login -> LoginScreen(vm)
+                        Screen.ServerPick -> ServerPickScreen(vm)
+                        Screen.JellyfinLogin -> JellyfinLoginScreen(vm)
                         Screen.Settings -> SettingsScreen(vm)
                         Screen.ManageApps -> ManageAppsScreen(vm)
                         Screen.Search -> SearchScreen(vm)

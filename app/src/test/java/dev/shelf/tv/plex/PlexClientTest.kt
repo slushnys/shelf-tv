@@ -24,6 +24,11 @@ class PlexClientTest {
 
     // ---------- direct stream parameters ----------
 
+    @Test fun directStreamOfAnotherCopy() {
+        assertEquals("0", asMap(params())["mediaIndex"])
+        assertEquals("2", asMap(plex.directStreamParams(item, 0, "sess-1", null, "", null, mediaIndex = 2))["mediaIndex"])
+    }
+
     @Test fun directStreamDefaults() {
         val p = asMap(params())
         assertEquals("http", p["protocol"])

@@ -42,8 +42,9 @@ private val STRIP_CARD_HEIGHT = 144.dp
 internal suspend fun loadEpisodeStrip(vm: ShelfViewModel, ep: PlexItem): List<StripEntry> {
     val s = vm.server ?: return emptyList()
     val seasonKey = ep.parentRatingKey ?: return emptyList()
+    val c = vm.clientFor(s)
     return try {
-        val eps = vm.plex.children(s, seasonKey).filter { e -> e.isEpisode }
+        val eps = c.children(s, seasonKey).filter { e -> e.isEpisode }
         if (eps.none { e -> e.ratingKey == ep.ratingKey }) return emptyList()
         val at = ep.index ?: 0
         val atStart = eps.none { e -> (e.index ?: 0) < at }
@@ -53,15 +54,15 @@ internal suspend fun loadEpisodeStrip(vm: ShelfViewModel, ep: PlexItem): List<St
         var after: StripEntry? = null
         val showKey = ep.grandparentRatingKey
         if ((atStart || atEnd) && showKey != null) {
-            val seasons = vm.plex.children(s, showKey).filter { e -> e.isSeason }
+            val seasons = c.children(s, showKey).filter { e -> e.isSeason }
             if (atStart) {
                 seasons.filter { e -> (e.index ?: 0) > 0 }.lastOrNull { e -> (e.index ?: 0) < seasonNo }?.let { prev ->
-                    vm.plex.children(s, prev.ratingKey).lastOrNull { e -> e.isEpisode }?.let { e -> before = StripEntry(e, otherSeasonLabel(prev, e)) }
+                    c.children(s, prev.ratingKey).lastOrNull { e -> e.isEpisode }?.let { e -> before = StripEntry(e, otherSeasonLabel(prev, e)) }
                 }
             }
             if (atEnd) {
                 seasons.firstOrNull { e -> (e.index ?: 0) > seasonNo }?.let { next ->
-                    vm.plex.children(s, next.ratingKey).firstOrNull { e -> e.isEpisode }?.let { e -> after = StripEntry(e, otherSeasonLabel(next, e)) }
+                    c.children(s, next.ratingKey).firstOrNull { e -> e.isEpisode }?.let { e -> after = StripEntry(e, otherSeasonLabel(next, e)) }
                 }
             }
         }

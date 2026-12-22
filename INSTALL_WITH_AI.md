@@ -4,7 +4,7 @@ You are an AI agent with shell access. A person has asked you to install **Shelf
 
 ## 1. What Shelf is
 
-Shelf is an Android TV / Google TV **home-screen launcher** for **Plex**. It shows the person's Plex library (Up Next, Recently Added, Movies, TV Shows, title pages), plays it with its own player, launches the TV's apps and HDMI inputs, and provides a screensaver. It does not need the Plex app. The Android package is `dev.shelf.tv`. The source is the repository this file is in.
+Shelf is an Android TV / Google TV **home-screen launcher** for **Plex** and **Jellyfin**. It shows the person's library from one of them (Up Next, Recently Added, Movies, TV Shows, title pages), plays it with its own player, launches the TV's apps and HDMI inputs, and provides a screensaver. It does not need the Plex or Jellyfin app. The Android package is `dev.shelf.tv`. The source is the repository this file is in.
 
 The only TV it has been tested on is the **Sony BRAVIA XR A80J** (Google TV, Android 12; it reports the model `BRAVIA 4K VH2`). Other Sony Google TV models, other Google TV devices and classic Android TV are plausible but **untested**. Tell the person so if their TV is not an A80J. Minimum Android version: 8.0 (API 26).
 
@@ -191,15 +191,15 @@ adb -s <tv-ip>:5555 logcat -b crash -d
 
 Ask the person to look at the TV: they should see Shelf's sign-in screen (or, if they signed in before, their library).
 
-## 10. First launch: sign in to Plex
+## 10. First launch: sign in to Plex or Jellyfin
 
 The person does this with the remote and their phone or computer. You cannot do it for them.
 
-1. Shelf shows a short **code** and the address **plex.tv/link**.
-2. On a phone or computer, open https://plex.tv/link, sign in to Plex if asked, and enter the code.
-3. On the TV, pick the Plex server if asked. The library appears: Up Next, Apps, Recently Added, and the Movies and TV Shows tabs.
+1. Shelf looks for Plex and Jellyfin servers on the network. One found: its sign-in opens by itself. Several: the person picks one. None: they choose Plex, or Jellyfin and type its address.
+2. **Plex:** Shelf shows a short **code**. On a phone or computer, open https://plex.tv/link, sign in to Plex if asked, and enter it. **Jellyfin:** Shelf shows a **Quick Connect** code. Enter it in another Jellyfin app under Settings → Quick Connect, or sign in with user name and password.
+3. The library appears: Up Next, Apps, Recently Added, and the Movies and TV Shows tabs.
 
-Requirements: a Plex Media Server with a Movies or TV Shows library, and a Plex account. Music and photo libraries are not shown. If nothing loads, check that the server is on and reachable from the TV's network.
+Requirements: a Plex Media Server and a Plex account, or a Jellyfin server and a user on it, with a Movies or TV Shows library. Music and photo libraries are not shown. If nothing loads, check that the server is on and reachable from the TV's network.
 
 Tips for the person: press **OK** on an Up Next card to start playing it at once. **Hold OK** on a card for its menu. Settings is the cog in the top right.
 
@@ -247,4 +247,4 @@ If the TV's home screen is stuck or empty and undo does not help: do **not** fac
 
 ## 13. Report back
 
-Finish with a short message to the person: what you installed (version and TV model), whether the checks in section 9 passed, that they need to sign in to Plex with the code, how to undo it, and anything you could not do or did not verify.
+Finish with a short message to the person: what you installed (version and TV model), whether the checks in section 9 passed, that they need to sign in to Plex or Jellyfin with the code, how to undo it, and anything you could not do or did not verify.

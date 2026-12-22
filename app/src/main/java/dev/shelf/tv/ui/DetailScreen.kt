@@ -160,7 +160,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     // button takes focus instead, else focus would stay on the Home tile underneath.
     val settled = loadDone && (!it.isShow || seasons.isEmpty() || episodes != null)
     // Warm what Play will wait for: the metadata of the title it starts (the show's spotlight isn't playable).
-    LaunchedEffect(next?.ratingKey, vm.dataVersion) { next?.let { n -> vm.prefetchPlayable(n) } }
+    LaunchedEffect(next?.ratingKey, vm.dataVersion) { next?.let { n -> vm.prefetchPlayable(n); vm.prefetchPlexTwin(n) } }
     // And its stream: while this page is the top screen, the first seconds of what Play starts are loaded.
     // The pause lets the page open (and a flick through pages pass) before any work starts, unless the preload
     // that Home's tile started is already this title's: adopting it does no work. The VM drops the

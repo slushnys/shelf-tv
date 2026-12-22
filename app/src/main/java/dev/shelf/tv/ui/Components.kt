@@ -415,6 +415,11 @@ fun TrailerVideo(url: String, modifier: Modifier = Modifier, still: (() -> Image
     val player = remember(url) {
         androidx.media3.exoplayer.ExoPlayer.Builder(ctx).build().apply {
             volume = 0f
+            // debug.shelf.noaudio (DebugProps): muted is not enough for a silent test, no audio output is opened at all.
+            if (dev.shelf.tv.data.DebugProps.noAudio) {
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true).build()
+            }
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
             setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
             addListener(object : androidx.media3.common.Player.Listener {

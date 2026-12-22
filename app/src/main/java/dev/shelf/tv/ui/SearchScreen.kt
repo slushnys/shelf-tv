@@ -1,5 +1,6 @@
 package dev.shelf.tv.ui
 
+import dev.shelf.tv.server.isJellyfin
 import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -125,7 +126,8 @@ fun SearchScreen(vm: ShelfViewModel) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .remembersFocus("search-field", mem, isDefault = canSpeak == false)
-                                    .onFocusChanged { fieldFocused = it.isFocused },
+                                    .onFocusChanged { fieldFocused = it.isFocused }
+                                    .leavesFieldOnUpDown(),
                             )
                         }
                     }
@@ -134,7 +136,7 @@ fun SearchScreen(vm: ShelfViewModel) {
                             voice.launch(
                                 Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    .putExtra(RecognizerIntent.EXTRA_PROMPT, "Search your Plex library")
+                                    .putExtra(RecognizerIntent.EXTRA_PROMPT, "Search your library")
                             )
                         }
                     }
@@ -144,8 +146,8 @@ fun SearchScreen(vm: ShelfViewModel) {
                 val r = results
                 Text(
                     when {
-                        vm.server == null -> "Connect Plex to search your library."
-                        query.isBlank() -> "Search everything on your Plex server."
+                        vm.server == null -> "Connect a media server to search your library."
+                        query.isBlank() -> "Search everything on your ${if (vm.server?.isJellyfin == true) "Jellyfin" else "Plex"} server."
                         r == null -> "Searching…"
                         failed -> "Search failed. Check the connection, then edit the search to try again."
                         r.isEmpty() -> "No results for “$query”."

@@ -1,5 +1,8 @@
 package dev.shelf.tv.plex
 
+import dev.shelf.tv.server.ScrubThumbs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -11,11 +14,11 @@ class BifIndex private constructor(
     private val data: ByteArray,
     private val stampsMs: LongArray,
     private val offsets: IntArray,
-) {
-    val size: Int get() = stampsMs.size
+) : ScrubThumbs {
+    override val size: Int get() = stampsMs.size
 
     /** Index of the thumbnail at or just before [positionMs]. */
-    fun indexAt(positionMs: Long): Int {
+    override fun indexAt(positionMs: Long): Int {
         if (stampsMs.isEmpty()) return -1
         var lo = 0; var hi = stampsMs.size - 1
         while (lo < hi) {
@@ -24,6 +27,9 @@ class BifIndex private constructor(
         }
         return lo
     }
+
+    override suspend fun image(i: Int): android.graphics.Bitmap? =
+        withContext(Dispatchers.Default) { decode(i) { b, off, len -> android.graphics.BitmapFactory.decodeByteArray(b, off, len) } }
 
     fun jpeg(i: Int): ByteArray? = decode(i) { b, off, len -> b.copyOfRange(off, off + len) }
 

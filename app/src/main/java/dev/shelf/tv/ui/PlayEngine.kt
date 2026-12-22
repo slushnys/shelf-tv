@@ -43,10 +43,10 @@ import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleParser
 import dev.shelf.tv.data.Prefs
 import dev.shelf.tv.net.Http
-import dev.shelf.tv.plex.PlexClient
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexServer
+import dev.shelf.tv.server.MediaClient
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
@@ -61,8 +61,8 @@ internal const val HOME_PRELOAD = "home"
  */
 private const val PRELOAD_MS = 3_000L
 
-/** The sidecar subtitle tracks Plex lists for [part]. */
-internal fun subtitleConfigs(plex: PlexClient, server: PlexServer, part: PlexPart?): List<MediaItem.SubtitleConfiguration> =
+/** The sidecar subtitle tracks the server lists for [part]. */
+internal fun subtitleConfigs(plex: MediaClient, server: PlexServer, part: PlexPart?): List<MediaItem.SubtitleConfiguration> =
     part?.streams.orEmpty().filter { s -> s.streamType == 3 && s.key != null }.mapNotNull { s ->
         val mime = when (s.codec?.lowercase()) {
             "srt", "subrip" -> MimeTypes.APPLICATION_SUBRIP
@@ -81,7 +81,7 @@ internal fun subtitleConfigs(plex: PlexClient, server: PlexServer, part: PlexPar
     }
 
 /** What direct play of [part] plays. The player and the preload both build it here, so the preload is the very same item. */
-internal fun directMediaItem(plex: PlexClient, server: PlexServer, part: PlexPart): MediaItem =
+internal fun directMediaItem(plex: MediaClient, server: PlexServer, part: PlexPart): MediaItem =
     MediaItem.Builder().setUri(plex.directPlayUrl(server, part)).setSubtitleConfigurations(subtitleConfigs(plex, server, part)).build()
 
 /**
@@ -105,6 +105,7 @@ internal fun trackParamsFor(base: TrackSelectionParameters, prefs: Prefs, item: 
         .setPreferredTextLanguage(subLang)
         .setSelectUndeterminedTextLanguage(subsOn)
         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subsOn)
+        .apply { if (dev.shelf.tv.data.DebugProps.noAudio) setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true) } // the silent test hook
         .build()
         .withTunneling(tunneling)
 }
@@ -382,7 +383,10 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
                 DefaultTrackSelector(c).apply {
                     // Tunneled playback hands frames straight to the TV's video pipeline: the panel
                     // paces 23.976p itself (no 3:2 judder from the UI's 60 Hz clock) and CPU/GPU stay free.
-                    parameters = buildUponParameters().setTunnelingEnabled(tunneling).build()
+                    // debug.shelf.noaudio (DebugProps): no audio track is ever selected, so no audio output is opened.
+                    parameters = buildUponParameters().setTunnelingEnabled(tunneling)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, dev.shelf.tv.data.DebugProps.noAudio).build()
+                    if (!buildingManager && dev.shelf.tv.data.DebugProps.noAudio) Log.w(TAG, "player without audio (debug.shelf.noaudio=1)")
                     // The first selector the builder asks for is the preloader's own (build() below); the rest are players'.
                     if (buildingManager) preloadSelector = this
                 }
@@ -544,7 +548,7 @@ private class PlexDataSourceFactory(
     override fun createDataSource(): androidx.media3.datasource.DataSource = SwitchingSource(default.createDataSource(), parallel.createDataSource())
 }
 
-/** Picks the parallel reader only for "/library/parts/" file URLs (direct play). */
+/** Picks the parallel reader only for direct play file URLs (see [readsInParallel]). */
 private class SwitchingSource(
     private val fallback: androidx.media3.datasource.DataSource,
     private val parallel: androidx.media3.datasource.DataSource,
@@ -555,7 +559,7 @@ private class SwitchingSource(
     }
     override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
         val s = dataSpec.uri.scheme
-        val useParallel = (s == "http" || s == "https") && dataSpec.uri.path?.contains("/library/parts/") == true
+        val useParallel = (s == "http" || s == "https") && readsInParallel(dataSpec.uri.path, dataSpec.uri.query)
         val src = if (useParallel) parallel else fallback
         active = src
         return src.open(dataSpec)
@@ -565,3 +569,8 @@ private class SwitchingSource(
     override fun getResponseHeaders(): Map<String, List<String>> = active?.responseHeaders ?: emptyMap()
     override fun close() { active?.close(); active = null }
 }
+
+/** A direct play file URL, read with parallel ranged requests: Plex's "/library/parts/…", Jellyfin's "/Videos/<id>/stream?static=true…". */
+internal fun readsInParallel(path: String?, query: String?): Boolean =
+    path != null && (path.contains("/library/parts/") ||
+        (Regex("^/Videos/[^/]+/stream$").matches(path) && query?.split('&')?.any { p -> p.equals("static=true", ignoreCase = true) } == true))

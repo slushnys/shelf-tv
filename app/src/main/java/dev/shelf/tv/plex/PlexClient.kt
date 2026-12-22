@@ -22,10 +22,15 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import dev.shelf.tv.server.DirectStreamPlan
+import dev.shelf.tv.server.ScrubThumbs
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class PlexClient(private val clientId: String) {
+class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient {
+
+    override val converts = true
+    override val transcodes = true
 
     // Derived from the app-wide client: one connection pool and TLS session cache.
     private val http = Http.client
@@ -140,7 +145,7 @@ class PlexClient(private val clientId: String) {
         return withContext(Dispatchers.Default) { json.decodeFromString(MediaContainerEnvelope.serializer(), body).container }
     }
 
-    suspend fun continueWatching(server: PlexServer): List<PlexItem> {
+    override suspend fun continueWatching(server: PlexServer): List<PlexItem> {
         val hub = runCatching {
             container(server, "/hubs/continueWatching/items?X-Plex-Container-Size=30").metadata
         }.getOrNull()
@@ -148,7 +153,7 @@ class PlexClient(private val clientId: String) {
         return container(server, "/library/onDeck?X-Plex-Container-Size=30").metadata
     }
 
-    suspend fun sections(server: PlexServer): List<PlexSection> =
+    override suspend fun sections(server: PlexServer): List<PlexSection> =
         container(server, "/library/sections").directories.filter { it.type == "movie" || it.type == "show" }
 
     /**
@@ -156,14 +161,14 @@ class PlexClient(private val clientId: String) {
      * the field scoping the API doc describes: a show's own addedAt never moves when an episode arrives); should the server not
      * take that sort, by the show's own date as before. Movies: by their own date.
      */
-    suspend fun recentlyAdded(server: PlexServer, section: PlexSection, count: Int = 24): List<PlexItem> {
+    override suspend fun recentlyAdded(server: PlexServer, section: PlexSection, count: Int): List<PlexItem> {
         if (section.type == "show") {
             val byEpisode = try {
                 container(server, recentlyAddedPath(section, count, byNewestEpisode = true)).metadata
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w("Shelf", "recently added: ${section.title} not sorted by newest episode (${e.javaClass.simpleName}: ${e.message?.substringBefore('?')}): by the show's own date")
+                Log.w("Shelf", "recently added: ${section.title} not sorted by newest episode (${dev.shelf.tv.server.safeError(e)}): by the show's own date")
                 emptyList()
             }
             if (byEpisode.isNotEmpty()) return byEpisode
@@ -182,7 +187,7 @@ class PlexClient(private val clientId: String) {
             "/library/sections/${section.key}/all?sort=$sort&X-Plex-Container-Start=0&X-Plex-Container-Size=5000",
         ).metadata
 
-    suspend fun allPage(server: PlexServer, section: PlexSection, sort: String, start: Int, size: Int): LibraryPage {
+    override suspend fun allPage(server: PlexServer, section: PlexSection, sort: String, start: Int, size: Int): LibraryPage {
         val c = container(
             server,
             "/library/sections/${section.key}/all?sort=$sort&X-Plex-Container-Start=$start&X-Plex-Container-Size=$size",
@@ -190,22 +195,22 @@ class PlexClient(private val clientId: String) {
         return LibraryPage(c.metadata, c.totalSize ?: (start + c.metadata.size))
     }
 
-    suspend fun metadata(server: PlexServer, ratingKey: String): PlexItem? =
+    override suspend fun metadata(server: PlexServer, ratingKey: String): PlexItem? =
         container(server, "/library/metadata/$ratingKey?includeOnDeck=1").metadata.firstOrNull()
 
     /** Full metadata of several items in one request: Plex takes a comma-separated list of ratingKeys. */
-    suspend fun metadataBatch(server: PlexServer, ratingKeys: List<String>): List<PlexItem> =
+    override suspend fun metadataBatch(server: PlexServer, ratingKeys: List<String>): List<PlexItem> =
         container(server, "/library/metadata/${ratingKeys.joinToString(",")}").metadata
 
-    suspend fun children(server: PlexServer, ratingKey: String): List<PlexItem> =
+    override suspend fun children(server: PlexServer, ratingKey: String): List<PlexItem> =
         container(server, "/library/metadata/$ratingKey/children").metadata
 
-    fun imageUrl(server: PlexServer, path: String?, width: Int, height: Int, png: Boolean = false): String? =
+    override fun imageUrl(server: PlexServer, path: String?, width: Int, height: Int, png: Boolean): String? =
         plexImageUrl(server, path, width, height, png)
 
-    /** Full metadata incl. media parts/streams and intro/credit markers, for playback. */
-    suspend fun playable(server: PlexServer, ratingKey: String): PlexItem? =
-        container(server, "/library/metadata/$ratingKey?includeMarkers=1&includeChapters=0").metadata.firstOrNull()
+    /** Full metadata incl. media parts/streams, intro/credit markers and the external ids (Guid), for playback. */
+    override suspend fun playable(server: PlexServer, ratingKey: String): PlexItem? =
+        container(server, "/library/metadata/$ratingKey?includeMarkers=1&includeChapters=0&includeGuids=1").metadata.firstOrNull()
 
     /**
      * Trailer from Plex's online metadata service (what the official apps play when the
@@ -224,10 +229,10 @@ class PlexClient(private val clientId: String) {
         return trailer["Media"]?.jsonArray?.firstOrNull()?.jsonObject?.let { field(it, "url") }
     }
 
-    suspend fun extras(server: PlexServer, ratingKey: String): List<PlexItem> =
+    override suspend fun extras(server: PlexServer, ratingKey: String): List<PlexItem> =
         container(server, "/library/metadata/$ratingKey/extras").metadata
 
-    suspend fun search(server: PlexServer, query: String): List<PlexItem> {
+    override suspend fun search(server: PlexServer, query: String): List<PlexItem> {
         val hubs = container(server, "/hubs/search?query=${Uri.encode(query)}&limit=30&includeCollections=0").hubs
         return hubs.flatMap { it.metadata }.filter { it.isMovie || it.isShow || it.isEpisode }
     }
@@ -239,24 +244,24 @@ class PlexClient(private val clientId: String) {
         http.run(req) { res -> if (!res.isSuccessful) throw PlexHttpException(res.code, path) }
     }
 
-    suspend fun markWatched(server: PlexServer, ratingKey: String) =
+    override suspend fun markWatched(server: PlexServer, ratingKey: String) =
         send(server, "GET", "/:/scrobble?identifier=com.plexapp.plugins.library&key=$ratingKey")
 
-    suspend fun markUnwatched(server: PlexServer, ratingKey: String) =
+    override suspend fun markUnwatched(server: PlexServer, ratingKey: String) =
         send(server, "GET", "/:/unscrobble?identifier=com.plexapp.plugins.library&key=$ratingKey")
 
-    suspend fun removeFromContinueWatching(server: PlexServer, ratingKey: String) =
+    override suspend fun removeFromContinueWatching(server: PlexServer, ratingKey: String) =
         send(server, "PUT", "/actions/removeFromContinueWatching?ratingKey=$ratingKey")
 
     /** Reports playback position so Plex (and every other device) resumes from here. */
-    suspend fun timeline(server: PlexServer, item: PlexItem, state: String, timeMs: Long, durationMs: Long) =
+    override suspend fun timeline(server: PlexServer, item: PlexItem, state: String, timeMs: Long, durationMs: Long, stream: String?) =
         send(
             server, "GET",
             "/:/timeline?ratingKey=${item.ratingKey}&key=${Uri.encode("/library/metadata/" + item.ratingKey)}" +
                 "&state=$state&time=$timeMs&duration=$durationMs&identifier=com.plexapp.plugins.library",
         )
 
-    fun directPlayUrl(server: PlexServer, part: PlexPart): String =
+    override fun directPlayUrl(server: PlexServer, part: PlexPart): String =
         server.baseUrl + part.key + "?X-Plex-Token=" + server.token
 
     /**
@@ -301,12 +306,13 @@ class PlexClient(private val clientId: String) {
         audioStreamId: Long?,
         overrides: String,
         subtitleStreamId: Long? = null,
+        mediaIndex: Int = 0,
     ): List<Pair<String, String>> {
         val hook = parseParamOverrides(overrides)
         val p = linkedMapOf(
             "hasMDE" to "1",
             "path" to "/library/metadata/" + item.ratingKey,
-            "mediaIndex" to "0",
+            "mediaIndex" to mediaIndex.toString(),
             "partIndex" to "0",
             "protocol" to "http",
             "directPlay" to "0",
@@ -384,15 +390,48 @@ class PlexClient(private val clientId: String) {
     }
 
     /** Keeps transcode [session] alive while its player reads nothing (paused): the server ends an idle one after a few minutes. */
-    suspend fun pingTranscode(server: PlexServer, session: String) =
+    override suspend fun pingDirectStream(server: PlexServer, session: String) =
         send(server, "GET", "/video/:/transcode/universal/ping?session=" + Uri.encode(session))
 
+    /** [directStreamParams], then the server's decision for them ([streamDecision]): asked for every session, a seek's too. */
+    override suspend fun directStream(
+        server: PlexServer, item: PlexItem, atMs: Long, session: String, audioStreamId: Long?, subtitleStreamId: Long?, hook: String,
+    ): DirectStreamPlan = directStream(server, item, atMs, session, audioStreamId, subtitleStreamId, hook, mediaIndex = 0)
+
+    /** [directStream] of the item's media [mediaIndex] (a title with several copies: the one that matches, see twinMediaIndex). */
+    suspend fun directStream(
+        server: PlexServer, item: PlexItem, atMs: Long, session: String, audioStreamId: Long?, subtitleStreamId: Long?, hook: String,
+        mediaIndex: Int,
+    ): DirectStreamPlan {
+        val params = directStreamParams(item, atMs, session, audioStreamId, hook, subtitleStreamId, mediaIndex)
+        fun param(k: String) = params.firstOrNull { (key, _) -> key == k }?.second
+        val answer = runCatching { streamDecision(server, params) }
+        answer.exceptionOrNull()?.let { e -> if (e is CancellationException) throw e }
+        val d = answer.getOrNull()
+        return DirectStreamPlan(
+            url = directStreamUrl(server, "start.mkv", params),
+            request = params.joinToString(" ") { (k, v) -> "$k=$v" } + " X-Plex-Token=redacted",
+            decision = d?.takeIf { x -> x.status in 200..299 }?.summary(),
+            // A decoder's message would quote what it read: the kind of failure only.
+            refusal = if (d != null) d.refusal(subtitleAsked = subtitleStreamId != null)
+            else answer.exceptionOrNull()?.let { e -> "decision failed ${dev.shelf.tv.server.safeError(e)}" } ?: "decision failed",
+            // Carried unless the server says it left the subtitle out.
+            carriesSubtitle = subtitleStreamId != null && d?.subtitle?.decision.let { x -> x == null || x == "copy" || x == "transcode" },
+            // copyts=1 (only through the test hook) keeps the file's timestamps: positions are the stream's own then.
+            keepsTimestamps = param("copyts") == "1",
+            // The sidecar subtitles beside the stream's own (subtitles=none or embedded, unless the test hook says otherwise).
+            sidecars = param("subtitles") == "none" || param("subtitles") == "embedded",
+            audioStream = d?.audio?.id?.toLongOrNull(),
+            subtitleStream = d?.subtitle?.id?.toLongOrNull(),
+        )
+    }
+
     /** Ends the transcode [session] a player has left: the server stops converting now instead of when it times out. */
-    suspend fun stopTranscode(server: PlexServer, session: String) =
+    override suspend fun stopTranscode(server: PlexServer, session: String) =
         send(server, "GET", "/video/:/transcode/universal/stop?session=" + Uri.encode(session))
 
     /** Plex's pre-generated scrub thumbnails (BIF), if the server made them for this part. */
-    suspend fun scrubIndex(server: PlexServer, part: PlexPart): BifIndex? {
+    override suspend fun scrubIndex(server: PlexServer, part: PlexPart): ScrubThumbs? {
         if (part.indexes.isNullOrBlank()) return null
         val req = Request.Builder()
             .url(server.baseUrl + "/library/parts/${part.id}/indexes/sd?interval=10000")
@@ -407,7 +446,7 @@ class PlexClient(private val clientId: String) {
     }
 
     /** Saves the chosen audio / subtitle stream on the server so every device (and the next episode) uses it. */
-    suspend fun setStreams(server: PlexServer, partId: Long, audioStreamId: Long?, subtitleStreamId: Long?) {
+    override suspend fun setStreams(server: PlexServer, partId: Long, audioStreamId: Long?, subtitleStreamId: Long?) {
         val q = buildList {
             add("allParts=1")
             audioStreamId?.let { add("audioStreamID=$it") }
@@ -416,7 +455,7 @@ class PlexClient(private val clientId: String) {
         send(server, "PUT", "/library/parts/$partId?$q")
     }
 
-    fun subtitleUrl(server: PlexServer, stream: PlexStream): String? =
+    override fun subtitleUrl(server: PlexServer, stream: PlexStream): String? =
         stream.key?.let { server.baseUrl + it + "?X-Plex-Token=" + server.token }
 
     /**

@@ -7,6 +7,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.Util
 import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexStream
+import dev.shelf.tv.server.ServerKind
 
 // Pure helpers of the player's direct stream (PlayerScreen): no player, no Android classes, so they can be unit tested.
 
@@ -56,6 +57,13 @@ internal fun plexSubtitleLabel(s: PlexStream): String =
  * its timestamps begin at 0 there. With copyts=1 (only through the test hook) they are the file's own: no offset.
  */
 internal fun directStreamBaseOffsetMs(atMs: Long, keepsTimestamps: Boolean): Long = if (keepsTimestamps) 0L else atMs / 1000 * 1000
+
+/** The direct stream's one request, which the server answers with an HTTP error when it refuses: Plex's start.mkv, Jellyfin's /Videos/<id>/stream.mkv. */
+internal fun isDirectStreamPath(path: String?): Boolean =
+    path != null && (path.endsWith("/start.mkv") || Regex("^/Videos/[^/]+/stream\\.mkv$").matches(path))
+
+/** Audio codecs (sameCodecName's) this TV takes as they are at 7.1 too: such a track never needs a conversion. */
+internal val TV_PASSTHROUGH = setOf("eac3", "ac3", "dts")
 
 /** The title position of a direct stream, HLS transcode or direct play: a session still being started reads the target it is going to. */
 internal fun titlePositionMs(streamTargetMs: Long?, baseOffsetMs: Long, playerPositionMs: Long): Long =
@@ -112,3 +120,59 @@ internal fun bestPlayableAudio(part: PlexPart?, playable: Set<Long>?, like: Plex
         .filter { s -> s.streamType == 2 && s.id in playable && (lang == null || normLanguage(s.languageCode) == lang) }
         .maxWithOrNull(compareBy<PlexStream>({ s -> s.channels ?: 0 }, { s -> s.selected }))
 }
+
+// ---------- what plays, and who sends it (the badges, the panel, the stats line) ----------
+
+/** The name a server kind is shown with: "Plex", "Jellyfin". */
+internal fun serverName(kind: String): String = if (kind == ServerKind.JELLYFIN) "Jellyfin" else "Plex"
+
+/** A converted track's codec as the badges and the panel name it ("E-AC3", "AC3"), else the player's own name for it. */
+internal fun convertedCodecName(mime: String?): String? = when (mime) {
+    MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> "E-AC3"
+    MimeTypes.AUDIO_AC3 -> "AC3"
+    null -> null
+    else -> audioCodecName(mime)
+}
+
+/** Who converts a track and to what: "Plex, E-AC3 7.1"; the server alone when neither is known. */
+internal fun conversionText(kind: String, codec: String?, channels: Int?): String {
+    val what = listOfNotNull(codec, channels?.let(::channelsName)).joinToString(" ")
+    return if (what.isEmpty()) serverName(kind) else "${serverName(kind)}, $what"
+}
+
+/** What a direct stream makes of a track of [channels]: E-AC3, up to 7.1 from Plex, 5.1 from Jellyfin (its encoder has no 7.1). */
+internal fun expectedConversion(kind: String, channels: Int?): String =
+    conversionText(kind, "E-AC3", channels?.let { c -> minOf(c, if (kind == ServerKind.JELLYFIN) 6 else 8) })
+
+/**
+ * The badge that says what plays ([mode]: PlayerScreen's playMode): "Direct play"; in the direct stream who converts the
+ * audio and what arrives ("Audio converted by Plex, E-AC3 7.1": [audioMime] and [channels] once known); "Converted by Plex".
+ */
+internal fun playModeBadge(mode: String, kind: String, audioMime: String?, channels: Int?): String = when (mode) {
+    "direct" -> "Direct play"
+    "directstream" -> "Audio converted by " + conversionText(kind, convertedCodecName(audioMime), channels)
+    else -> "Converted by ${serverName(kind)}"
+}
+
+/** The stats line's source: the server sending the stream and how ("Jellyfin direct play", "Plex direct stream"). */
+internal fun playSourceText(kind: String, mode: String): String =
+    serverName(kind) + " " + when (mode) { "direct" -> "direct play"; "directstream" -> "direct stream"; else -> "transcode" }
+
+/**
+ * True when the video a direct stream delivers ([mime], as the player reads it) is the file's own copied ([codec] as the
+ * server names it, [dolbyVision]: the file has it): the same codec, Dolby Vision kept. Unknown codecs pass.
+ */
+internal fun copiedVideo(codec: String?, dolbyVision: Boolean, mime: String?): Boolean {
+    if (dolbyVision) return mime == MimeTypes.VIDEO_DOLBY_VISION
+    return when (codec?.lowercase()) {
+        "hevc", "h265" -> mime == MimeTypes.VIDEO_H265
+        "h264", "avc" -> mime == MimeTypes.VIDEO_H264
+        else -> true
+    }
+}
+
+/** A direct stream's tracks on the copy of a Jellyfin title on Plex (PlayerScreen.twinPick). */
+internal class TwinPick(val twin: ShelfViewModel.PlexTwin, val audio: PlexStream, val subtitle: PlexStream?)
+
+/** How long a direct stream's start waits for the lookup of the title's copy on Plex, before it takes Jellyfin's 5.1. */
+internal const val TWIN_WAIT_MS = 3_000L

@@ -111,7 +111,20 @@ data class PlexPart(
     val duration: Long? = null,
     val indexes: String? = null, // "sd" when Plex generated scrub thumbnails
     @SerialName("Stream") val streams: List<PlexStream> = emptyList(),
+    /** Jellyfin's trickplay scrub thumbnails of this part (Plex has [indexes] instead). */
+    val tiles: TileSheets? = null,
 )
+
+/**
+ * Scrub thumbnails as tile sheets (Jellyfin's trickplay): [count] thumbnails of [width]x[height] px, one per [intervalMs],
+ * [columns]x[rows] to a sheet (one JPEG), in rows.
+ */
+@Serializable
+data class TileSheets(val width: Int, val height: Int, val columns: Int, val rows: Int, val count: Int, val intervalMs: Long)
+
+/** An external id of a title ("imdb://tt15239678", "tmdb://693134", "tvdb://…"): Plex's Guid tags (includeGuids=1), Jellyfin's ProviderIds. */
+@Serializable
+data class PlexGuid(val id: String = "")
 
 @Serializable
 data class PlexMedia(
@@ -206,6 +219,7 @@ data class PlexItem(
     val ratingImage: String? = null,
     val audienceRatingImage: String? = null,
     @SerialName("Marker") val markers: List<PlexMarker> = emptyList(),
+    @SerialName("Guid") val guids: List<PlexGuid> = emptyList(),
     @SerialName("Media") val media: List<PlexMedia> = emptyList(),
     val subtype: String? = null,
     val extraType: Int? = null,
@@ -304,11 +318,17 @@ class StreamDecision(
     }
 }
 
-/** A resolved, reachable server. */
+/**
+ * A resolved, reachable server. [kind] is dev.shelf.tv.server.ServerKind (a home.json written before Jellyfin reads as
+ * Plex); [userId] is the signed-in user, for a server whose library is per user (Jellyfin). A Jellyfin server's [id] is
+ * namespaced like its items' keys.
+ */
 @Serializable
 data class PlexServer(
     val id: String,
     val name: String,
     val baseUrl: String,
     val token: String,
+    val kind: String = dev.shelf.tv.server.ServerKind.PLEX,
+    val userId: String? = null,
 )

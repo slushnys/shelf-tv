@@ -21,8 +21,10 @@ data class HomeSnapshot(
     val sections: List<PlexSection> = emptyList(),
 )
 
-class HomeCache(context: Context) {
-    private val file = File(context.filesDir, "home.json")
+/** One file per media server kind ([backend]: dev.shelf.tv.server.ServerKind): Plex keeps its home.json, Jellyfin has its own. */
+class HomeCache(context: Context, backend: String = dev.shelf.tv.server.ServerKind.PLEX) {
+    private val name = if (backend == dev.shelf.tv.server.ServerKind.PLEX) "home.json" else "home-$backend.json"
+    private val file = File(context.filesDir, name)
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
     fun exists(): Boolean = file.exists()
@@ -35,7 +37,7 @@ class HomeCache(context: Context) {
     @Synchronized
     fun save(s: HomeSnapshot) {
         runCatching {
-            val tmp = File(file.parentFile, "home.json.tmp")
+            val tmp = File(file.parentFile, "$name.tmp")
             tmp.writeText(json.encodeToString(HomeSnapshot.serializer(), s))
             tmp.renameTo(file)
         }.onFailure { Log.w("Shelf", "cache write", it) }
@@ -45,6 +47,7 @@ class HomeCache(context: Context) {
     fun clear() { file.delete() }
 
     companion object {
-        fun read(context: Context): HomeSnapshot? = HomeCache(context).load()
+        /** The active server's snapshot (the screensaver's art). */
+        fun read(context: Context): HomeSnapshot? = HomeCache(context, Prefs(context).activeBackend).load()
     }
 }

@@ -1,6 +1,9 @@
 package dev.shelf.tv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -31,14 +35,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import dev.shelf.tv.server.ServerKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -94,6 +111,224 @@ fun LoginScreen(vm: ShelfViewModel) {
     }
 }
 
+// ---------------------------------------------------------------- server choice
+
+/** The Plex and Jellyfin servers on the LAN (first run, Settings → Media Server), and the ways to one that was not found. */
+@Composable
+fun ServerPickScreen(vm: ShelfViewModel) {
+    val mem = vm.focus
+    val firstRun = remember { vm.firstRun }
+    LaunchedEffect(Unit) { vm.scanServers(firstRun) }
+    val found = vm.discovered
+    val active = vm.server
+    // The scan ended with servers and no key was pressed meanwhile: focus goes from the address row (the only one there was)
+    // to the first server found, the likely pick.
+    val firstFound = found?.firstOrNull()?.let { f -> "found" + f.kind + f.id }
+    LaunchedEffect(firstFound) { if (firstFound != null && !mem.userMoved()) mem.pending = firstFound }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().padding(horizontal = 220.dp),
+            contentPadding = PaddingValues(top = 70.dp, bottom = 60.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item(key = "title") { Text("Media Server", color = Tok.Text, fontSize = 36.sp, fontWeight = FontWeight.Bold) }
+            item(key = "intro") {
+                Text(
+                    when {
+                        found == null -> "Looking for Plex and Jellyfin servers on your network…"
+                        found.isEmpty() -> "No server answered on this network. Enter a Jellyfin address, or sign in to your Plex account."
+                        else -> "Choose the server Shelf shows. You can switch at any time in Settings."
+                    },
+                    color = Tok.Text2, fontSize = 16.sp, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp),
+                )
+            }
+            // Stable keys: the rows found arrive above the focused one (scanning), which must keep its focus.
+            found?.let { list ->
+                item(key = "foundlabel") { SectionLabel("On this network") }
+                items(list.size, key = { i -> "found" + list[i].kind + list[i].id }) { i ->
+                    val f = list[i]
+                    val kind = if (f.kind == ServerKind.JELLYFIN) "Jellyfin" else "Plex"
+                    val current = active != null && active.kind == f.kind &&
+                        (if (f.kind == ServerKind.JELLYFIN) active.id == dev.shelf.tv.jellyfin.jfKey(f.id) else active.id == f.id)
+                    SettingRow(
+                        f.name,
+                        "$kind - ${f.address.substringAfter("://")}",
+                        Modifier.remembersFocus("found" + f.kind + f.id, mem, isDefault = i == 0),
+                        checked = current,
+                    ) { vm.pickFound(f) }
+                }
+            }
+            item(key = "otherlabel") { SectionLabel("Other") }
+            item(key = "jfaddr") {
+                SettingRow("Jellyfin", "Enter the server's address", Modifier.remembersFocus("jfaddr", mem, isDefault = found.isNullOrEmpty())) {
+                    vm.typeJellyfinAddress()
+                }
+            }
+            item(key = "plexacct") {
+                SettingRow("Plex", "Sign in with your Plex account (plex.tv/link)", Modifier.remembersFocus("plexacct", mem)) { vm.usePlexAccount() }
+            }
+            if (found != null) item(key = "rescan") { SettingRow("Search Again", null, Modifier.remembersFocus("rescan", mem)) { vm.scanServers(false) } }
+            if (firstRun) item(key = "skipsrv") { SettingRow("Skip for Now", null, Modifier.remembersFocus("skipsrv", mem)) { vm.skipPlex() } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- jellyfin sign-in
+
+/** What the Jellyfin sign-in screen shows: each step has its own default focus. */
+internal enum class JellyfinStep { ADDRESS, CHECKING, CODE, PASSWORD, SIGNING_IN }
+
+/**
+ * The step for [state]. With Quick Connect on, the code stands alone and user name and password come only when asked for
+ * ([byPassword]): a focused text field brings up the TV's keyboard, which would cover the code.
+ */
+internal fun jellyfinStep(state: JellyfinSignIn, byPassword: Boolean): JellyfinStep = when (state) {
+    is JellyfinSignIn.Address -> JellyfinStep.ADDRESS
+    JellyfinSignIn.Checking -> JellyfinStep.CHECKING
+    is JellyfinSignIn.Server -> if (state.quickConnect && !byPassword) JellyfinStep.CODE else JellyfinStep.PASSWORD
+    JellyfinSignIn.SigningIn -> JellyfinStep.SIGNING_IN
+}
+
+@Composable
+fun JellyfinLoginScreen(vm: ShelfViewModel) {
+    DisposableEffect(Unit) { onDispose { vm.stopJellyfinSignIn() } }
+    val mem = vm.focus
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val state = vm.jfSignIn
+    var address by remember { mutableStateOf(vm.prefs.jellyfinAddress ?: "") }
+    var user by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var byPassword by remember { mutableStateOf(false) }
+    val step = jellyfinStep(state, byPassword)
+    // What had focus goes with its step: the next step's default tile takes it (else no key would land anywhere).
+    LaunchedEffect(step) { mem.pending = FocusMemory.DEFAULT }
+    // At the top of the screen, as Search's field is: the TV's keyboard takes the lower half.
+    Box(Modifier.fillMaxSize().padding(top = 44.dp), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.width(720.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Connect Jellyfin", color = Tok.Text, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            when (step) {
+                JellyfinStep.ADDRESS -> {
+                    Text("Your Jellyfin server's address", color = Tok.Text2, fontSize = 18.sp)
+                    Spacer(Modifier.height(14.dp))
+                    InputField(address, { address = it }, "192.168.1.20:8096", Modifier.remembersFocus("jfaddress", mem, isDefault = true), ImeAction.Go) {
+                        vm.jellyfinConnectTo(address)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text((state as? JellyfinSignIn.Address)?.error ?: "", color = Tok.Text2, fontSize = 16.sp)
+                    Spacer(Modifier.height(16.dp))
+                    ActionButton("Connect", Modifier.remembersFocus("jfgo", mem), primary = true) { vm.jellyfinConnectTo(address) }
+                }
+                JellyfinStep.CHECKING -> {
+                    Text("Connecting…", color = Tok.Text3, fontSize = 18.sp)
+                    Spacer(Modifier.height(28.dp))
+                    ActionButton("Cancel", Modifier.remembersFocus("jfcancel", mem, isDefault = true)) { vm.stopJellyfinSignIn() }
+                }
+                JellyfinStep.CODE -> {
+                    val at = state as JellyfinSignIn.Server
+                    Text(at.name, color = Tok.Text2, fontSize = 18.sp)
+                    Spacer(Modifier.height(22.dp))
+                    Text("In the Jellyfin app on your phone or computer, open", color = Tok.Text2, fontSize = 17.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Settings → Quick Connect", color = Tok.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text("and enter", color = Tok.Text2, fontSize = 17.sp)
+                    Spacer(Modifier.height(18.dp))
+                    val code = at.code
+                    if (code == null) Text("Getting a code…", color = Tok.Text3, fontSize = 18.sp) else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        code.forEach { ch ->
+                            Box(
+                                Modifier.size(width = 64.dp, height = 84.dp).clip(RoundedCornerShape(12.dp)).background(Tok.Pill),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(ch.toString(), color = Tok.Text, fontSize = 42.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(at.error ?: "This screen continues by itself.", color = Tok.Text3, fontSize = 15.sp)
+                    Spacer(Modifier.height(28.dp))
+                    ActionButton("Sign In with a Password", Modifier.remembersFocus("jfbypass", mem, isDefault = true)) { byPassword = true }
+                }
+                JellyfinStep.PASSWORD -> {
+                    val at = state as JellyfinSignIn.Server
+                    Text(at.name, color = Tok.Text2, fontSize = 18.sp)
+                    Spacer(Modifier.height(14.dp))
+                    // Next on the keyboard goes on to the password (given an action of its own, the field no longer moves by itself).
+                    InputField(user, { user = it }, "User name", Modifier.remembersFocus("jfuser", mem, isDefault = true), ImeAction.Next) {
+                        focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    InputField(password, { password = it }, "Password", Modifier.remembersFocus("jfpass", mem), ImeAction.Done, password = true) {
+                        vm.jellyfinPassword(user, password)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(at.error ?: "", color = Tok.Text2, fontSize = 16.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        ActionButton("Sign In", Modifier.remembersFocus("jfsignin", mem), primary = true) { vm.jellyfinPassword(user, password) }
+                        if (at.quickConnect) ActionButton("Use Quick Connect", Modifier.remembersFocus("jfbycode", mem)) { byPassword = false }
+                    }
+                }
+                JellyfinStep.SIGNING_IN -> Text("Signing in…", color = Tok.Text3, fontSize = 18.sp)
+            }
+        }
+    }
+}
+
+/**
+ * Up and Down leave a one-line text field for the tile above or below. Compose does this itself for a D-pad, but not for
+ * keys from a virtual device (adb's `input keyevent`), which then moved nothing once a field had focus.
+ */
+@Composable
+internal fun Modifier.leavesFieldOnUpDown(): Modifier {
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    return onPreviewKeyEvent { e ->
+        if (e.type != KeyEventType.KeyDown) false
+        else when (e.key) {
+            Key.DirectionDown -> focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)
+            Key.DirectionUp -> focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Up)
+            else -> false
+        }
+    }
+}
+
+/** A one-line text field styled as Search's: white while focused (focus, or OK, brings up the TV's keyboard). */
+@Composable
+private fun InputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier,
+    ime: ImeAction,
+    password: Boolean = false,
+    onDone: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (focused) Color.White else Tok.Pill)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+    ) {
+        if (value.isEmpty()) Text(placeholder, color = if (focused) Color.Gray else Tok.Text3, fontSize = 20.sp)
+        @Suppress("DEPRECATION") // as SearchScreen's: the TextFieldState overload is not verified on the TV
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = if (focused) Color.Black else Tok.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium),
+            cursorBrush = SolidColor(if (focused) Color.Black else Color.White),
+            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(
+                imeAction = ime,
+                keyboardType = if (password) KeyboardType.Password else KeyboardType.Uri,
+                autoCorrectEnabled = false,
+            ),
+            keyboardActions = KeyboardActions(onAny = { onDone() }),
+            modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.leavesFieldOnUpDown(),
+        )
+    }
+}
+
 // ---------------------------------------------------------------- settings
 
 @Composable
@@ -111,9 +346,44 @@ fun SettingsScreen(vm: ShelfViewModel) {
         ) {
             item { Text("Settings", color = Tok.Text, fontSize = 36.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 18.dp)) }
 
-            item { SectionLabel("Plex") }
+            val jf = vm.prefs.activeBackend == ServerKind.JELLYFIN
+            item { SectionLabel(if (jf) "Jellyfin" else "Plex") }
+            item {
+                SettingRow(
+                    "Media Server",
+                    (if (jf) "Jellyfin" else "Plex") + " - find the servers on your network, or switch to another",
+                    Modifier.remembersFocus("media", mem),
+                ) { vm.push(Screen.ServerPick) }
+            }
             val state = vm.plexState
-            when (state) {
+            if (jf) {
+                val login = vm.prefs.jellyfin
+                when (state) {
+                    is PlexState.Ready, is PlexState.Connecting, is PlexState.Error -> {
+                        item {
+                            SettingRow(
+                                "Account",
+                                when (state) {
+                                    is PlexState.Ready -> listOfNotNull(login?.userName, login?.name).joinToString(" on ").ifEmpty { "Connected" }
+                                    is PlexState.Error -> state.message
+                                    else -> "Connecting…"
+                                },
+                                Modifier.remembersFocus("jfacct", mem, isDefault = true),
+                            ) { vm.retry() }
+                        }
+                        item {
+                            SettingRow("Sign Out", login?.url?.substringAfter("://"), Modifier.remembersFocus("jfsignout", mem)) {
+                                mem.pending = FocusMemory.DEFAULT; vm.signOut()
+                            }
+                        }
+                    }
+                    else -> item {
+                        SettingRow("Connect Jellyfin", "Show your Jellyfin library on the home screen", Modifier.remembersFocus("jfconnect", mem, isDefault = true)) {
+                            vm.typeJellyfinAddress()
+                        }
+                    }
+                }
+            } else when (state) {
                 is PlexState.Ready, is PlexState.Connecting, is PlexState.Error -> {
                     item {
                         SettingRow(
@@ -180,6 +450,16 @@ fun SettingsScreen(vm: ShelfViewModel) {
                     if (up4k) "Up to 4K - when the server must convert a 4K film, it keeps up to 4K (80 Mbps, H.264 or HEVC)" else "1080p - the server converts to 1080p H.264 at 40 Mbps",
                     Modifier.remembersFocus("convq", mem),
                 ) { up4k = !up4k; vm.prefs.conversionUpTo4k = up4k }
+            }
+            // Jellyfin's conversion of a 7.1 track is 5.1; Plex's copy of the same title gives 7.1 (only with both signed in).
+            if (vm.prefs.jellyfin != null && vm.prefs.plexToken != null) item {
+                var fromPlex by remember { mutableStateOf(vm.prefs.surroundFromPlex) }
+                SettingRow(
+                    "7.1 from Plex",
+                    if (fromPlex) "On - a Jellyfin title's TrueHD or 7.1 track plays from Plex's copy of it in 7.1 (Jellyfin converts to 5.1)" else "Off - Jellyfin titles play only from Jellyfin (a 7.1 track it converts is 5.1)",
+                    Modifier.remembersFocus("surroundplex", mem),
+                    checked = fromPlex,
+                ) { fromPlex = !fromPlex; vm.prefs.surroundFromPlex = fromPlex }
             }
             item {
                 var trailers by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(vm.prefs.backgroundTrailers) }

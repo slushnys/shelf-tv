@@ -17,7 +17,7 @@ import android.widget.TextView
 import coil.load
 import dev.shelf.tv.data.HomeCache
 import dev.shelf.tv.plex.PlexItem
-import dev.shelf.tv.plex.plexImageUrl
+import dev.shelf.tv.server.serverImageUrl
 import dev.shelf.tv.ui.clockText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +94,7 @@ class ShelfDream : DreamService() {
             .distinctBy { it.titleOwnerKey }
         return items.mapNotNull { item ->
             val art = item.art ?: item.grandparentArt ?: return@mapNotNull null
-            plexImageUrl(server, art, 1920, 1080)?.let { it to item.headline }
+            serverImageUrl(server, art, 1920, 1080)?.let { it to item.headline }
         }.shuffled()
     }
 

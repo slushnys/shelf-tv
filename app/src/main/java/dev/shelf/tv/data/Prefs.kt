@@ -1,10 +1,11 @@
 package dev.shelf.tv.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.util.UUID
 
-class Prefs(context: Context) {
-    private val sp = context.getSharedPreferences("shelf", Context.MODE_PRIVATE)
+class Prefs(private val sp: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences("shelf", Context.MODE_PRIVATE))
 
     val clientId: String
         get() = sp.getString(KEY_CLIENT_ID, null) ?: UUID.randomUUID().toString().also {
@@ -23,6 +24,46 @@ class Prefs(context: Context) {
     var plexSkipped: Boolean
         get() = sp.getBoolean(KEY_SKIPPED, false)
         set(v) = sp.edit().putBoolean(KEY_SKIPPED, v).apply()
+
+    /**
+     * The media server Shelf shows: ServerKind.PLEX or ServerKind.JELLYFIN; null = never chosen (an install from before
+     * Jellyfin, or a first run before the choice): [activeBackend] reads it as Plex, so an existing install stays on Plex.
+     */
+    var backend: String?
+        get() = sp.getString(KEY_BACKEND, null)
+        set(v) = sp.edit().putString(KEY_BACKEND, v).apply()
+
+    val activeBackend: String get() = backend ?: dev.shelf.tv.server.ServerKind.PLEX
+
+    /**
+     * The Jellyfin sign-in (kept while Plex is the active one, and the other way round); null = not signed in. Its address,
+     * token and user are written together and only here, so a token is only ever sent to the address it was issued for.
+     */
+    var jellyfin: JellyfinLogin?
+        get() {
+            val url = sp.getString(KEY_JF_URL, null) ?: return null
+            val token = sp.getString(KEY_JF_TOKEN, null) ?: return null
+            val user = sp.getString(KEY_JF_USER, null) ?: return null
+            return JellyfinLogin(url, token, user, sp.getString(KEY_JF_SERVER, null).orEmpty(), sp.getString(KEY_JF_NAME, null) ?: "Jellyfin", sp.getString(KEY_JF_USER_NAME, null))
+        }
+        set(v) = sp.edit().apply {
+            if (v == null) {
+                // The address stays, as the one the sign-in screen offers again.
+                sp.getString(KEY_JF_URL, null)?.let { u -> if (!sp.contains(KEY_JF_ADDRESS)) putString(KEY_JF_ADDRESS, u) }
+                remove(KEY_JF_TOKEN).remove(KEY_JF_USER).remove(KEY_JF_USER_NAME)
+            } else {
+                putString(KEY_JF_URL, v.url).putString(KEY_JF_TOKEN, v.token).putString(KEY_JF_USER, v.userId)
+                    .putString(KEY_JF_SERVER, v.serverId).putString(KEY_JF_NAME, v.name).putString(KEY_JF_USER_NAME, v.userName)
+            }
+        }.apply()
+
+    /**
+     * The Jellyfin address last typed or found, for the sign-in screen (else the signed-in one's). Apart from the sign-in
+     * ([jellyfin]): an address picked or typed before signing in there never pairs the old token with the new host.
+     */
+    var jellyfinAddress: String?
+        get() = sp.getString(KEY_JF_ADDRESS, null) ?: sp.getString(KEY_JF_URL, null)
+        set(v) = sp.edit().putString(KEY_JF_ADDRESS, v).apply()
 
     /** Ordered package names pinned to the home dock; null = never configured. */
     var pinnedApps: List<String>?
@@ -82,6 +123,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("conversion_up_to_4k", true)
         set(v) = sp.edit().putBoolean("conversion_up_to_4k", v).apply()
 
+    /**
+     * "7.1 from Plex": a Jellyfin title's TrueHD or other 7.1 track the TV cannot play is played from Plex's copy of the
+     * title when Plex is signed in and has it (Plex converts to E-AC3 7.1, Jellyfin to 5.1). Watched state stays on Jellyfin.
+     * Opt-in: off, a Jellyfin title plays only from Jellyfin. The key is not stage 2's `jf_surround_from_plex` (on by
+     * default then), so nothing stored by that build turns it on.
+     */
+    var surroundFromPlex: Boolean
+        get() = sp.getBoolean("jf_plex_surround_opt_in", false)
+        set(v) = sp.edit().putBoolean("jf_plex_surround_opt_in", v).apply()
+
     /** Small network/buffer readout in the player. */
     var playbackStats: Boolean
         get() = sp.getBoolean("playback_stats", true)
@@ -117,6 +168,14 @@ class Prefs(context: Context) {
     fun signOut() = sp.edit().remove(KEY_TOKEN).remove(KEY_SERVER).apply()
 
     private companion object {
+        const val KEY_BACKEND = "backend"
+        const val KEY_JF_URL = "jf_url"
+        const val KEY_JF_ADDRESS = "jf_address"
+        const val KEY_JF_TOKEN = "jf_token"
+        const val KEY_JF_USER = "jf_user"
+        const val KEY_JF_USER_NAME = "jf_user_name"
+        const val KEY_JF_SERVER = "jf_server_id"
+        const val KEY_JF_NAME = "jf_server_name"
         const val KEY_CLIENT_ID = "client_id"
         const val KEY_TOKEN = "plex_token"
         const val KEY_SERVER = "plex_server"
@@ -124,3 +183,6 @@ class Prefs(context: Context) {
         const val KEY_PINNED = "pinned_apps"
     }
 }
+
+/** A Jellyfin sign-in: the server's [url] (base URL), the user's [token] and [userId], and the server's own id and name. */
+data class JellyfinLogin(val url: String, val token: String, val userId: String, val serverId: String, val name: String, val userName: String?)

@@ -2,6 +2,7 @@
 
 package dev.shelf.tv.ui
 
+import dev.shelf.tv.server.ServerKind
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
@@ -551,11 +552,16 @@ private fun AddTile(modifier: Modifier = Modifier, itemModifier: Modifier = Modi
 @Composable
 private fun PlexStatus(vm: ShelfViewModel) {
     val state = vm.plexState
+    // The server shown: its own name, and its own sign-in (a Plex link here would land on the Jellyfin sign-in after it).
+    val jf = vm.prefs.activeBackend == ServerKind.JELLYFIN
+    val name = if (jf) "Jellyfin" else "Plex"
     val (msg, action) = when (state) {
-        is PlexState.Ready -> "Nothing in progress. Start something in Plex and it shows up here." to null
-        PlexState.Connecting, PlexState.Unknown -> "Connecting to Plex…" to null
-        is PlexState.Error -> "Plex: ${state.message}" to ("Retry" to { vm.retry() })
-        else -> "Connect Plex to see what you're watching." to ("Connect Plex" to { vm.push(Screen.Login) })
+        is PlexState.Ready -> "Nothing in progress. Start something in $name and it shows up here." to null
+        PlexState.Connecting, PlexState.Unknown -> "Connecting to $name…" to null
+        is PlexState.Error -> "$name: ${state.message}" to ("Retry" to { vm.retry() })
+        // No server ever chosen (the first run's list was left): back to the list, not straight to a Plex link.
+        else -> if (vm.firstRun) "Connect Plex or Jellyfin to see what you're watching." to ("Choose a Server" to { vm.push(Screen.ServerPick) })
+        else "Connect $name to see what you're watching." to ("Connect $name" to { if (jf) vm.typeJellyfinAddress() else vm.push(Screen.Login) })
     }
     Row(
         Modifier.padding(start = Tok.Edge, top = 8.dp, bottom = 28.dp),
@@ -611,7 +617,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message
+            error = dev.shelf.tv.server.safeError(e) // the status or the kind: never a message that quotes the server's answer
         } finally {
             if (!complete && have == null) vm.libraryCache.remove(cacheKey) // never keep a half-loaded list as if complete
         }
@@ -696,7 +702,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
         }
         when {
             vm.server == null -> item("none", span = { GridItemSpan(maxLineSpan) }) {
-                Text("Connect Plex in Settings to browse your library.", color = Tok.Text2, fontSize = 17.sp)
+                Text("Connect ${if (vm.prefs.activeBackend == ServerKind.JELLYFIN) "Jellyfin" else "Plex"} in Settings to browse your library.", color = Tok.Text2, fontSize = 17.sp)
             }
             items != null -> items(items, key = { "g" + it.ratingKey }) { item ->
                 PosterCard(
