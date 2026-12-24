@@ -289,8 +289,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun hasPrefetched(ratingKey: String): Boolean = playableCache[ratingKey]?.fresh() == true
 
     /**
-     * Metadata for playback. A fresh prefetch is used once (never a stale viewOffset: entries die
-     * after a minute, on every refresh and every playback report); otherwise a plain fetch.
+     * Metadata for playback. A fresh prefetch is used once (never a stale viewOffset: entries die after a minute, on
+     * every refresh that changed something, and the title's own on its playback report); otherwise a plain fetch.
      */
     suspend fun playable(ratingKey: String): PlexItem? {
         val s = server ?: return null
@@ -1189,12 +1189,21 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Reports the final position; Plex marks the title watched past ~90%. */
+    /**
+     * Reports the final position; Plex marks the title watched past ~90%, or in its final credits. Jellyfin knows only its
+     * percentage: a title left in its final credits ([finished]) would stay in progress there, and keep the show's next
+     * episode out of Up Next, so it is marked watched after the report.
+     */
     fun reportStopped(item: PlexItem, atMs: Long, durationMs: Long) {
         val s = server ?: return
-        playableCache.clear() // viewOffset is about to change
+        playableCache.remove(item.ratingKey) // its viewOffset is about to change; the next episode's prefetch stays good
         viewModelScope.launch {
             val _ = runCatching { clientFor(s).timeline(s, item, "stopped", atMs, durationMs) }
+            if (s.isJellyfin && finished(atMs, durationMs, item.markers)) {
+                val marked = runCatching { clientFor(s).markWatched(s, item.ratingKey) }
+                Log.i("ShelfPlayer", "finished key=${item.ratingKey} at=${atMs}ms of ${durationMs}ms: marked watched ${marked.exceptionOrNull()?.let { e -> "failed (${safeError(e)})" } ?: "ok"}")
+            }
+            playableCache.remove(item.ratingKey) // one fetched again meanwhile (the player's Previous) may still have the old one
             delay(600)
             refresh(force = true)
         }
