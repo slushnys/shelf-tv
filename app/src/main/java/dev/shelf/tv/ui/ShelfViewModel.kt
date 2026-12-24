@@ -11,6 +11,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.shelf.tv.apps.AppsRepo
 import dev.shelf.tv.apps.TvApp
+import dev.shelf.tv.apps.keptPins
+import dev.shelf.tv.apps.movedPin
+import dev.shelf.tv.apps.toggledPin
 import dev.shelf.tv.data.Prefs
 import dev.shelf.tv.plex.PlexClient
 import dev.shelf.tv.plex.PlexItem
@@ -79,8 +82,6 @@ sealed interface PlexState {
     data class Ready(val server: PlexServer) : PlexState
     data class Error(val message: String) : PlexState
 }
-
-data class LibraryShelf(val section: PlexSection, val items: List<PlexItem>)
 
 /** What [query] found: in the library, and online beyond it. */
 class SearchResults(val query: String, val library: List<PlexItem>, val online: List<PlexItem>)
@@ -206,6 +207,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Bumped after a refresh that changed the content, so open screens can reload their data. */
     var dataVersion by mutableStateOf(0); private set
 
+    /** Bumped when the server answers again after a failure and by every connect: a list or page that failed to load loads again on it. */
+    var serverBack by androidx.compose.runtime.mutableIntStateOf(0); private set
+
+    /** How the server shown answers, and since when: what Home and Settings say of it (see HomeRules.kt). */
+    var health by mutableStateOf(HomeHealth()); private set
 
     /** True while the player is leaving towards Home (Home is drawn underneath). */
     var playerExiting by mutableStateOf(false)
@@ -319,6 +325,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     var foreground by mutableStateOf(true); private set
 
     fun onForeground(on: Boolean) {
+        val woke = on && !foreground
         foreground = on
         if (!on) {
             engine?.drop()
@@ -326,6 +333,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             viewModelScope.launch { dev.shelf.tv.data.DebugProps.refresh() }
             watchlist.refresh(force = true) // what was added on the phone meanwhile is there at once
+            if (woke) askAfterWake()
         }
     }
 
@@ -397,21 +405,28 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         menuFor = item
     }
 
-    /** clearLogo path per title owner ("" = known to have none). */
-    private val logos = androidx.compose.runtime.mutableStateMapOf<String, String>()
-    /** IMDb score per title owner (NaN = known to have none). */
-    private val imdbScores = androidx.compose.runtime.mutableStateMapOf<String, Double>()
-    /** An episode's own IMDb score per episode ratingKey (NaN = known to have none). */
-    private val episodeScores = androidx.compose.runtime.mutableStateMapOf<String, Double>()
+    // Kept by the server's own keys: all of these go with the server (forgetServer). "None" holds for a day (stillKnown).
+    /** clearLogo path per title owner. */
+    private val logos = androidx.compose.runtime.mutableStateMapOf<String, Looked<String>>()
+    /** IMDb score per title owner. */
+    private val imdbScores = androidx.compose.runtime.mutableStateMapOf<String, Looked<Double>>()
+    /** An episode's own IMDb score per episode ratingKey. */
+    private val episodeScores = androidx.compose.runtime.mutableStateMapOf<String, Looked<Double>>()
+    /** Title owners being looked up now. */
     private val logoRequests = HashSet<String>()
 
     /** Muted background trailer currently playing (direct URL), if any. */
     var ambientTrailer by mutableStateOf<String?>(null)
-    private val trailerCache = androidx.compose.runtime.mutableStateMapOf<String, String>() // ratingKey -> url or ""
+    /** Trailer URL per title owner. A URL holds the server's address and token. */
+    private val trailerCache = androidx.compose.runtime.mutableStateMapOf<String, Looked<String>>()
 
     private var socket: okhttp3.WebSocket? = null
     private var socketServerId: String? = null
     private var socketUrl: String? = null
+    /** The socket was down: what changed meanwhile was not told, so Home is read once it is up again. */
+    private var socketMissed = false
+    /** The library changed while Shelf was not in use. */
+    private var changedWhileAway = false
     private var liveRefreshJob: Job? = null
     private var refreshJob: Job? = null
     private var refocusAfterRefresh = false
@@ -431,6 +446,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** What home.json currently holds, so an unchanged refresh doesn't rewrite it. */
     private var savedSnapshot: dev.shelf.tv.data.HomeSnapshot? = null
+    /** One file job after another: an older Home is never written over a newer one. */
+    private val saver = Dispatchers.IO.limitedParallelism(1)
 
     /** True once we know whether there is anything to continue watching. */
     val contentSettled: Boolean
@@ -442,24 +459,37 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     private var linkJob: Job? = null
     private var connectJob: Job? = null
-    private var lastRefresh = 0L
+    /** elapsedRealtime of the last refresh and of the last lookup of the server (the wall clock jumps when the TV gets its time). */
+    private var lastRefresh = NEVER
+    private var lastLookup = NEVER
 
     // ---------------- apps ----------------
 
     fun loadApps() {
         viewModelScope.launch {
-            val list = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { apps.installedApps() }.getOrNull() }
-                ?: return@launch
+            val saved = prefs.pinnedApps
+            // At a start the pinned ones come first: the scan of every installed app takes a while, and only Choose Apps needs it.
+            if (saved != null && installed.isEmpty() && pinned.isEmpty()) {
+                val first = withContext(Dispatchers.IO) { runCatching { apps.appsFor(saved) }.getOrNull() }
+                if (first != null && installed.isEmpty()) showPins(first)
+            }
+            val list = withContext(Dispatchers.IO) { runCatching { apps.installedApps() }.getOrNull() } ?: return@launch
             applyApps(list)
         }
     }
 
     private fun applyApps(list: List<TvApp>) {
         installed = list
-        val byPkg = installed.associateBy { it.packageName }
         val saved = prefs.pinnedApps
-        val order = saved ?: defaultPins().also { prefs.pinnedApps = it }
-        pinned = order.mapNotNull { byPkg[it] }
+        val kept = saved?.let { keptPins(it, AppsRepo.uninstalled) } ?: defaultPins()
+        if (kept != saved) prefs.pinnedApps = kept
+        showPins(list)
+    }
+
+    /** The pins as tiles, those found among [tiles]; one that is not there right now stays in the saved order (AppPins.kt). */
+    private fun showPins(tiles: List<TvApp>) {
+        val byPkg = tiles.associateBy { it.packageName }
+        pinned = prefs.pinnedApps.orEmpty().mapNotNull { byPkg[it] }
     }
 
     private fun defaultPins(): List<String> {
@@ -473,25 +503,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     fun isPinned(pkg: String) = pinned.any { it.packageName == pkg }
 
-    fun togglePin(app: TvApp) {
-        val order = pinned.map { it.packageName }.toMutableList()
-        if (!order.remove(app.packageName)) order.add(app.packageName)
-        savePins(order)
-    }
+    fun togglePin(app: TvApp) = savePins(toggledPin(prefs.pinnedApps.orEmpty(), app.packageName))
 
     fun movePin(pkg: String, delta: Int) {
-        val order = pinned.map { it.packageName }.toMutableList()
-        val i = order.indexOf(pkg)
-        val j = i + delta
-        if (i < 0 || j !in order.indices) return
-        order.add(j, order.removeAt(i))
-        savePins(order)
+        savePins(movedPin(prefs.pinnedApps.orEmpty(), pinned.mapTo(HashSet()) { it.packageName }, pkg, delta) ?: return)
     }
 
     private fun savePins(order: List<String>) {
         prefs.pinnedApps = order
-        val byPkg = installed.associateBy { it.packageName }
-        pinned = order.mapNotNull { byPkg[it] }
+        showPins(pinned + installed)
     }
 
     /** Paint the last known home immediately; the network refresh replaces it moments later. */
@@ -503,29 +523,41 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         restoringSnapshot = true
         viewModelScope.launch {
             try {
-                // Reading and decoding the file is the slow part: keep it off the main thread.
-                val (snap, titles) = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                // Reading and decoding the files is the slow part: off the main thread, the two side by side.
+                val usable = withContext(Dispatchers.IO) {
                     // A start that follows a crash seconds after launch may be crashing on the cached Home: drop it, rebuild from the network.
-                    if (dev.shelf.tv.data.CrashLog.previousRunCrashedEarly()) { file.clear(); watchlistCache.clear(); null to null }
-                    else (if (home) file.load() else null) to (if (listed) watchlistCache.load() else null)
+                    if (!dev.shelf.tv.data.CrashLog.previousRunCrashedEarly()) true else { file.clear(); watchlistCache.clear(); false }
                 }
-                watchlist.restore(titles) // inside the same hold as Home: the row does not pop in
-                val s = snap?.server ?: return@launch
-                // A connect/sign-out that finished meanwhile knows better than the file (or a switch to the other server kind).
-                if (plexState is PlexState.Ready || !signedIn() || s.kind != prefs.activeBackend) return@launch
-                savedSnapshot = snap
-                continueWatching = snap.continueWatching
-                recent = snap.recent.map { LibraryShelf(it.section, it.items) }
-                sections = snap.sections
-                spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
-                plexState = PlexState.Ready(s)
-                loadedOnce = true
-                // Root's ON_RESUME refresh bailed out while the server was unknown.
-                refresh()
+                if (!usable) return@launch
+                // The Watchlist is inside the same hold as Home (the row does not pop in), but Home does not wait for it.
+                kotlinx.coroutines.coroutineScope {
+                    if (listed) launch { watchlist.restore(withContext(Dispatchers.IO) { watchlistCache.load() }) }
+                    if (home) {
+                        val (snap, savedAt) = withContext(Dispatchers.IO) { val at = file.savedAt(); file.load() to at }
+                        if (snap != null) applySnapshot(snap, savedAt)
+                    }
+                }
             } finally {
                 restoringSnapshot = false
             }
         }
+    }
+
+    private fun applySnapshot(snap: dev.shelf.tv.data.HomeSnapshot, savedAt: Long?) {
+        val s = snap.server ?: return
+        // A connect/sign-out that finished meanwhile knows better than the file (or a switch to the other server kind).
+        if (plexState is PlexState.Ready || !signedIn() || s.kind != prefs.activeBackend) return
+        if (isStandIn(s, prefs.serverId)) return // written by an older Shelf: not the user's server
+        savedSnapshot = snap
+        continueWatching = snap.continueWatching
+        recent = snap.recent.map { LibraryShelf(it.section, it.items) }
+        sections = snap.sections
+        spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
+        health = HomeHealth(goodAt = savedAt)
+        plexState = PlexState.Ready(s)
+        loadedOnce = true
+        // Root's ON_RESUME refresh bailed out while the server was unknown.
+        refresh()
     }
 
     // ---------------- plex auth ----------------
@@ -552,21 +584,29 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Debug builds: point straight at a server, skipping plex.tv (used for UI testing). */
     fun debugConnect(url: String, token: String) {
         prefs.backend = ServerKind.PLEX
-        cancelReconnect(); connectJob?.cancel()
+        cancelRetry(); connectJob?.cancel()
         if (prefs.plexToken != token) { prefs.plexToken = token; watchlist.reset() } // another account: its list, not the last one's
+        forgetServer() // every debug server has the same id
         servers = listOf(PlexServer("debug", "Debug Server", url.trimEnd('/'), token))
         if (screen == Screen.Login) back()
         selectServer(servers.first())
     }
 
-    private var lastDiscovery = 0L
-
-    /** Pending automatic reconnect (see [scheduleReconnect]); null when none is waiting. */
+    /** The next automatic try (see [scheduleRetry]); null when none is waiting. */
     private var retryJob: Job? = null
     private var retryAttempt = 0
 
-    /** True after a refresh failed: the next successful connect refreshes at once instead of waiting for the throttle. */
+    /** True after a refresh that failed or brought only a part of Home. */
     private var refreshFailed = false
+    /** True after a connect that found no server or did not get as far. */
+    private var lookupFailed = false
+
+    /** A grid or a title's page could not load (see [loadFailed]). */
+    private var loadMissed = false
+
+    /** Nothing is left to ask again for: the user's own server is shown, all of Home came and no list waits for the server. */
+    private val settled: Boolean
+        get() = server?.let { !isStandIn(it, prefs.serverId) } == true && !refreshFailed && !lookupFailed && !loadMissed
 
     private val netCallback = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: android.net.Network) {
@@ -584,32 +624,68 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onNetworkAvailable() {
         watchlist.refresh(force = watchlist.unreachable) // plex.tv's, whichever server is shown
-        if (!signedIn()) return
-        // The callback also fires for the network already up when it is registered: that connect is under way.
-        if (System.currentTimeMillis() - lastDiscovery < 3_000) return
-        if (plexState is PlexState.Ready && retryJob?.isActive != true && !refreshFailed) refresh() else connect()
-    }
-
-    /** Tries [connect] again later, backing off 4 s, 8 s ... capped at 60 s. Started by [connect]'s outcome; cancelled by a sign-out. */
-    private fun scheduleReconnect() {
-        val wait = minOf(RETRY_MAX_MS, RETRY_BASE_MS shl minOf(retryAttempt, 4))
-        retryAttempt++
-        retryJob?.cancel()
-        retryJob = viewModelScope.launch {
-            delay(wait)
-            // Screensaver, standby, another app: wait until the TV is in use again instead of polling plex.tv all night.
-            snapshotFlow { foreground }.first { it }
-            if (signedIn()) startConnect(quiet = true)
+        if (!signedIn() || !foreground) return // a wake asks by itself
+        val step = networkStep(connecting = connectJob?.isActive == true, ready = server != null, failing = !settled)
+        Log.i(TAG, "network up: $step")
+        when (step) {
+            // The callback also fires for the network already up when it is registered: that connect is under way. Should it
+            // have begun without a network and fail, the next try comes soon.
+            NetworkStep.SKIP -> if (!settled) { cancelRetry(); scheduleRetry() }
+            NetworkStep.REFRESH -> refresh()
+            NetworkStep.REFRESH_AND_LOOK_UP -> { cancelRetry(); refreshServer(force = true); startConnect(quiet = true) }
+            NetworkStep.LOOK_UP -> { cancelRetry(); startConnect(quiet = true) }
         }
     }
 
-    private fun cancelReconnect() {
+    /** After every answer and every failure, of a refresh or a connect: the tries go on, further and further apart, or end. */
+    private fun settleRetries() { if (settled) cancelRetry() else scheduleRetry() }
+
+    /** Asks again later (see [retryWait]) for what is not [settled]; one try waits at a time. A sign-out or another server ends it. */
+    private fun scheduleRetry() {
+        if (retryJob?.isActive == true) return
+        val wait = retryWait(retryAttempt++)
+        Log.i(TAG, "home: asked again in ${wait / 1000}s")
+        retryJob = viewModelScope.launch {
+            delay(wait)
+            // Screensaver, standby, another app: wait until the TV is in use again instead of polling all night.
+            snapshotFlow { foreground }.first { it }
+            retryJob = null // what follows may set the next one
+            askForMissing()
+        }
+    }
+
+    /** A list or page on screen did not load: the server is asked again as for Home, and its answer brings [serverBack]. */
+    fun loadFailed() {
+        if (server == null) return // the connect under way, or its next try, brings it
+        loadMissed = true
+        scheduleRetry()
+    }
+
+    private fun askForMissing() {
+        if (!signedIn()) return
+        val s = server
+        if (s != null && (refreshFailed || loadMissed)) askServerAgain()
+        if ((s == null || lookupFailed || isStandIn(s, prefs.serverId)) && connectJob?.isActive != true) startConnect(quiet = true)
+    }
+
+    /** Back in use: what the last tries did not get is asked for now, not at the next step of the wait. */
+    private fun askAfterWake() {
+        wokeAt = uptime()
+        if (health.trouble != null) {
+            health = health.copy(said = false)
+            tellTrouble()
+        }
+        if (!settled) { cancelRetry(); askForMissing() }
+        if (changedWhileAway) scheduleLiveRefresh()
+    }
+
+    private fun cancelRetry() {
         retryJob?.cancel(); retryJob = null
         retryAttempt = 0
     }
 
     private fun connect() {
-        cancelReconnect()
+        cancelRetry()
         startConnect(quiet = false)
     }
 
@@ -625,7 +701,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (!quiet && plexState !is PlexState.Ready) plexState = PlexState.Connecting
         connectJob?.cancel()
-        lastDiscovery = System.currentTimeMillis()
+        lastLookup = uptime()
         connectJob = viewModelScope.launch {
             try {
                 servers = plex.discoverServers(token)
@@ -633,19 +709,24 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 val saved = prefs.serverId
                 val preferred = servers.firstOrNull { it.id == saved }
                 val chosen = preferred ?: servers.firstOrNull()
+                val shown = server
                 if (chosen == null) {
+                    lookupFailed = true
                     if (plexState !is PlexState.Ready) plexState = PlexState.Error("No reachable Plex server found")
-                    scheduleReconnect()
+                } else if (shown != null && chosen.id != shown.id && screen is Screen.Player) {
+                    // The film playing, its position and its marks are [shown]'s: the other server waits until it is over.
+                    lookupFailed = true
                 } else {
-                    if (chosen != server) {
-                        selectServer(chosen, persist = saved == null || preferred != null)
-                    } else {
+                    lookupFailed = false
+                    // Another one than the saved server is a stand-in: the retries go on looking for the saved one (settled).
+                    if (chosen != shown) selectServer(chosen, persist = saved == null || preferred != null)
+                    else {
                         openNotifications(chosen)
-                        if (refreshFailed) refresh(force = true)
+                        if (refreshFailed) askServerAgain()
                     }
-                    if (saved != null && preferred == null) scheduleReconnect() // on a stand-in: look for the saved server again
-                    else cancelReconnect()
+                    serverBack++
                 }
+                settleRetries()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -654,18 +735,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 Log.w(TAG, "connect: ${safeError(e)}")
                 if (e is dev.shelf.tv.plex.PlexHttpException && e.code == 401) {
                     // Token revoked or expired: ask to link again.
-                    cancelReconnect()
                     prefs.signOut()
                     watchlist.reset()
-                    cache.clear()
-                    savedSnapshot = null
-                    playableCache.clear()
-                    clearSignInCaches()
-                    plexState = PlexState.SignedOut
+                    signedOut()
                     push(Screen.Login)
                 } else {
+                    lookupFailed = true
                     if (plexState !is PlexState.Ready) plexState = PlexState.Error("Could not reach Plex (${safeError(e)})")
-                    scheduleReconnect()
+                    settleRetries()
                 }
             }
         }
@@ -682,36 +759,38 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = JellyfinClient.server(login.url, login.serverId, login.name, login.token, login.userId)
         if (!quiet && plexState !is PlexState.Ready) plexState = PlexState.Connecting
         connectJob?.cancel()
-        lastDiscovery = System.currentTimeMillis()
+        lastLookup = uptime()
         connectJob = viewModelScope.launch {
             try {
                 jellyfin.validate(s)
                 servers = listOf(s)
-                if (s != server) selectServer(s) else if (refreshFailed) refresh(force = true)
-                cancelReconnect()
+                lookupFailed = false
+                if (s != server) selectServer(s) else if (refreshFailed) askServerAgain()
+                serverBack++
+                settleRetries()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (!isActive) return@launch
                 Log.w(TAG, "connect jellyfin: ${safeError(e)}")
                 if (e is dev.shelf.tv.plex.PlexHttpException && e.code == 401) {
-                    cancelReconnect()
                     prefs.jellyfin = null
-                    cache.clear()
-                    savedSnapshot = null
-                    playableCache.clear()
-                    clearSignInCaches()
-                    plexState = PlexState.SignedOut
+                    signedOut()
                     push(Screen.JellyfinLogin)
                 } else {
+                    lookupFailed = true
                     if (plexState !is PlexState.Ready) plexState = PlexState.Error("Could not reach Jellyfin (${safeError(e)})")
-                    scheduleReconnect()
+                    settleRetries()
                 }
             }
         }
     }
 
-    fun retry() = connect()
+    /** Retry, and OK on Settings' Account: the saved address at once, the lookup beside it. */
+    fun retry() {
+        refreshServer(force = true)
+        connect()
+    }
 
     // ---------------- server choice ----------------
 
@@ -788,16 +867,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         prefs.backend = kind
         if (kind == ServerKind.PLEX) prefs.plexSkipped = false
         if (!force && same && plexState is PlexState.Ready && server?.kind == kind) return
-        cancelReconnect(); connectJob?.cancel(); refreshJob?.cancel(); liveRefreshJob?.cancel(); linkJob?.cancel()
+        connectJob?.cancel(); linkJob?.cancel()
         relink = null
-        refreshFailed = false
-        socket?.cancel(); socket = null; socketServerId = null
-        savedSnapshot = null
-        continueWatching = emptyList(); recent = emptyList(); sections = emptyList(); servers = emptyList()
-        libraryCache.clear(); libraryLoads.clear(); playableCache.clear()
-        clearSignInCaches()
-        spotlight = null
-        engine?.drop()
+        forgetServer()
+        forgetSignIn()
+        servers = emptyList()
         plexState = PlexState.Unknown
         connect()
     }
@@ -896,8 +970,16 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun selectServer(s: PlexServer, persist: Boolean = true) {
         if (persist && !s.isJellyfin) prefs.serverId = s.id
+        val shown = server
+        if (shown != null && shown.id != s.id) {
+            Log.i(TAG, "home: ${shown.name} left for ${s.name}" + if (isStandIn(s, prefs.serverId)) " (a stand-in)" else "")
+            forgetServer()
+        } else {
+            // The same server, maybe at another address: what is on screen stays until it has answered.
+            forgetLibraryTrailers()
+            libraryLoads.clear()
+        }
         plexState = PlexState.Ready(s)
-        libraryCache.clear()
         refresh(force = true)
         openNotifications(s)
     }
@@ -914,12 +996,16 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         var me: okhttp3.WebSocket? = null
         me = plex.notifications(
             s,
+            onOpen = {
+                viewModelScope.launch {
+                    if (socket === me && socketMissed) { socketMissed = false; scheduleLiveRefresh() }
+                }
+            },
             onEvent = { type, raw ->
                 // A paused client keeps re-sending "paused" every few seconds: only a *change*
                 // of a session's state to paused/stopped means Up Next may have moved.
                 val stopped = type == "playing" && sessionStateChanged(raw)
-                val changed = type == "timeline" && raw.contains("\"metadataState\":\"deleted\"").not() && raw.contains("\"state\":5")
-                if (stopped || changed) scheduleLiveRefresh()
+                if (stopped || libraryChanged(type, raw)) viewModelScope.launch { if (socket === me) scheduleLiveRefresh() }
             },
             onClosed = {
                 viewModelScope.launch {
@@ -927,7 +1013,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     // wipe the reference to its successor).
                     if (socket !== me) return@launch
                     socket = null
+                    socketMissed = true
                     delay(15_000)
+                    snapshotFlow { foreground }.first { it } // not all night against a server that sleeps too
                     server?.takeIf { it.id == s.id }?.let { openNotifications(it) }
                 }
             },
@@ -949,10 +1037,20 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return changed
     }
 
+    /**
+     * Home once more, a moment after a change the server told of. Changes that come while this one waits are covered by it; a
+     * refresh under way is left to finish and this one follows, so a long library scan neither starves Home nor piles up.
+     */
     private fun scheduleLiveRefresh() {
+        if (!foreground) { changedWhileAway = true; return }
         if (screen is Screen.Player) return // reportStopped() refreshes when playback ends
-        liveRefreshJob?.cancel()
-        liveRefreshJob = viewModelScope.launch { delay(1500); refresh(force = true) }
+        if (liveRefreshJob?.isActive == true) return
+        changedWhileAway = false
+        liveRefreshJob = viewModelScope.launch {
+            delay(1500)
+            while (true) refreshJob?.takeIf { it.isActive }?.join() ?: break
+            if (foreground) refreshServer(force = true) else changedWhileAway = true
+        }
     }
 
     /** The code's state while signing in again beside a running server (see [startLinking]). */
@@ -1014,8 +1112,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOut() {
-        cancelReconnect(); connectJob?.cancel(); refreshJob?.cancel(); liveRefreshJob?.cancel()
-        refreshFailed = false
+        connectJob?.cancel()
         if (prefs.activeBackend == ServerKind.JELLYFIN) {
             server?.takeIf { s -> s.isJellyfin }?.let { s -> viewModelScope.launch { val _ = runCatching { jellyfin.logout(s) } } }
             prefs.jellyfin = null
@@ -1023,24 +1120,56 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             prefs.signOut()
             watchlist.reset()
         }
+        signedOut()
+    }
+
+    /** What every sign-out ends with, the user's own and one the server or plex.tv forced (its sign-in is already gone from Prefs). */
+    private fun signedOut() {
         cache.clear()
-        savedSnapshot = null
-        socket?.cancel(); socket = null; socketServerId = null
-        continueWatching = emptyList(); recent = emptyList(); sections = emptyList(); servers = emptyList()
-        playableCache.clear()
-        clearSignInCaches()
-        engine?.drop()
-        spotlight = null
+        forgetServer()
+        forgetSignIn()
+        servers = emptyList()
         plexState = PlexState.SignedOut
     }
 
     /**
-     * What holds a sign-in's token (trailer URLs carry it, the Plex stand-in and its twins are the account's): gone with it.
+     * Everything of the server shown: its rows and lists, every cache kept by its bare keys (another server gives the same key
+     * to another title), the pages open on its titles, what was still being asked of it, and how it answered. Called whenever
+     * another server, another kind or no server takes its place; what stays belongs to no server (the Watchlist, the apps).
+     */
+    private fun forgetServer() {
+        cancelRetry(); refreshJob?.cancel(); liveRefreshJob?.cancel(); troubleJob?.cancel()
+        metaWorker?.cancel(); episodeWorker?.cancel()
+        socket?.cancel(); socket = null; socketServerId = null; socketMissed = false
+        refreshFailed = false; lookupFailed = false; loadMissed = false; changedWhileAway = false
+        health = HomeHealth()
+        loadedOnce = false
+        savedSnapshot = null
+        continueWatching = emptyList(); recent = emptyList(); sections = emptyList()
+        libraryCache.clear(); libraryLoads.clear()
+        playableCache.clear()
+        logos.clear(); imdbScores.clear(); episodeScores.clear(); logoRequests.clear(); metaQueue.clear()
+        forgetLibraryTrailers()
+        lastSearch = null
+        engine?.drop()
+        if (stack.any { it is Screen.Detail && !isCatalogKey(it.ratingKey) } || trailer?.item?.isCatalog == false) {
+            menuFor = null
+            dropTrailer()
+            goHome()
+        }
+        detailSeeds.keys.removeAll { !isCatalogKey(it) }
+        spotlight = null
+    }
+
+    /** The server's own trailers, whose URLs hold its address and token. An online title's is not the server's. */
+    private fun forgetLibraryTrailers() = trailerCache.keys.filter { !isCatalogKey(it) }.forEach { trailerCache.remove(it) }
+
+    /**
+     * What a sign-in gave beyond its server: online trailers, and the Plex stand-in and its twins behind a Jellyfin server.
      * A twin lookup still running is cancelled, so it cannot put its server back.
      */
-    private fun clearSignInCaches() {
+    private fun forgetSignIn() {
         trailerCache.clear()
-        lastSearch = null
         plexStandby = null
         twins.values.forEach { d -> d.cancel() }
         twins.clear()
@@ -1048,43 +1177,42 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- plex content ----------------
 
+    /** Reads Home and the Watchlist again. [force]: however recent the last time, in place of a reading under way (it may be from before a change made here). */
     fun refresh(force: Boolean = false) {
         watchlist.refresh(force) // plex.tv's: needs no server, and has its own throttle
+        refreshServer(force)
+    }
+
+    /** Asks the server again now, unless it was asked a moment ago and has yet to answer. */
+    private fun askServerAgain() {
+        if (refreshJob?.isActive != true || uptime() - lastRefresh >= REFRESH_GAP_MS) refreshServer(force = true)
+    }
+
+    private fun refreshServer(force: Boolean) {
         val s = server ?: return
-        val now = System.currentTimeMillis()
-        if (!force && now - lastRefresh < 15_000) return
-        lastRefresh = now
+        val asked = uptime()
+        if (!force && asked - lastRefresh < REFRESH_GAP_MS) return
+        lastRefresh = asked
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             try {
-                // coroutineScope: a failing child is rethrown here and caught below instead of
-                // crashing the process (a launcher must survive a sleeping/offline server).
-                val c = clientFor(s)
-                val (cw, secs, shelves) = kotlinx.coroutines.coroutineScope {
-                    val cw = async { c.continueWatching(s) }
-                    val secs = c.sections(s)
-                    val shelves = secs.map { sec ->
-                        async { LibraryShelf(sec, runCatchingIo { c.recentlyAdded(s, sec) } ?: emptyList()) }
-                    }
-                    Triple(cw.await(), secs, shelves.awaitAll())
-                }
+                // A failing request is thrown here and caught below instead of crashing the process (a launcher must
+                // survive a sleeping/offline server); one that fails for a part of Home only leaves that part as it was.
+                val answer = readHome(clientFor(s), s)
                 if (server?.id != s.id) return@launch // signed out or switched server meanwhile
-                val newRecent = shelves.filter { it.items.isNotEmpty() }
-                val changed = cw != continueWatching || secs != sections || newRecent != recent
-                continueWatching = cw
-                if (secs != sections) libraryCache.clear()
-                sections = secs
-                recent = newRecent
-                val snap = dev.shelf.tv.data.HomeSnapshot(
-                    s, continueWatching, recent.map { dev.shelf.tv.data.CachedShelf(it.section, it.items) }, sections,
-                )
-                if (snap != savedSnapshot) {
-                    savedSnapshot = snap
-                    val file = cacheFor(s.kind)
-                    launch(kotlinx.coroutines.Dispatchers.IO) { file.save(snap) }
-                }
+                val shown = HomeContent(continueWatching, recent, sections)
+                val home = homeAfter(shown, answer)
+                val changed = home != shown
+                continueWatching = home.upNext
+                sections = home.sections // the grids see by libraryStamp what to load anew, and show what they have until then
+                recent = home.recent
+                if (savesHome(answer, s, prefs.serverId)) saveHome(s, home)
                 loadedOnce = true
-                refreshFailed = false
+                refreshFailed = !answer.complete
+                val missed = loadMissed
+                noteAnswer(if (answer.complete) null else HomeTrouble.PARTIAL, asked)
+                // A list that fails again after this counts on from here: its waits grow like Home's.
+                if (missed && settled) { retryJob?.cancel(); retryJob = null } else settleRetries()
                 watchlist.match() // the library may have gained what Seerr downloaded, and marks have moved
                 // Open screens reload on this: only when Home actually changed.
                 if (changed) dataVersion++
@@ -1093,7 +1221,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 if (refocusAfterRefresh && screen == Screen.Home && focus.place()?.startsWith("wl:") != true) focus.pending = FocusMemory.DEFAULT
                 refocusAfterRefresh = false
                 val known = continueWatching + recent.flatMap { it.items } + watchlist.items + watchlist.heldItems
-                if (screen == Screen.Home && known.none { it.ratingKey == spotlight?.ratingKey }) spotlight = null
+                if (spotlightGone(screen == Screen.Home && tab == 0, known, spotlight?.ratingKey)) spotlight = null
                 if (spotlight == null) spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1101,12 +1229,54 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 loadedOnce = true
                 refreshFailed = true
                 Log.w(TAG, "refresh: ${safeError(e)}")
-                // Server unreachable at its saved address (IP changed, or a relay was picked
-                // while the LAN probe timed out): look it up again, at most once a minute.
-                if (e !is dev.shelf.tv.plex.PlexHttpException && now - lastDiscovery > 60_000) connect()
+                noteAnswer(HomeTrouble.SILENT, asked)
+                if (looksUpAfter(e, uptime() - lastLookup) && connectJob?.isActive != true) startConnect(quiet = true)
+                settleRetries()
             }
         }
     }
+
+    private fun saveHome(s: PlexServer, home: HomeContent) {
+        val snap = dev.shelf.tv.data.HomeSnapshot(
+            s, home.upNext, home.recent.map { dev.shelf.tv.data.CachedShelf(it.section, it.items) }, home.sections,
+        )
+        val same = snap == savedSnapshot
+        savedSnapshot = snap
+        val file = cacheFor(s.kind)
+        val epoch = file.epoch
+        // Not the refresh's own child: the next refresh cancels that one, and this Home would count as saved.
+        viewModelScope.launch(saver) { if (same) file.stillTrue(epoch) else file.save(snap, epoch) }
+    }
+
+    private var troubleJob: Job? = null
+    /** elapsedRealtime of the trouble's beginning and of the last wake: it is told 5 s after the later one. */
+    private var troubleBegan = 0L
+    private var wokeAt = 0L
+
+    /** Keeps [health] after the refresh asked for at [asked]: [trouble] null = all of Home came. */
+    private fun noteAnswer(trouble: HomeTrouble?, asked: Long) {
+        val before = health
+        val now = System.currentTimeMillis()
+        health = before.after(trouble, asked = now - (uptime() - asked), now = now)
+        if (loadsAgain(before.trouble, trouble, loadMissed)) { loadMissed = false; serverBack++ }
+        if (trouble == before.trouble) return
+        Log.i(TAG, "home: " + when (trouble) { null -> "all read again"; HomeTrouble.PARTIAL -> "only a part read"; HomeTrouble.SILENT -> "no answer" })
+        if (trouble == null) { troubleJob?.cancel(); return }
+        troubleBegan = asked
+        tellTrouble()
+    }
+
+    /** Says the trouble once it has lasted (see [troubleWait]): most are over a second after a wake. */
+    private fun tellTrouble() {
+        if (health.said) return
+        troubleJob?.cancel()
+        troubleJob = viewModelScope.launch {
+            delay(troubleWait(troubleBegan, wokeAt, uptime()))
+            if (health.trouble != null) health = health.copy(said = true)
+        }
+    }
+
+    private fun uptime() = android.os.SystemClock.elapsedRealtime()
 
     /** Like runCatching, but never swallows coroutine cancellation. Logs the failure's kind only (safeError: no answer quoted). */
     private suspend fun <T> runCatchingIo(block: suspend () -> T): T? = try {
@@ -1132,27 +1302,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return secs.joinToString("|", prefix = "$head|") { "${it.key}:${it.updatedAt}:${it.contentChangedAt}" }
     }
 
-    /**
-     * Loads a library grid in pages: [onPage] gets the list so far after each page, so the first
-     * screenful can show while the rest is still coming. Returns the complete list.
-     */
+    /** Loads a library grid in pages (see [readLibrary]): the first screenful can show while the rest is still coming. */
     suspend fun loadLibrary(type: String, sort: String, onPage: (List<PlexItem>) -> Unit = {}): List<PlexItem> {
         val s = server ?: return emptyList()
-        val out = ArrayList<PlexItem>()
-        val seen = HashSet<String>() // a rescan between pages can repeat an item; grid keys must be unique
-        for (sec in sections.filter { it.type == type }) {
-            var start = 0
-            var total = Int.MAX_VALUE
-            while (start < total) {
-                val page = clientFor(s).allPage(s, sec, sort, start, if (start == 0) 70 else 500) // small first page: the grid shows fast
-                if (page.items.isEmpty()) break
-                page.items.filterTo(out) { seen.add(it.ratingKey) }
-                start += page.items.size
-                total = page.total
-                onPage(out.toList())
-            }
-        }
-        return out
+        return readLibrary(clientFor(s), s, sections.filter { it.type == type }, sort, current = { server?.id == s.id }, onPage)
     }
 
     /** Fresh copy of items [from, from + count) of a single-section grid (watched marks, progress); null if not applicable. */
@@ -1293,9 +1446,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (item.isCatalog) return logoIfKnown(item) // its own, never asked of a server
         val owner = item.titleOwnerKey
         if (owner == item.ratingKey && item.clearLogo != null) return image(item.clearLogo, 900, 360, png = true)
-        logos[owner]?.let { return if (it.isEmpty()) null else image(it, 900, 360, png = true) }
-        ensureOwnerMeta(owner)
-        return null
+        val known = logos[owner]
+        if (!stillKnown(known, uptime())) ensureOwnerMeta(owner)
+        return known?.value?.let { image(it, 900, 360, png = true) }
     }
 
     /** The logo URL if already known; never starts a lookup (for warming caches). */
@@ -1303,7 +1456,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (item.isCatalog) return (item.clearLogo ?: watchlist.title(item.ratingKey)?.clearLogo)?.let { image(it, 900, 360, png = true) }
         val owner = item.titleOwnerKey
         if (owner == item.ratingKey && item.clearLogo != null) return image(item.clearLogo, 900, 360, png = true)
-        return logos[owner]?.takeIf { it.isNotEmpty() }?.let { image(it, 900, 360, png = true) }
+        return logos[owner]?.value?.let { image(it, 900, 360, png = true) }
     }
 
     private val metaQueue = ArrayDeque<String>()
@@ -1320,7 +1473,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         for (item in items) {
             if (item.isCatalog) continue
             val owner = item.titleOwnerKey
-            val known = (owner == item.ratingKey && item.clearLogo != null) || logos.containsKey(owner)
+            val known = (owner == item.ratingKey && item.clearLogo != null) || stillKnown(logos[owner], uptime())
             if (!known && owner !in logoRequests && owner !in metaQueue) metaQueue.addLast(owner)
         }
         val eps = items.filter { it.isEpisode }
@@ -1340,16 +1493,20 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** One metadata lookup per show/movie fills both the logo and IMDb caches. */
     private fun ensureOwnerMeta(owner: String): Job? {
         val s = server ?: return null
-        if (isCatalogKey(owner) || !logoRequests.add(owner)) return null
+        if (isCatalogKey(owner) || (stillKnown(logos[owner], uptime()) && stillKnown(imdbScores[owner], uptime()))) return null
+        if (!logoRequests.add(owner)) return null
         return viewModelScope.launch {
             try {
                 val meta = clientFor(s).metadata(s, owner)
-                imdbScores[owner] = meta?.imdbRating ?: Double.NaN
-                logos[owner] = meta?.clearLogo ?: ""
+                if (server?.id != s.id) return@launch // the key is another title's on the server shown now
+                imdbScores[owner] = Looked(meta?.imdbRating, uptime())
+                logos[owner] = Looked(meta?.clearLogo, uptime())
             } catch (e: kotlinx.coroutines.CancellationException) {
-                logoRequests.remove(owner); throw e
+                throw e
             } catch (e: Exception) {
-                logoRequests.remove(owner) // retry next time it's shown
+                // No answer: asked again the next time it is shown.
+            } finally {
+                if (server?.id == s.id) logoRequests.remove(owner)
             }
         }
     }
@@ -1360,14 +1517,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (item.isEpisode) episodeImdb(item)?.let { return it }
         val owner = item.titleOwnerKey
         if (owner == item.ratingKey) item.imdbRating?.let { return it }
-        imdbScores[owner]?.let { return if (it.isNaN()) null else it }
-        ensureOwnerMeta(owner)
-        return null
+        val known = imdbScores[owner]
+        if (!stillKnown(known, uptime())) ensureOwnerMeta(owner)
+        return known?.value
     }
 
     /** The episode's own IMDb score (unlike [imdb]), from the list itself or from [loadEpisodeScores]; never starts a lookup. */
     fun episodeImdb(episode: PlexItem): Double? =
-        episode.imdbRating ?: episodeScores[episode.ratingKey]?.takeUnless { it.isNaN() }
+        episode.imdbRating ?: episodeScores[episode.ratingKey]?.value
 
     /**
      * Fills the episode score cache for one season's list, [EPISODE_SCORE_BATCH] episodes per request and one
@@ -1376,7 +1533,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun loadEpisodeScores(episodes: List<PlexItem>) {
         val s = server ?: return
-        val todo = episodes.filter { it.imdbRating == null && !episodeScores.containsKey(it.ratingKey) }
+        val todo = episodes.filter { it.imdbRating == null && !stillKnown(episodeScores[it.ratingKey], uptime()) }
         for (chunk in todo.chunked(EPISODE_SCORE_BATCH)) {
             val byKey = try {
                 clientFor(s).metadataBatch(s, chunk.map { it.ratingKey }).associateBy { it.ratingKey }
@@ -1386,7 +1543,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 Log.w("Shelf", "episode scores: batch failed: ${safeError(e)}")
                 continue
             }
-            for (e in chunk) episodeScores[e.ratingKey] = byKey[e.ratingKey]?.imdbRating ?: Double.NaN
+            if (server?.id != s.id) return
+            for (e in chunk) episodeScores[e.ratingKey] = Looked(byKey[e.ratingKey]?.imdbRating, uptime())
         }
     }
 
@@ -1512,12 +1670,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- trailers ----------------
 
-    /** What is known of [item]'s trailer without asking: its URL, "" for none, null for not looked up yet. */
-    fun knownTrailer(item: PlexItem): String? = trailerCache[item.titleOwnerKey]
+    /** What is known of [item]'s trailer without asking: its URL, "" for none, null for not looked up yet (or a day ago: see [stillKnown]). */
+    fun knownTrailer(item: PlexItem): String? = trailerCache[item.titleOwnerKey]?.let { it.value ?: if (stillKnown(it, uptime())) "" else null }
 
     suspend fun trailerUrl(item: PlexItem): String? {
         val key = item.titleOwnerKey
-        trailerCache[key]?.let { return it.ifEmpty { null } }
+        trailerCache[key]?.let { if (stillKnown(it, uptime())) return it.value }
         if (item.isCatalog) {
             val token = prefs.plexToken ?: return null
             val guid = item.guid ?: return null
@@ -1529,7 +1687,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 Log.w(TAG, "trailer: ${safeError(e)}")
                 return null // not "has none": asked again next time
             }
-            trailerCache[key] = url ?: ""
+            trailerCache[key] = Looked(url, uptime())
             return url
         }
         val s = server ?: return null
@@ -1561,7 +1719,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 if (guid == null || token == null) null else plex.onlineTrailer(token, guid)
             }
         // No answer is not "has none": asked again the next time.
-        if (url != null || !failed) trailerCache[key] = url ?: ""
+        if (server != s) return null // the URL is the server's that was left (its address, its token)
+        if (url != null || !failed) trailerCache[key] = Looked(url, uptime())
         return url
     }
 
@@ -1970,9 +2129,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val TAG = "Shelf"
-        /** Automatic reconnect backoff: first wait, and the cap it doubles up to. */
-        private const val RETRY_BASE_MS = 4_000L
-        private const val RETRY_MAX_MS = 60_000L
+        /** A refresh nobody forced comes this long after the last one at the earliest. */
+        private const val REFRESH_GAP_MS = 15_000L
+        /** A time before any elapsedRealtime. */
+        private const val NEVER = Long.MIN_VALUE / 2
         /** Resting this long on a Home tile starts its preload. */
         private const val HOME_PRELOAD_DWELL_MS = 1_000L
         /** How often what Seerr is downloading is asked about. */

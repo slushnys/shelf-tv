@@ -468,7 +468,9 @@ fun HomeTab(vm: ShelfViewModel) {
             item("cw") {
                 // Restores its last card like the other rows. The row's memory pins nothing (unlike focusRestorer, whose
                 // pinned item broke focus once that title left Up Next): a card that is gone just falls back to the nearest.
-                ShelfRow("Up Next", cwState, Modifier.introRise(vm, 1)) {
+                // A server that does not answer is said in the row's own line, so nothing moves for it (as the Watchlist's sign-in is).
+                val trouble = troubleText(vm)
+                ShelfRow(if (trouble == null) "Up Next" else "Up Next - $trouble", cwState, Modifier.introRise(vm, 1)) {
                     items(vm.continueWatching, key = { "cw" + it.ratingKey }) { item ->
                         val thumb = if (item.isEpisode) item.thumb else item.art ?: item.thumb
                         ContinueCard(
@@ -558,14 +560,36 @@ private fun AddTile(modifier: Modifier = Modifier, itemModifier: Modifier = Modi
     }
 }
 
+private fun serverName(vm: ShelfViewModel): String = if (vm.prefs.activeBackend == ServerKind.JELLYFIN) "Jellyfin" else "Plex"
+
+/** Times as the TV writes them, in its 12/24-hour style. */
+internal fun momentsOf(context: android.content.Context) = Moments(
+    time = { android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(it)) },
+    day = {
+        android.text.format.DateUtils.formatDateTime(
+            context, it,
+            android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_NO_YEAR or android.text.format.DateUtils.FORMAT_ABBREV_MONTH,
+        )
+    },
+)
+
+/** That the server does not answer, and from when Home is then; null while it does. */
+@Composable
+private fun troubleText(vm: ShelfViewModel): String? {
+    val context = LocalContext.current
+    val health = vm.health
+    val showing = vm.continueWatching.isNotEmpty() || vm.recent.isNotEmpty()
+    return remember(health, showing) { troubleLine(health, serverName(vm), showing, System.currentTimeMillis(), momentsOf(context)) }
+}
+
 @Composable
 private fun PlexStatus(vm: ShelfViewModel) {
     val state = vm.plexState
     // The server shown: its own name, and its own sign-in (a Plex link here would land on the Jellyfin sign-in after it).
     val jf = vm.prefs.activeBackend == ServerKind.JELLYFIN
-    val name = if (jf) "Jellyfin" else "Plex"
+    val name = serverName(vm)
     val (msg, action) = when (state) {
-        is PlexState.Ready -> "Nothing in progress. Start something in $name and it shows up here." to null
+        is PlexState.Ready -> emptyUpNextLine(vm.health, name, troubleText(vm)) to null
         PlexState.Connecting, PlexState.Unknown -> "Connecting to $name…" to null
         is PlexState.Error -> "$name: ${state.message}" to ("Retry" to { vm.retry() })
         // No server ever chosen (the first run's list was left): back to the list, not straight to a Plex link.
@@ -597,38 +621,41 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
     val scope = rememberCoroutineScope()
     val cacheKey = "$type|$sort"
     val cached = vm.libraryCache[cacheKey]
-    // The grid on screen: a sort change or a reload keeps showing the previous one until the new arrives.
-    val lastShown = remember(type) { arrayOfNulls<List<PlexItem>>(1) }
+    // The grid on screen: a sort change keeps showing the previous one until the new arrives. Never another server's.
+    val serverId = vm.server?.id
+    val lastShown = remember(type, serverId) { arrayOfNulls<List<PlexItem>>(1) }
     if (cached != null) lastShown[0] = cached
-    val items = cached ?: lastShown[0]
+    // The first pages while the rest is still coming, or did not come: on screen, but never kept as the library.
+    var partial by remember(cacheKey, serverId) { mutableStateOf<List<PlexItem>?>(null) }
+    val items = cached ?: partial ?: lastShown[0]
     val gridAdded = rememberAddedKeys(items ?: emptyList()) { "g" + it.ratingKey }
-    var error by remember(cacheKey) { mutableStateOf<String?>(null) }
+    var error by remember(cacheKey, serverId) { mutableStateOf<String?>(null) }
     val mem = vm.focus
     val context = LocalContext.current
     val prefetch = remember { ImagePrefetcher(context) }
 
     // Reload only when the library's content changed (or this sort was never loaded). The first
     // page shows as soon as it arrives when there is nothing on screen yet; otherwise the new list
-    // replaces the old in one step once complete.
+    // replaces the old in one step once complete. One that failed loads again when the server is back.
     val stamp = vm.libraryStamp(type)
-    LaunchedEffect(cacheKey, stamp) {
+    LaunchedEffect(cacheKey, stamp, vm.serverBack) {
         if (vm.server == null || vm.sections.isEmpty()) return@LaunchedEffect
         val have = vm.libraryCache[cacheKey]
         if (have != null && vm.libraryLoads[cacheKey]?.stamp == stamp) return@LaunchedEffect
         val load = ShelfViewModel.LibraryLoad(stamp, vm.dataVersion)
-        var complete = false
         try {
-            val all = vm.loadLibrary(type, sort) { page -> if (have == null) vm.libraryCache[cacheKey] = page }
+            // A second try starts at the first page again: what is on screen grows by it, it never shrinks.
+            val all = vm.loadLibrary(type, sort) { page -> if (have == null && page.size >= (partial?.size ?: 0)) partial = page }
             if (vm.libraryCache[cacheKey] != all) vm.libraryCache[cacheKey] = all
             vm.libraryLoads[cacheKey] = load
+            partial = null
             error = null
-            complete = true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             error = dev.shelf.tv.server.safeError(e) // the status or the kind: never a message that quotes the server's answer
-        } finally {
-            if (!complete && have == null) vm.libraryCache.remove(cacheKey) // never keep a half-loaded list as if complete
+            android.util.Log.w("Shelf", "library $cacheKey: $error after ${partial?.size ?: 0} titles")
+            vm.loadFailed()
         }
     }
 
@@ -683,6 +710,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
             }
     }
 
+    val note = gridNote(complete = cached != null, partial = partial != null, previous = lastShown[0] != null, error = error)
     Column(Modifier.fillMaxSize()) {
     // Same top anchor as Home, so the title doesn't move between tabs; shorter, to fit the grid.
     SpotlightHero(vm, LIBRARY_HERO_HEIGHT, summaryLines = 2)
@@ -696,7 +724,10 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         item("sorts", span = { GridItemSpan(maxLineSpan) }) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+            ) {
                 SORTS.forEach { (label, key) ->
                     Pill(label, selected = sort == key, modifier = Modifier.remembersFocus("sort$key", mem)) {
                         if (sort != key) {
@@ -707,11 +738,12 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
                         }
                     }
                 }
+                note.beside?.let { Text(it, color = Tok.Text2, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp)) }
             }
         }
         when {
             vm.server == null -> item("none", span = { GridItemSpan(maxLineSpan) }) {
-                Text("Connect ${if (vm.prefs.activeBackend == ServerKind.JELLYFIN) "Jellyfin" else "Plex"} in Settings to browse your library.", color = Tok.Text2, fontSize = 17.sp)
+                Text("Connect ${serverName(vm)} in Settings to browse your library.", color = Tok.Text2, fontSize = 17.sp)
             }
             items != null -> items(items, key = { "g" + it.ratingKey }) { item ->
                 PosterCard(
@@ -724,11 +756,12 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
                     onLongClick = { vm.openMenu(item, okPlays = false) },
                 )
             }
-            error != null -> item("err", span = { GridItemSpan(maxLineSpan) }) {
-                Text("Couldn't load library: $error", color = Tok.Text2, fontSize = 17.sp)
-            }
-            else -> item("loading", span = { GridItemSpan(maxLineSpan) }) {
-                Text("Loading…", color = Tok.Text3, fontSize = 17.sp)
+        }
+        if (vm.server != null) note.under?.let { said ->
+            item("note", span = { GridItemSpan(maxLineSpan) }) {
+                // Before the libraries themselves are known there is nothing to load: what Home says of the server stands here too.
+                val trouble = if (items == null && error == null) troubleText(vm) else null
+                Text(trouble ?: said, color = if (error != null || trouble != null) Tok.Text2 else Tok.Text3, fontSize = 17.sp)
             }
         }
     }

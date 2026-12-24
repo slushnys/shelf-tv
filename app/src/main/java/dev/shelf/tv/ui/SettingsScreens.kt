@@ -359,6 +359,8 @@ fun SettingsScreen(vm: ShelfViewModel) {
                 ) { vm.push(Screen.ServerPick) }
             }
             val state = vm.plexState
+            // What Home says of the server that does not answer, the Account row says too.
+            val account = { name: String, connected: String -> accountLine(vm.health, name, connected, System.currentTimeMillis(), momentsOf(ctx)) }
             if (jf) {
                 val login = vm.prefs.jellyfin
                 when (state) {
@@ -367,7 +369,7 @@ fun SettingsScreen(vm: ShelfViewModel) {
                             SettingRow(
                                 "Account",
                                 when (state) {
-                                    is PlexState.Ready -> listOfNotNull(login?.userName, login?.name).joinToString(" on ").ifEmpty { "Connected" }
+                                    is PlexState.Ready -> account("Jellyfin", listOfNotNull(login?.userName, login?.name).joinToString(" on ").ifEmpty { "Connected" })
                                     is PlexState.Error -> state.message
                                     else -> "Connecting…"
                                 },
@@ -392,7 +394,7 @@ fun SettingsScreen(vm: ShelfViewModel) {
                         SettingRow(
                             "Account",
                             when (state) {
-                                is PlexState.Ready -> "Connected"
+                                is PlexState.Ready -> account("Plex", "Connected")
                                 is PlexState.Error -> state.message
                                 else -> "Connecting…"
                             },

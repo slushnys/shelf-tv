@@ -12,6 +12,18 @@ class Asked(val method: String, val path: String, val headers: Map<String, Strin
 
 class Reply(val code: Int = 200, val body: String = "", val headers: List<Pair<String, String>> = emptyList())
 
+/**
+ * Answers for [FakeHttp] by what the path contains (the first route that fits), each route's played in order and the last one
+ * repeated: one section that fails, a 503 that turns into a 200, a second page that never comes. Anything else is a 404.
+ */
+class Script(vararg routes: Pair<String, List<Reply>>) : (Asked) -> Reply {
+    private val routes = routes.map { (part, replies) -> part to ArrayDeque(replies) }
+    @Synchronized override fun invoke(r: Asked): Reply {
+        val replies = routes.firstOrNull { it.first in r.path }?.second ?: return Reply(404)
+        return if (replies.size > 1) replies.removeFirst() else replies.first()
+    }
+}
+
 /** The smallest HTTP server that can play Plex's online service, a media server and Seerr for the store's tests. */
 class FakeHttp(private val handle: (Asked) -> Reply) : AutoCloseable {
     private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))

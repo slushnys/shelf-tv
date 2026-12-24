@@ -24,6 +24,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import dev.shelf.tv.server.DirectStreamPlan
 import dev.shelf.tv.server.ScrubThumbs
+import dev.shelf.tv.server.UpNext
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -204,12 +205,20 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
         return withContext(Dispatchers.Default) { json.decodeFromString(MediaContainerEnvelope.serializer(), body).container }
     }
 
-    override suspend fun continueWatching(server: PlexServer): List<PlexItem> {
-        val hub = runCatching {
+    /** True for an answer that says the server does not know the request (an older server), not that it could not serve it now. */
+    private fun notKnown(e: Exception): Boolean = e is PlexHttpException && (e.code == 400 || e.code == 404)
+
+    /** The Continue Watching hub. On Deck is another list: used when the server has no such hub or nothing in it, never when it failed. */
+    override suspend fun continueWatching(server: PlexServer): UpNext {
+        val hub = try {
             container(server, "/hubs/continueWatching/items?X-Plex-Container-Size=30").metadata
-        }.getOrNull()
-        if (!hub.isNullOrEmpty()) return hub
-        return container(server, "/library/onDeck?X-Plex-Container-Size=30").metadata
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!notKnown(e)) throw e
+            emptyList()
+        }
+        return UpNext(hub.ifEmpty { container(server, "/library/onDeck?X-Plex-Container-Size=30").metadata })
     }
 
     override suspend fun sections(server: PlexServer): List<PlexSection> =
@@ -227,6 +236,9 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // Not reached, busy or refused: the row stays as it was, rather than change to another order. Which status a
+                // server gives to a sort it does not take is not known, so any other one counts as that.
+                if (e !is PlexHttpException || e.code == 401 || e.code == 503) throw e
                 Log.w("Shelf", "recently added: ${section.title} not sorted by newest episode (${dev.shelf.tv.server.safeError(e)}): by the show's own date")
                 emptyList()
             }
@@ -540,12 +552,13 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
 
     /**
      * Server push events (playback started/stopped, library changes). [onEvent] is called with
-     * the notification type; the socket reconnects are the caller's job via [onClosed].
+     * the notification type; the socket reconnects are the caller's job via [onClosed], and [onOpen] tells when one is up.
      */
-    fun notifications(server: PlexServer, onEvent: (type: String, raw: String) -> Unit, onClosed: () -> Unit): okhttp3.WebSocket {
+    fun notifications(server: PlexServer, onOpen: () -> Unit, onEvent: (type: String, raw: String) -> Unit, onClosed: () -> Unit): okhttp3.WebSocket {
         val wsUrl = server.baseUrl.replaceFirst("http", "ws") + "/:/websockets/notifications?X-Plex-Token=" + server.token
         val req = Request.Builder().url(wsUrl).plexHeaders(server.token).build()
         return wsHttp.newWebSocket(req, object : okhttp3.WebSocketListener() {
+            override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) = onOpen()
             override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
                 val type = Regex("\"type\"\\s*:\\s*\"([a-zA-Z]+)\"").find(text)?.groupValues?.get(1) ?: return
                 onEvent(type, text)

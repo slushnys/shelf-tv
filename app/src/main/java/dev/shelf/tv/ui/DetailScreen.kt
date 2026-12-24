@@ -76,6 +76,8 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     var failed by remember(ratingKey) { mutableStateOf(false) }
     // The title (and a show's seasons) have been asked of Plex at least once, whatever came back.
     var loadDone by remember(ratingKey) { mutableStateOf(false) }
+    // The dataVersion all of it was last read at: what did not load is read again when the server is back, the rest is not.
+    val readAt = remember(ratingKey) { intArrayOf(-1) }
     val mem = vm.focus
     val seasonFR = remember(ratingKey) { FocusRequester() }
     val episodeFR = remember(ratingKey) { FocusRequester() }
@@ -84,15 +86,22 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     val episodeAttached = remember(ratingKey) { booleanArrayOf(false) }
     val seasonRow = androidx.compose.foundation.lazy.rememberLazyListState()
 
-    LaunchedEffect(ratingKey, vm.dataVersion) {
+    LaunchedEffect(ratingKey, vm.dataVersion, vm.serverBack) {
+        val version = vm.dataVersion
+        if (readAt[0] == version) return@LaunchedEffect
+        var whole = true
         val loaded = loadOrNull { vm.loadItem(ratingKey) }
         if (loaded != null) {
             item = loaded
             vm.spotlight = loaded
-        } else if (item == null) {
-            failed = true
-            loadDone = true
-            return@LaunchedEffect
+        } else {
+            whole = false
+            if (item == null) {
+                failed = true
+                loadDone = true
+                vm.loadFailed()
+                return@LaunchedEffect
+            }
         }
         // The seed already knows a show is a show: its seasons load even when the full metadata didn't.
         if ((loaded ?: item)?.isShow == true) {
@@ -105,11 +114,12 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                     ?: s.firstOrNull { it.index == next?.parentIndex }
                     ?: s.firstOrNull { !it.watched && (it.index ?: 0) > 0 }
                     ?: s.firstOrNull()
-            }
+            } else whole = false
         }
         loadDone = true
+        if (whole) readAt[0] = version else vm.loadFailed()
     }
-    LaunchedEffect(season?.ratingKey, vm.dataVersion) {
+    LaunchedEffect(season?.ratingKey, vm.dataVersion, vm.serverBack) {
         val s = season ?: return@LaunchedEffect
         val cached = episodeCache[s.ratingKey]
         if (cached != null) {
@@ -121,7 +131,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         }
         val version = vm.dataVersion
         val fresh = loadOrNull { vm.loadChildren(s.ratingKey) }
-        if (fresh != null) episodeCache[s.ratingKey] = version to fresh
+        if (fresh != null) episodeCache[s.ratingKey] = version to fresh else vm.loadFailed()
         if (fresh != null || cached == null) {
             episodes = fresh ?: emptyList()
             episodesSeason = s.ratingKey
