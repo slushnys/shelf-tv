@@ -48,6 +48,9 @@ class AppsRepo(private val context: Context) {
 
     private var cachedEpoch = -1
     private var cachedApps: List<TvApp> = emptyList()
+    /** Tiles built since the last package change, so the scan hands out the ones [appsFor] already gave Home. */
+    private val built = HashMap<String, TvApp>()
+    private var builtEpoch = -1
     private val inputIcons = HashMap<String, ImageBitmap?>()
 
     /**
@@ -59,41 +62,53 @@ class AppsRepo(private val context: Context) {
     fun installedApps(): List<TvApp> {
         val epoch = packageEpoch.get()
         if (epoch != cachedEpoch || cachedApps.isEmpty()) {
-            cachedApps = scanPackages()
+            cachedApps = tilesOf(epoch, null).sortedBy { it.label.lowercase() }
             cachedEpoch = epoch
         }
         return cachedApps + hdmiInputs()
     }
 
-    private fun scanPackages(): List<TvApp> {
-        val tv = query(Intent.CATEGORY_LEANBACK_LAUNCHER)
-        val phone = query(Intent.CATEGORY_LAUNCHER)
+    /** Only [names] (pins, HDMI inputs among them), those that are there now: Home's row need not wait for every installed app. Blocking. */
+    @Synchronized
+    fun appsFor(names: List<String>): List<TvApp> {
+        val (inputs, pkgs) = names.partition { it.startsWith(INPUT_PREFIX) }
+        val epoch = packageEpoch.get()
+        return pkgs.flatMap { tilesOf(epoch, it) } + if (inputs.isEmpty()) emptyList() else hdmiInputs().filter { it.packageName in inputs }
+    }
+
+    /** The tiles of [pkg], or of every package (null), as of package epoch [epoch]. */
+    private fun tilesOf(epoch: Int, pkg: String?): List<TvApp> {
+        if (builtEpoch != epoch) { built.clear(); builtEpoch = epoch }
+        val tv = query(Intent.CATEGORY_LEANBACK_LAUNCHER, pkg)
+        val phone = query(Intent.CATEGORY_LAUNCHER, pkg)
         val byPkg = LinkedHashMap<String, Pair<ResolveInfo, String>>()
         for (ri in tv) byPkg.putIfAbsent(ri.activityInfo.packageName, ri to Intent.CATEGORY_LEANBACK_LAUNCHER)
         for (ri in phone) byPkg.putIfAbsent(ri.activityInfo.packageName, ri to Intent.CATEGORY_LAUNCHER)
         byPkg.remove(context.packageName)
         HIDDEN.forEach { byPkg.remove(it) }
-        return byPkg.values.map { (ri, category) ->
-            val ai = ri.activityInfo
-            val intent = Intent(Intent.ACTION_MAIN)
-                .addCategory(category)
-                .setClassName(ai.packageName, ai.name)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            TvApp(
-                packageName = ai.packageName,
-                label = ri.loadLabel(pm).toString(),
-                banner = raster(runCatching { ai.loadBanner(pm) ?: ai.applicationInfo.loadBanner(pm) }.getOrNull(), 480, 270),
-                icon = raster(runCatching { ri.loadIcon(pm) }.getOrNull(), 192, 192),
-                launchIntent = intent,
-            )
-        }.sortedBy { it.label.lowercase() }
+        return byPkg.map { (name, found) -> built.getOrPut(name) { tile(found.first, found.second) } }
+    }
+
+    private fun tile(ri: ResolveInfo, category: String): TvApp {
+        val ai = ri.activityInfo
+        val intent = Intent(Intent.ACTION_MAIN)
+            .addCategory(category)
+            .setClassName(ai.packageName, ai.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return TvApp(
+            packageName = ai.packageName,
+            label = ri.loadLabel(pm).toString(),
+            banner = raster(runCatching { ai.loadBanner(pm) ?: ai.applicationInfo.loadBanner(pm) }.getOrNull(), 480, 270),
+            icon = raster(runCatching { ri.loadIcon(pm) }.getOrNull(), 192, 192),
+            launchIntent = intent,
+        )
     }
 
     private fun raster(d: Drawable?, w: Int, h: Int): ImageBitmap? =
         runCatching { d?.toBitmap(w, h)?.asImageBitmap() }.getOrNull()
 
-    private fun query(category: String): List<ResolveInfo> =
-        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
+    private fun query(category: String, pkg: String?): List<ResolveInfo> =
+        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category).setPackage(pkg), 0)
 
     /** [from] is the tile's rect in window coordinates: the app then scales up out of it. */
     fun launch(app: TvApp, window: View? = null, from: Rect? = null) {
@@ -170,10 +185,22 @@ class AppsRepo(private val context: Context) {
         /** Bumped by [watchPackages] on any package add/remove/change. */
         private val packageEpoch = AtomicInteger()
 
+        private val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+        /** Packages seen being uninstalled (not updated) since the process started: only these lose their pin. */
+        val uninstalled: Set<String> get() = gone.toSet()
+
         /** Process-lifetime watcher (call once from the Application): marks the app list stale. */
         fun watchPackages(context: Context) {
             val receiver = object : BroadcastReceiver() {
-                override fun onReceive(c: Context, i: Intent) { packageEpoch.incrementAndGet() }
+                override fun onReceive(c: Context, i: Intent) {
+                    i.data?.schemeSpecificPart?.let { pkg ->
+                        // An update removes the package too, and says that it replaces it.
+                        if (i.action != Intent.ACTION_PACKAGE_REMOVED) gone.remove(pkg)
+                        else if (!i.getBooleanExtra(Intent.EXTRA_REPLACING, false)) gone.add(pkg)
+                    }
+                    packageEpoch.incrementAndGet()
+                }
             }
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)

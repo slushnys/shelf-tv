@@ -11,6 +11,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.shelf.tv.apps.AppsRepo
 import dev.shelf.tv.apps.TvApp
+import dev.shelf.tv.apps.keptPins
+import dev.shelf.tv.apps.movedPin
+import dev.shelf.tv.apps.toggledPin
 import dev.shelf.tv.data.Prefs
 import dev.shelf.tv.plex.PlexClient
 import dev.shelf.tv.plex.PlexItem
@@ -448,18 +451,29 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadApps() {
         viewModelScope.launch {
-            val list = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { apps.installedApps() }.getOrNull() }
-                ?: return@launch
+            val saved = prefs.pinnedApps
+            // At a start the pinned ones come first: the scan of every installed app takes a while, and only Choose Apps needs it.
+            if (saved != null && installed.isEmpty() && pinned.isEmpty()) {
+                val first = withContext(Dispatchers.IO) { runCatching { apps.appsFor(saved) }.getOrNull() }
+                if (first != null && installed.isEmpty()) showPins(first)
+            }
+            val list = withContext(Dispatchers.IO) { runCatching { apps.installedApps() }.getOrNull() } ?: return@launch
             applyApps(list)
         }
     }
 
     private fun applyApps(list: List<TvApp>) {
         installed = list
-        val byPkg = installed.associateBy { it.packageName }
         val saved = prefs.pinnedApps
-        val order = saved ?: defaultPins().also { prefs.pinnedApps = it }
-        pinned = order.mapNotNull { byPkg[it] }
+        val kept = saved?.let { keptPins(it, AppsRepo.uninstalled) } ?: defaultPins()
+        if (kept != saved) prefs.pinnedApps = kept
+        showPins(list)
+    }
+
+    /** The pins as tiles, those found among [tiles]; one that is not there right now stays in the saved order (AppPins.kt). */
+    private fun showPins(tiles: List<TvApp>) {
+        val byPkg = tiles.associateBy { it.packageName }
+        pinned = prefs.pinnedApps.orEmpty().mapNotNull { byPkg[it] }
     }
 
     private fun defaultPins(): List<String> {
@@ -473,25 +487,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     fun isPinned(pkg: String) = pinned.any { it.packageName == pkg }
 
-    fun togglePin(app: TvApp) {
-        val order = pinned.map { it.packageName }.toMutableList()
-        if (!order.remove(app.packageName)) order.add(app.packageName)
-        savePins(order)
-    }
+    fun togglePin(app: TvApp) = savePins(toggledPin(prefs.pinnedApps.orEmpty(), app.packageName))
 
     fun movePin(pkg: String, delta: Int) {
-        val order = pinned.map { it.packageName }.toMutableList()
-        val i = order.indexOf(pkg)
-        val j = i + delta
-        if (i < 0 || j !in order.indices) return
-        order.add(j, order.removeAt(i))
-        savePins(order)
+        savePins(movedPin(prefs.pinnedApps.orEmpty(), pinned.mapTo(HashSet()) { it.packageName }, pkg, delta) ?: return)
     }
 
     private fun savePins(order: List<String>) {
         prefs.pinnedApps = order
-        val byPkg = installed.associateBy { it.packageName }
-        pinned = order.mapNotNull { byPkg[it] }
+        showPins(pinned + installed)
     }
 
     /** Paint the last known home immediately; the network refresh replaces it moments later. */
