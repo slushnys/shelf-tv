@@ -28,6 +28,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `MainActivity.kt` | `Root`: layered screens; Home always composed underneath; per-tab content; key-repeat throttle; `SpotlightBackdrop` |
 | `ui/ShelfViewModel.kt` | navigation stack, Plex state, refresh, app pins, playable prefetch, logos/IMDb cache. New members go in the region they belong to. The `init {}` block must stay last. |
 | `ui/HomeScreen.kt` | hero, Home rows, library grids |
+| `ui/HomeRules.kt` | how Home is read and what a failure changes, as pure functions (a failed part keeps what was shown, what is saved, retries, the "not answering" line, a grid's note); unit tested |
 | `ui/WatchlistRow.kt` | Home's Watchlist row, and where focus goes when a title leaves it |
 | `ui/WatchlistStore.kt` | the Plex Watchlist's state, held by the ViewModel as `watchlist`: list and details, changes made on the TV, which titles the library has, the Seerr sign-in and requests |
 | `ui/WatchlistRules.kt` | the Watchlist's decisions as pure functions (what Download says and does, pending changes, seasons, focus); unit tested |
@@ -48,6 +49,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `jellyfin/` | JellyfinClient (API, URLs, direct stream, trickplay) and the mapping of its items into the app's models (every id prefixed `jf:`) |
 | `net/Http.kt` | the single shared OkHttpClient. Derive variants with `newBuilder()`. |
 | `ShelfApp.kt` | Application: Coil ImageLoader and the package watcher |
+| `apps/` | `AppsRepo` (installed apps and HDMI inputs, the pinned ones first), `AppPins` (the pin order as pure functions: a pin that cannot be resolved now keeps its place) |
 | `data/` | Prefs, `HomeCache` (the `home.json` snapshot of Home; Jellyfin's is `home-jellyfin.json`), `WatchlistCache` (`watchlist.json`), and `DebugProps` (the adb test hooks) |
 
 ## Target device (verified over adb)
