@@ -51,10 +51,26 @@ class FocusMemory {
     fun restore() { pending = last[current] ?: DEFAULT }
 
     fun lastKey(): String? = last[current]
+    fun lastKey(screen: String): String? = last[screen]
 
     fun focused(key: String) {
         last[current] = key
+        moved.remove("$current|$key")
     }
+
+    /** The tile [screen] lands on the next time it is entered. */
+    fun remember(screen: String, key: String) { last[screen] = key }
+
+    /** Tiles that left their screen, and which took their place (an overlay that closes later still names the old one). */
+    private val moved = HashMap<String, String>()
+
+    fun gone(screen: String, key: String, successor: String) {
+        moved["$screen|$key"] = successor
+        if (last[screen] == key) last[screen] = successor
+    }
+
+    /** [key] of the current screen, or what took its place. */
+    fun resolve(key: String): String = moved["$current|$key"] ?: key
 
     fun consumed() { pendingKey = null }
 

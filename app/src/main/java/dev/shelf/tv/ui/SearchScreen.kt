@@ -1,7 +1,9 @@
 package dev.shelf.tv.ui
 
 import dev.shelf.tv.server.isJellyfin
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.util.Log
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -52,44 +54,75 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** Whether a speech recogniser exists; it can't change while the app runs. */
-private var speechAvailable: Boolean? = null
+/** The activities that take speech input, as (package, class); they can't change while the app runs. */
+private var speechHandlers: List<Pair<String, String>>? = null
+
+private const val TV_VOICE_PACKAGE = "com.google.android.katniss"
+/** Text to speech: it answers the speech intent too, and is never the one wanted while there is another. */
+private const val TTS_PACKAGE = "com.google.android.tts"
+
+/**
+ * The handler Speak starts directly (with two and no default, the plain intent only shows Android's chooser): the TV's
+ * voice input, else the first that is not text to speech, else the only one.
+ */
+internal fun voiceInput(handlers: List<Pair<String, String>>): Pair<String, String>? =
+    handlers.firstOrNull { it.first == TV_VOICE_PACKAGE } ?: handlers.firstOrNull { it.first != TTS_PACKAGE } ?: handlers.firstOrNull()
 
 @Composable
 fun SearchScreen(vm: ShelfViewModel) {
     val ctx = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<PlexItem>?>(null) }
+    val kept = remember { vm.lastSearch?.takeIf { it.query == query.trim() } }
+    var results by remember { mutableStateOf(kept?.library) }
     /** The last request itself failed (not "nothing found"). */
     var failed by remember { mutableStateOf(false) }
+    /** Titles Plex knows online that the library's results do not have (null while asked); whether that request failed. */
+    var online by remember { mutableStateOf(kept?.online) }
+    var onlineFailed by remember { mutableStateOf(false) }
+    val signedIn = vm.watchlist.signedIn
     val resultsAdded = rememberAddedKeys(results ?: emptyList()) { "q" + it.ratingKey }
     var fieldFocused by remember { mutableStateOf(false) }
     val mem = vm.focus
 
     // Resolved off the main thread (it can take tens of ms). Until known, neither the field nor
     // the mic claims default focus, so focus doesn't jump between them when the answer arrives.
-    var canSpeak by remember { mutableStateOf(speechAvailable) }
+    var handlers by remember { mutableStateOf(speechHandlers) }
     LaunchedEffect(Unit) {
-        if (canSpeak != null) return@LaunchedEffect
-        canSpeak = withContext(Dispatchers.IO) {
+        if (handlers != null) return@LaunchedEffect
+        handlers = withContext(Dispatchers.IO) {
             runCatching {
-                ctx.packageManager.queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0).isNotEmpty()
-            }.getOrDefault(false)
-        }.also { speechAvailable = it }
+                ctx.packageManager.queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0)
+                    .map { it.activityInfo.packageName to it.activityInfo.name }
+            }.getOrDefault(emptyList())
+        }.also { speechHandlers = it }
     }
+    val canSpeak = handlers?.isNotEmpty()
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { query = it }
     }
 
-    LaunchedEffect(query, vm.server) {
-        if (query.isBlank()) { results = null; failed = false; return@LaunchedEffect }
+    LaunchedEffect(query, vm.server, signedIn) {
+        if (query.isBlank()) { results = null; online = null; failed = false; onlineFailed = false; return@LaunchedEffect }
         delay(350)
-        val found = loadOrNull { vm.search(query.trim()) }
-        failed = found == null
-        results = found ?: emptyList()
+        val asked = query.trim()
+        // Both at once; either may fail without hiding the other.
+        coroutineScope {
+            val library = async { loadOrNull { vm.search(asked) } }
+            val plex = async { loadOrNull { vm.searchCatalog(asked) } }
+            val found = library.await()
+            failed = found == null && vm.server != null
+            results = found ?: emptyList()
+            val more = plex.await()
+            onlineFailed = more == null
+            val beyond = catalogNotInLibrary(results ?: emptyList(), more ?: emptyList())
+            online = beyond
+            vm.lastSearch = SearchResults(asked, results ?: emptyList(), beyond)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -133,11 +166,13 @@ fun SearchScreen(vm: ShelfViewModel) {
                     }
                     if (canSpeak == true) {
                         ActionButton("Speak", Modifier.remembersFocus("search-mic", mem, isDefault = true), primary = true) {
-                            voice.launch(
-                                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    .putExtra(RecognizerIntent.EXTRA_PROMPT, "Search your library")
-                            )
+                            val plain = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                .putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a movie or a show")
+                            val pick = voiceInput(handlers.orEmpty())
+                            val direct = pick?.let { (pkg, name) -> Intent(plain).setClassName(pkg, name) } ?: plain
+                            // A handler that will not start: the plain intent once, then the field is still there to type in.
+                            if (!started { voice.launch(direct) }) started { voice.launch(plain) }
                         }
                     }
                 }
@@ -146,18 +181,21 @@ fun SearchScreen(vm: ShelfViewModel) {
                 val r = results
                 Text(
                     when {
-                        vm.server == null -> "Connect a media server to search your library."
+                        vm.server == null && !signedIn -> "Connect a media server to search your library."
+                        query.isBlank() && vm.server == null -> "Search for a movie or a show."
                         query.isBlank() -> "Search everything on your ${if (vm.server?.isJellyfin == true) "Jellyfin" else "Plex"} server."
                         r == null -> "Searching…"
-                        failed -> "Search failed. Check the connection, then edit the search to try again."
-                        r.isEmpty() -> "No results for “$query”."
+                        failed && online.isNullOrEmpty() -> "Search failed. Check the connection, then edit the search to try again."
+                        failed -> "Your library could not be searched."
+                        r.isEmpty() && online?.isEmpty() == true -> "No results for \"$query\"."
+                        r.isEmpty() -> if (vm.server == null) "" else "Nothing in your library."
                         else -> "Results"
                     },
                     color = Tok.Text2, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
-            items(results ?: emptyList(), key = { "q" + it.ratingKey }) { item ->
+            fun tiles(found: List<PlexItem>) = items(found, key = { "q" + it.ratingKey }) { item ->
                 // animateItem's placement and fade-out as before; its fade-in has no compositing control, so it is ours.
                 Box(Modifier.animateItem(fadeInSpec = null).fadeInIfAdded(resultsAdded, "q" + item.ratingKey, spring(stiffness = Spring.StiffnessMediumLow))) {
                     PosterCard(
@@ -171,6 +209,30 @@ fun SearchScreen(vm: ShelfViewModel) {
                     )
                 }
             }
+            tiles(results ?: emptyList())
+            val more = online.orEmpty()
+            if (signedIn && query.isNotBlank() && (more.isNotEmpty() || onlineFailed)) {
+                item(key = "online", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        // With the library unsearched nothing can be said to be missing from it.
+                        if (onlineFailed) "Plex's online search did not answer." else if (failed) "On Plex" else "Not in Your Library",
+                        color = Tok.Text2, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                tiles(more)
+            }
         }
     }
+}
+
+/** Runs [launch]; false when the activity is missing or may not be started. */
+private fun started(launch: () -> Unit): Boolean = try {
+    launch()
+    true
+} catch (e: ActivityNotFoundException) {
+    Log.w("Shelf", "speech input: ${e.javaClass.simpleName}")
+    false
+} catch (e: SecurityException) {
+    Log.w("Shelf", "speech input: ${e.javaClass.simpleName}")
+    false
 }

@@ -17,6 +17,10 @@ import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexSection
 import dev.shelf.tv.plex.PlexServer
+import dev.shelf.tv.plex.catalogImageUrl
+import dev.shelf.tv.plex.isCatalog
+import dev.shelf.tv.plex.isCatalogKey
+import dev.shelf.tv.seerr.SeerrClient
 import dev.shelf.tv.jellyfin.JellyfinClient
 import dev.shelf.tv.server.Discovery
 import dev.shelf.tv.server.DiscoveryChoice
@@ -60,6 +64,10 @@ sealed interface Screen {
     /** The servers found on the LAN, and the way to the other kind's sign-in (first run, Settings). */
     data object ServerPick : Screen
     data object JellyfinLogin : Screen
+    /** A trailer with sound, over the backdrop that plays it (see [ShelfViewModel.trailer]). */
+    data object Trailer : Screen
+    /** The connection to Seerr (Settings, Watchlist). */
+    data object Seerr : Screen
     data class Player(val ratingKey: String, val fromStart: Boolean = false) : Screen
 }
 
@@ -73,6 +81,9 @@ sealed interface PlexState {
 }
 
 data class LibraryShelf(val section: PlexSection, val items: List<PlexItem>)
+
+/** What [query] found: in the library, and online beyond it. */
+class SearchResults(val query: String, val library: List<PlexItem>, val online: List<PlexItem>)
 
 /** The Jellyfin sign-in screen's steps. */
 sealed interface JellyfinSignIn {
@@ -91,6 +102,24 @@ sealed interface JellyfinSignIn {
 /** Hold-OK menu entry. */
 data class MenuAction(val label: String, val run: () -> Unit)
 
+/** A line said at the bottom of the screen for a moment; [id] tells two of the same words apart. */
+data class Notice(val id: Int, val text: String)
+
+/**
+ * The trailer playing with sound: [key] the Watchlist key it was opened for, [item] the title whose page belongs to it
+ * (the library's item when it is held). [fromPage]: Back goes to that page; [hops]: Left and Right go along the list;
+ * [attempt]: raised when a failed trailer is tried once more.
+ */
+class TrailerShow(val key: String, val item: PlexItem, val url: String, val fromPage: Boolean, val hops: Boolean, val attempt: Int = 0) {
+    /** OK and play/pause. */
+    var paused by mutableStateOf(false)
+    /** The player's position, 0 to 1. */
+    var progress by androidx.compose.runtime.mutableFloatStateOf(0f)
+}
+
+/** What the Seerr polling depends on. */
+private data class SeerrWatch(val foreground: Boolean, val screen: Screen, val busy: Boolean, val connected: Boolean)
+
 class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
     val plex = PlexClient(prefs.clientId)
@@ -105,6 +134,20 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     private fun cacheFor(kind: String) = if (kind == ServerKind.JELLYFIN) jellyfinCache else plexCache
     /** The active server kind's Home snapshot. */
     private val cache get() = cacheFor(prefs.activeBackend)
+
+    var notice by mutableStateOf<Notice?>(null); private set
+    private var notices = 0
+    fun say(text: String) { notice = Notice(++notices, text) }
+
+    private val watchlistCache = dev.shelf.tv.data.WatchlistCache(app.filesDir)
+    /** The Plex Watchlist, its downloads through Seerr, and all their state. */
+    val watchlist = WatchlistStore(
+        viewModelScope, prefs, plex, SeerrClient(), watchlistCache,
+        server = { server }, client = { clientFor(it) },
+        onScreen = { key -> screen == Screen.Detail(key) },
+        say = ::say,
+        now = { android.os.SystemClock.elapsedRealtime() },
+    )
 
     /** The active server kind has a sign-in: the Plex account's token, or a Jellyfin login. */
     private fun signedIn(): Boolean = if (prefs.activeBackend == ServerKind.JELLYFIN) prefs.jellyfin != null else prefs.plexToken != null
@@ -185,6 +228,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Where HOME ends: Home tab, top of Home, first Up Next card focused, menu closed. */
     fun goHomeFresh() {
         menuFor = null
+        dropTrailer()
         tab = 0
         goHome()
         homeReset++
@@ -202,7 +246,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Starts fetching [item]'s playback metadata (movies/episodes only); [playable] picks it up while fresh. */
     fun prefetchPlayable(item: PlexItem) {
-        if (!item.isMovie && !item.isEpisode) return
+        if (item.isCatalog || (!item.isMovie && !item.isEpisode)) return
         val s = server ?: return
         playableCache.entries.removeAll { !it.value.fresh() }
         if (playableCache.containsKey(item.ratingKey)) return
@@ -259,7 +303,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onForeground(on: Boolean) {
         foreground = on
-        if (!on) engine?.drop() else viewModelScope.launch { dev.shelf.tv.data.DebugProps.refresh() }
+        if (!on) {
+            engine?.drop()
+            closeTrailer() // HOME, standby, another app: its sound ends with it
+        } else {
+            viewModelScope.launch { dev.shelf.tv.data.DebugProps.refresh() }
+            watchlist.refresh(force = true) // what was added on the phone meanwhile is there at once
+        }
     }
 
     /**
@@ -273,7 +323,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Same, for the Home tile focus rests on: what OK (or Play, on a page whose target is this item) would start. Shows and seasons have none. */
     private suspend fun preloadHome(target: PlexItem) {
-        if (!target.isMovie && !target.isEpisode) return
+        if (target.isCatalog || (!target.isMovie && !target.isEpisode)) return
         preload(HOME_PRELOAD, target) { screen == Screen.Home }
     }
 
@@ -296,11 +346,27 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Hold-OK menu target; null = closed. Open it with [openMenu]. */
     var menuFor by mutableStateOf<PlexItem?>(null)
+    /** Choices the menu's card shows instead of the item's actions (a show's seasons); and a count of its openings. */
+    var menuChoices: List<MenuAction>? = null
+        private set
+    var menuSeq by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
     /** What a plain OK does on the tile the menu came from: plays it (true) or opens its page. The menu never repeats it. */
     private var menuOkPlays = false
 
     fun openMenu(item: PlexItem, okPlays: Boolean) {
         menuOkPlays = okPlays
+        menuChoices = null
+        if (item.isCatalog) watchlist.seed(item)
+        // A card with nothing in it could take no focus: it is not opened.
+        if (menuActions(item).isEmpty()) return
+        menuSeq++
+        menuFor = item
+    }
+
+    private fun openChoices(item: PlexItem, choices: List<MenuAction>) {
+        menuChoices = choices
+        menuSeq++
         menuFor = item
     }
 
@@ -314,7 +380,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Muted background trailer currently playing (direct URL), if any. */
     var ambientTrailer by mutableStateOf<String?>(null)
-    private val trailerCache = HashMap<String, String>() // ratingKey -> url or ""
+    private val trailerCache = androidx.compose.runtime.mutableStateMapOf<String, String>() // ratingKey -> url or ""
 
     private var socket: okhttp3.WebSocket? = null
     private var socketServerId: String? = null
@@ -403,16 +469,20 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Paint the last known home immediately; the network refresh replaces it moments later. */
     private fun restoreSnapshot() {
-        if (!signedIn() || !cache.exists()) return
+        val home = signedIn() && cache.exists()
+        val listed = prefs.plexToken != null && watchlistCache.exists()
+        if (!home && !listed) return
         val file = cache
         restoringSnapshot = true
         viewModelScope.launch {
             try {
                 // Reading and decoding the file is the slow part: keep it off the main thread.
-                val snap = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val (snap, titles) = withContext(kotlinx.coroutines.Dispatchers.IO) {
                     // A start that follows a crash seconds after launch may be crashing on the cached Home: drop it, rebuild from the network.
-                    if (dev.shelf.tv.data.CrashLog.previousRunCrashedEarly()) { file.clear(); null } else file.load()
+                    if (dev.shelf.tv.data.CrashLog.previousRunCrashedEarly()) { file.clear(); watchlistCache.clear(); null to null }
+                    else (if (home) file.load() else null) to (if (listed) watchlistCache.load() else null)
                 }
+                watchlist.restore(titles) // inside the same hold as Home: the row does not pop in
                 val s = snap?.server ?: return@launch
                 // A connect/sign-out that finished meanwhile knows better than the file (or a switch to the other server kind).
                 if (plexState is PlexState.Ready || !signedIn() || s.kind != prefs.activeBackend) return@launch
@@ -456,7 +526,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun debugConnect(url: String, token: String) {
         prefs.backend = ServerKind.PLEX
         cancelReconnect(); connectJob?.cancel()
-        prefs.plexToken = token
+        if (prefs.plexToken != token) { prefs.plexToken = token; watchlist.reset() } // another account: its list, not the last one's
         servers = listOf(PlexServer("debug", "Debug Server", url.trimEnd('/'), token))
         if (screen == Screen.Login) back()
         selectServer(servers.first())
@@ -486,6 +556,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun onNetworkAvailable() {
+        watchlist.refresh(force = watchlist.unreachable) // plex.tv's, whichever server is shown
         if (!signedIn()) return
         // The callback also fires for the network already up when it is registered: that connect is under way.
         if (System.currentTimeMillis() - lastDiscovery < 3_000) return
@@ -558,6 +629,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     // Token revoked or expired: ask to link again.
                     cancelReconnect()
                     prefs.signOut()
+                    watchlist.reset()
                     cache.clear()
                     savedSnapshot = null
                     playableCache.clear()
@@ -690,6 +762,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (kind == ServerKind.PLEX) prefs.plexSkipped = false
         if (!force && same && plexState is PlexState.Ready && server?.kind == kind) return
         cancelReconnect(); connectJob?.cancel(); refreshJob?.cancel(); liveRefreshJob?.cancel(); linkJob?.cancel()
+        relink = null
         refreshFailed = false
         socket?.cancel(); socket = null; socketServerId = null
         savedSnapshot = null
@@ -855,27 +928,39 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         liveRefreshJob = viewModelScope.launch { delay(1500); refresh(force = true) }
     }
 
+    /** The code's state while signing in again beside a running server (see [startLinking]). */
+    private var relink by mutableStateOf<PlexState?>(null)
+    /** What the Plex sign-in screen shows. */
+    val linkState: PlexState get() = relink ?: plexState
+
     fun startLinking() {
         linkJob?.cancel()
+        // Signing in again while a server is shown (the Watchlist's token was refused): the code is shown beside it, so
+        // leaving the screen leaves the server as it was.
+        val aside = prefs.activeBackend == ServerKind.JELLYFIN || plexState is PlexState.Ready
+        fun show(s: PlexState) { if (aside) relink = s else plexState = s }
         linkJob = viewModelScope.launch {
             try {
                 var pin = plex.createPin()
-                plexState = PlexState.Linking(pin.code)
+                show(PlexState.Linking(pin.code))
                 var started = System.currentTimeMillis()
                 while (isActive) {
                     delay(2000)
                     // PINs expire after ~15 minutes; mint a fresh one.
                     if (System.currentTimeMillis() - started > 14 * 60_000) {
                         pin = plex.createPin(); started = System.currentTimeMillis()
-                        plexState = PlexState.Linking(pin.code)
+                        show(PlexState.Linking(pin.code))
                     }
                     val checked = runCatching { plex.checkPin(pin.id) }.getOrNull() ?: continue
                     val token = checked.authToken
                     if (!token.isNullOrBlank()) {
                         prefs.plexToken = token
                         prefs.plexSkipped = false
+                        watchlist.reset()
+                        relink = null
                         if (screen == Screen.Login) back()
                         connect()
+                        watchlist.refresh(force = true)
                         break
                     }
                 }
@@ -884,14 +969,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 // The kind only: a PIN answer carries the account's token.
                 Log.w(TAG, "link: ${safeError(e)}")
-                plexState = PlexState.Error("Could not reach plex.tv (${safeError(e)})")
+                show(PlexState.Error("Could not reach plex.tv (${safeError(e)})"))
             }
         }
     }
 
     fun stopLinking() {
         linkJob?.cancel()
-        if (prefs.plexToken == null && plexState !is PlexState.SignedOut) plexState = PlexState.SignedOut
+        relink = null
+        if (prefs.activeBackend != ServerKind.JELLYFIN && prefs.plexToken == null && plexState !is PlexState.SignedOut) plexState = PlexState.SignedOut
     }
 
     fun skipPlex() {
@@ -906,7 +992,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (prefs.activeBackend == ServerKind.JELLYFIN) {
             server?.takeIf { s -> s.isJellyfin }?.let { s -> viewModelScope.launch { val _ = runCatching { jellyfin.logout(s) } } }
             prefs.jellyfin = null
-        } else prefs.signOut()
+        } else {
+            prefs.signOut()
+            watchlist.reset()
+        }
         cache.clear()
         savedSnapshot = null
         socket?.cancel(); socket = null; socketServerId = null
@@ -924,6 +1013,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun clearSignInCaches() {
         trailerCache.clear()
+        lastSearch = null
         plexStandby = null
         twins.values.forEach { d -> d.cancel() }
         twins.clear()
@@ -932,6 +1022,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------- plex content ----------------
 
     fun refresh(force: Boolean = false) {
+        watchlist.refresh(force) // plex.tv's: needs no server, and has its own throttle
         val s = server ?: return
         val now = System.currentTimeMillis()
         if (!force && now - lastRefresh < 15_000) return
@@ -967,12 +1058,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 loadedOnce = true
                 refreshFailed = false
+                watchlist.match() // the library may have gained what Seerr downloaded, and marks have moved
                 // Open screens reload on this: only when Home actually changed.
                 if (changed) dataVersion++
                 // The tile acted on may be gone now; land on the row's first tile, not the top bar.
-                if (refocusAfterRefresh && screen == Screen.Home) focus.pending = FocusMemory.DEFAULT
+                // A Watchlist tile stays where it is (one that leaves hands its focus on by itself, see KeepWatchlistFocus).
+                if (refocusAfterRefresh && screen == Screen.Home && focus.lastKey()?.startsWith("wl:") != true) focus.pending = FocusMemory.DEFAULT
                 refocusAfterRefresh = false
-                val known = continueWatching + recent.flatMap { it.items }
+                val known = continueWatching + recent.flatMap { it.items } + watchlist.items + watchlist.heldItems
                 if (screen == Screen.Home && known.none { it.ratingKey == spotlight?.ratingKey }) spotlight = null
                 if (spotlight == null) spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1046,7 +1139,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun loadChildren(ratingKey: String): List<PlexItem> = server?.let { clientFor(it).children(it, ratingKey) } ?: emptyList()
 
     fun image(path: String?, w: Int, h: Int, png: Boolean = false): String? =
-        server?.let { clientFor(it).imageUrl(it, path, w, h, png) }
+        // An absolute URL is online art (a Watchlist title's): resized by Plex, with or without a server.
+        if (path?.startsWith("http") == true) catalogImageUrl(path, w, h)
+        else server?.let { clientFor(it).imageUrl(it, path, w, h, png) }
 
     /** The item Play was pressed on: the player shows its artwork and title while the full metadata loads. */
     var playPreview: PlexItem? = null
@@ -1054,6 +1149,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     var playPressedAt = 0L
 
     fun play(item: PlexItem, fromStart: Boolean = false) {
+        if (item.isCatalog) return details(item)
         val s = server ?: return
         ambientTrailer = null
         playerFolded = false
@@ -1137,15 +1233,22 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrNull()
     }
 
+    /** The last search's results: Back from a title's page finds them (and its tile) at once. */
+    var lastSearch: SearchResults? = null
+
     suspend fun search(query: String): List<PlexItem> {
         val s = server ?: return emptyList()
         return clientFor(s).search(s, query)
     }
 
+    /** Titles Plex knows online that match [query]; none without a Plex sign-in. */
+    suspend fun searchCatalog(query: String): List<PlexItem> = prefs.plexToken?.let { plex.catalogSearch(it, query) } ?: emptyList()
+
     // ---------------- title logos ----------------
 
     /** Transcoded clearLogo URL for the item's show/movie, fetching it once if needed. */
     fun logo(item: PlexItem): String? {
+        if (item.isCatalog) return logoIfKnown(item) // its own, never asked of a server
         val owner = item.titleOwnerKey
         if (owner == item.ratingKey && item.clearLogo != null) return image(item.clearLogo, 900, 360, png = true)
         logos[owner]?.let { return if (it.isEmpty()) null else image(it, 900, 360, png = true) }
@@ -1155,6 +1258,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The logo URL if already known; never starts a lookup (for warming caches). */
     fun logoIfKnown(item: PlexItem): String? {
+        if (item.isCatalog) return (item.clearLogo ?: watchlist.title(item.ratingKey)?.clearLogo)?.let { image(it, 900, 360, png = true) }
         val owner = item.titleOwnerKey
         if (owner == item.ratingKey && item.clearLogo != null) return image(item.clearLogo, 900, 360, png = true)
         return logos[owner]?.takeIf { it.isNotEmpty() }?.let { image(it, 900, 360, png = true) }
@@ -1172,6 +1276,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun prefetchTitleMeta(items: List<PlexItem>) {
         for (item in items) {
+            if (item.isCatalog) continue
             val owner = item.titleOwnerKey
             val known = (owner == item.ratingKey && item.clearLogo != null) || logos.containsKey(owner)
             if (!known && owner !in logoRequests && owner !in metaQueue) metaQueue.addLast(owner)
@@ -1193,7 +1298,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** One metadata lookup per show/movie fills both the logo and IMDb caches. */
     private fun ensureOwnerMeta(owner: String): Job? {
         val s = server ?: return null
-        if (!logoRequests.add(owner)) return null
+        if (isCatalogKey(owner) || !logoRequests.add(owner)) return null
         return viewModelScope.launch {
             try {
                 val meta = clientFor(s).metadata(s, owner)
@@ -1209,6 +1314,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** IMDb score: an episode's own once known (see [prefetchTitleMeta]), else its series'; a show's or movie's own. */
     fun imdb(item: PlexItem): Double? {
+        if (item.isCatalog) return item.imdbRating ?: watchlist.title(item.ratingKey)?.imdbRating
         if (item.isEpisode) episodeImdb(item)?.let { return it }
         val owner = item.titleOwnerKey
         if (owner == item.ratingKey) item.imdbRating?.let { return it }
@@ -1364,10 +1470,27 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- trailers ----------------
 
+    /** What is known of [item]'s trailer without asking: its URL, "" for none, null for not looked up yet. */
+    fun knownTrailer(item: PlexItem): String? = trailerCache[item.titleOwnerKey]
+
     suspend fun trailerUrl(item: PlexItem): String? {
-        val s = server ?: return null
         val key = item.titleOwnerKey
         trailerCache[key]?.let { return it.ifEmpty { null } }
+        if (item.isCatalog) {
+            val token = prefs.plexToken ?: return null
+            val guid = item.guid ?: return null
+            val url = try {
+                plex.onlineTrailer(token, guid)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "trailer: ${safeError(e)}")
+                return null // not "has none": asked again next time
+            }
+            trailerCache[key] = url ?: ""
+            return url
+        }
+        val s = server ?: return null
         val url = runCatchingIo {
             val extras = clientFor(s).extras(s, key)
             val t = extras.firstOrNull { it.subtype == "trailer" || it.extraType == 1 } ?: extras.firstOrNull()
@@ -1389,9 +1512,183 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return url
     }
 
+    /** The trailer on screen with sound; null = none. */
+    var trailer by mutableStateOf<TrailerShow?>(null); private set
+    private var trailerJob: Job? = null
+
+    /** The title whose trailer was just watched: its page does not start it muted again, and ignores a first quick OK. */
+    var afterTrailer by mutableStateOf<String?>(null)
+    private var afterTrailerAt = 0L
+
+    /** An OK on [key]'s page this soon after its trailer was meant for the trailer: it must start nothing. */
+    fun justAfterTrailer(key: String): Boolean =
+        afterTrailer == key && android.os.SystemClock.elapsedRealtime() - afterTrailerAt < AFTER_TRAILER_GUARD_MS
+
+    fun openTrailer(item: PlexItem, fromPage: Boolean) {
+        if (trailerJob?.isActive == true) return
+        val from = screen
+        trailerJob = viewModelScope.launch {
+            val url = trailerUrl(item)
+            if (screen != from) return@launch // moved on meanwhile
+            if (url == null) { say("No trailer for ${item.title}"); return@launch }
+            spotlight = item
+            trailer = TrailerShow(item.ratingKey, item, url, fromPage, hops = watchlist.onList(item.ratingKey))
+            push(Screen.Trailer)
+        }
+    }
+
+    /** True when the list has a title after this one to go on to. */
+    fun hasNextTrailer(): Boolean {
+        val show = trailer ?: return false
+        if (!show.hops) return false
+        val list = watchlist.items
+        val at = list.indexOfFirst { it.ratingKey == show.key }
+        return at >= 0 && at < list.lastIndex
+    }
+
+    /** Right / Left: the next or previous title of the Watchlist that has a trailer; no wrap. */
+    fun hopTrailer(step: Int) {
+        val show = trailer ?: return
+        if (!show.hops || trailerJob?.isActive == true) return
+        val list = watchlist.items
+        val at = list.indexOfFirst { it.ratingKey == show.key }
+        if (at < 0) return
+        trailerJob = viewModelScope.launch {
+            var i = at + step
+            while (i in list.indices) {
+                val title = list[i]
+                val item = watchlist.heldItem(title.ratingKey) ?: title
+                val url = trailerUrl(item)
+                if (trailer !== show) return@launch
+                if (url != null) {
+                    spotlight = item
+                    trailer = TrailerShow(title.ratingKey, item, url, show.fromPage, hops = true)
+                    // Back goes to the title playing now.
+                    if (show.fromPage && stack.getOrNull(stack.lastIndex - 1) is Screen.Detail) {
+                        seed(item)
+                        stack[stack.lastIndex - 1] = Screen.Detail(item.ratingKey)
+                    }
+                    return@launch
+                }
+                i += step
+            }
+        }
+    }
+
+    /** The trailer would not play: looked up once more, then said and left. */
+    fun trailerFailed() {
+        val show = trailer ?: return
+        trailerCache.remove(show.item.titleOwnerKey)
+        fun giveUp() { say("This trailer can't be played"); closeTrailer() }
+        if (show.attempt > 0) return giveUp()
+        viewModelScope.launch {
+            val url = trailerUrl(show.item)
+            if (trailer !== show) return@launch
+            if (url == null) giveUp()
+            else trailer = TrailerShow(show.key, show.item, url, show.fromPage, show.hops, attempt = 1)
+        }
+    }
+
+    /**
+     * Leaves the trailer: Back goes where it was opened from (the title's page, or Home on its tile); its own end
+     * ([ended]) always to the title's page.
+     */
+    fun closeTrailer(ended: Boolean = false) {
+        val show = trailer ?: return
+        dropTrailer()
+        if (screen != Screen.Trailer) return
+        val page = Screen.Detail(show.item.ratingKey)
+        val under = stack.getOrNull(stack.lastIndex - 1)
+        if (show.fromPage || ended) {
+            afterTrailer = show.item.ratingKey
+            afterTrailerAt = android.os.SystemClock.elapsedRealtime()
+            if (show.item.isCatalog && downloadPressable(watchlist.downloadState(show.key))) focus.remember(page.toString(), "download")
+            seed(show.item, overwrite = false)
+            if (under == page) back() else replaceTop(page)
+        } else {
+            if (under == Screen.Home) {
+                focus.remember(Screen.Home.toString(), watchlistTile(show.key))
+                revealInWatchlist = show.key
+            }
+            back()
+        }
+    }
+
+    private fun dropTrailer() {
+        trailerJob?.cancel()
+        trailer = null
+        ambientTrailer = null
+    }
+
+    /** A title the Watchlist row is to scroll to (Back from its trailer, opened from Home's menu). */
+    var revealInWatchlist by mutableStateOf<String?>(null)
+
+    fun openYoutube(url: String) {
+        if (!apps.openUrl(url, "com.google.android.youtube.tv")) say("No app on this TV can open YouTube")
+    }
+
+    // ---------------- download ----------------
+
+    private var seasonsJob: Job? = null
+
+    /** Download (or Undo) on a title's page: a movie counts down at once, a show asks which seasons first. */
+    fun download(item: PlexItem) {
+        val key = item.ratingKey
+        if (watchlist.isCounting(key) || !item.isShow) return watchlist.press(key)
+        if (seasonsJob?.isActive == true) return
+        val from = screen
+        seasonsJob = viewModelScope.launch {
+            val choices = watchlist.seasonsFor(key) ?: return@launch
+            when {
+                choices.isEmpty() -> say("Every season of ${item.title} is there or already requested")
+                choices.size == 1 -> watchlist.press(key, choices[0].seasons)
+                screen == from && menuFor == null && foreground -> openChoices(
+                    item, choices.map { c -> MenuAction(c.label) { menuFor = null; watchlist.press(key, c.seasons) } },
+                )
+            }
+        }
+    }
+
+    private fun downloadFromMenu(item: PlexItem) {
+        val key = item.ratingKey
+        // Not signed in yet: the title's page names the host before anything is sent there.
+        if (watchlist.link != SeerrLink.CONNECTED) return details(item)
+        viewModelScope.launch {
+            watchlist.prepare(key)
+            val state = watchlist.downloadState(key)
+            if (state != DownloadState.CanAsk && state !is DownloadState.Failed) {
+                val why = when (state) {
+                    DownloadState.InLibrary -> "is already in your library"
+                    DownloadState.Sending, DownloadState.WaitingForApproval, DownloadState.Requested -> "is already requested"
+                    is DownloadState.Downloading -> "is already downloading"
+                    DownloadState.Downloaded -> "is already downloaded"
+                    DownloadState.Checking -> "cannot be checked against your library right now"
+                    else -> "cannot be downloaded from here"
+                }
+                say("${item.title} $why")
+                return@launch
+            }
+            download(item)
+            if (watchlist.isCounting(key) && screen != Screen.Detail(key)) say("${item.title} downloads in 5 seconds. Hold OK on it to undo.")
+        }
+    }
+
     // ---------------- hold-OK menu ----------------
 
+    private fun catalogActions(item: PlexItem): List<MenuAction> {
+        if (!watchlist.signedIn) return emptyList()
+        val key = item.ratingKey
+        val list = mutableListOf<MenuAction>()
+        if (knownTrailer(item) != "") list += MenuAction("Play Trailer") { menuFor = null; openTrailer(item, fromPage = screen == Screen.Detail(key)) }
+        if (watchlist.isCounting(key)) list += MenuAction("Undo Download") { menuFor = null; watchlist.undo(key) }
+        else if (watchlist.mayDownload(key)) list += MenuAction("Download") { menuFor = null; downloadFromMenu(item) }
+        val add = !watchlist.onList(key)
+        list += MenuAction(if (add) "Add to Watchlist" else "Remove from Watchlist") { menuFor = null; watchlist.setListed(item, add) }
+        return list
+    }
+
     fun menuActions(item: PlexItem): List<MenuAction> {
+        if (item.isCatalog) return catalogActions(item)
         val s = server ?: return emptyList()
         fun act(block: suspend () -> Unit) {
             menuFor = null
@@ -1429,6 +1726,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (continueWatching.any { it.ratingKey == item.ratingKey } && c.canRemoveFromContinueWatching(item)) {
             list += MenuAction("Remove from Up Next") { act { c.removeFromContinueWatching(s, item.ratingKey) } }
         }
+        // With the row off (or no Plex sign-in) the menu is as it was.
+        if (watchlist.visible && (item.isMovie || item.isShow)) {
+            val listed = watchlist.listedAs(item)
+            if (listed != null) list += MenuAction("Remove from Watchlist") { menuFor = null; watchlist.setListed(listed, false) }
+            else if (!menuOkPlays && watchlist.catalogFor(item) != null) {
+                list += MenuAction("Add to Watchlist") { menuFor = null; watchlist.addFromLibrary(item) }
+            }
+        }
         return list
     }
 
@@ -1442,6 +1747,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Select on a content tile: episodes/movies play, shows/seasons open details. */
     fun open(item: PlexItem) {
         when {
+            item.isCatalog -> details(item)
             item.isShow -> { seed(item); push(Screen.Detail(item.ratingKey)) }
             item.isSeason -> {
                 seedFromSeason(item)
@@ -1466,6 +1772,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Long-press on a content tile: always go to details (show for episodes). */
     fun details(item: PlexItem) {
+        if (item.isCatalog) watchlist.seed(item)
         val key = when {
             item.isEpisode -> item.grandparentRatingKey ?: item.ratingKey
             item.isSeason -> item.parentRatingKey ?: item.ratingKey
@@ -1495,7 +1802,32 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { dev.shelf.tv.data.DebugProps.refresh() } // the adb test hooks (debug.shelf.noaudio)
         // Focus resting on a movie/episode warms the metadata the player would wait for.
         viewModelScope.launch {
-            snapshotFlow { spotlight }.collectLatest { s -> delay(500); if (s != null) prefetchPlayable(s) }
+            snapshotFlow { spotlight }.collectLatest { s ->
+                delay(500)
+                // A title that is not in the library has a trailer to know of instead of metadata to play.
+                if (s != null) { if (s.isCatalog) trailerUrl(s) else prefetchPlayable(s) }
+            }
+        }
+        viewModelScope.launch { snapshotFlow { server }.collect { watchlist.onServer(it) } }
+        // While Home is open the Watchlist is read again every minute (further apart after failures).
+        viewModelScope.launch {
+            snapshotFlow { screen == Screen.Home && foreground }.collectLatest { active ->
+                if (!active) return@collectLatest
+                while (true) { delay(watchlist.pollDelay()); watchlist.refresh() }
+            }
+        }
+        // What Seerr is working on: asked on Home and on a title's page, again only while something is on its way.
+        viewModelScope.launch {
+            snapshotFlow { SeerrWatch(foreground, screen, watchlist.hasInFlight, watchlist.session != null) }.collectLatest { w ->
+                val onTitle = w.screen is Screen.Detail && isCatalogKey(w.screen.ratingKey)
+                if (!w.foreground || !w.connected || (w.screen != Screen.Home && !onTitle)) return@collectLatest
+                watchlist.loadInfo()
+                watchlist.readInFlight()
+                while (watchlist.hasInFlight) {
+                    delay(if (onTitle) SEERR_POLL_PAGE_MS else SEERR_POLL_HOME_MS)
+                    watchlist.readInFlight()
+                }
+            }
         }
         // Focus resting on a Home tile preloads what OK would start. The dwell restarts on every focus move, so key repeat across a row starts nothing.
         viewModelScope.launch {
@@ -1532,6 +1864,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         private const val RETRY_MAX_MS = 60_000L
         /** Resting this long on a Home tile starts its preload. */
         private const val HOME_PRELOAD_DWELL_MS = 1_000L
+        /** How often what Seerr is downloading is asked about. */
+        private const val SEERR_POLL_HOME_MS = 45_000L
+        private const val SEERR_POLL_PAGE_MS = 15_000L
+        private const val AFTER_TRAILER_GUARD_MS = 700L
         /** How long a title page may take to decide whether its Play target is the preload it opened over. */
         private const val ADOPT_WINDOW_MS = 4_000L
         /** Episodes per metadata request when fetching their IMDb scores. */

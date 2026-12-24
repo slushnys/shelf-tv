@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +61,34 @@ class HeroHandoff(val fromHome: Boolean, val leaving: () -> Boolean)
 
 val LocalHeroHandoff = staticCompositionLocalOf<HeroHandoff?> { null }
 
+private const val NOTICE_MS = 4_000L
+
+/** A line at the bottom of the screen for what happens after its page was left: a refused request or change. */
+@Composable
+fun NoticeHost(vm: ShelfViewModel) {
+    val notice = vm.notice
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(notice?.id) {
+        if (notice == null) return@LaunchedEffect
+        shown = true
+        delay(NOTICE_MS)
+        shown = false
+    }
+    Box(Modifier.fillMaxSize().padding(bottom = 36.dp), contentAlignment = Alignment.BottomCenter) {
+        FadeVisibility(shown) {
+            Text(
+                notice?.text.orEmpty(),
+                color = Tok.Text,
+                fontSize = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 820.dp).clip(RoundedCornerShape(50)).background(Color(0xF02C2C2E))
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
 /** Hosts the hold-OK menu so it can fade in and out; it keeps its item while it fades away. */
 @Composable
 fun ContextMenuHost(vm: ShelfViewModel) {
@@ -68,13 +97,14 @@ fun ContextMenuHost(vm: ShelfViewModel) {
     if (open != null && open !== last) last = open
     val p by animateFloatAsState(if (open != null) 1f else 0f, tween(if (open != null) 180 else 120), label = "menu")
     val item = last
-    if (item != null && (open != null || p > 0f)) ContextMenu(vm, item) { p }
+    // Keyed by opening: a second card for the same title (a show's seasons) starts afresh, with its own entries.
+    if (item != null && (open != null || p > 0f)) androidx.compose.runtime.key(vm.menuSeq) { ContextMenu(vm, item) { p } }
 }
 
 /** Hold-OK menu: a small floating card of actions; focus is trapped inside it. */
 @Composable
 fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f }) {
-    val actions = remember(item.ratingKey, item.viewOffset, item.viewCount) { vm.menuActions(item) }
+    val actions = remember(item.ratingKey, item.viewOffset, item.viewCount) { vm.menuChoices ?: vm.menuActions(item) }
     val first = remember { FocusRequester() }
     val inMenu = remember { booleanArrayOf(false) }
     // Focus has to be in the menu while it is open, or D-pad keys move the page behind it. One request after 30 ms
@@ -92,7 +122,14 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
     val okArmed = remember { booleanArrayOf(false) }
     // Remember the tile the menu was opened from before focus moves into the menu.
     val returnTo = remember { vm.focus.lastKey() }
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { vm.focus.pending = returnTo ?: FocusMemory.DEFAULT } }
+    val openedOn = remember { vm.screen }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            // A tile the action removed has a successor; a screen the action opened has a memory of its own.
+            if (vm.screen == openedOn) vm.focus.pending = returnTo?.let { vm.focus.resolve(it) } ?: FocusMemory.DEFAULT
+            else vm.focus.restore()
+        }
+    }
     Box(
         // Dim is a plain alpha-modulated fill: no full-screen offscreen buffer while it fades.
         Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 0.6f * progress()) },

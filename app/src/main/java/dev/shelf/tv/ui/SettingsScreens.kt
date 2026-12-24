@@ -64,10 +64,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun LoginScreen(vm: ShelfViewModel) {
     DisposableEffect(Unit) {
-        if (vm.plexState !is PlexState.Linking) vm.startLinking()
+        if (vm.linkState !is PlexState.Linking) vm.startLinking()
         onDispose { vm.stopLinking() }
     }
-    val state = vm.plexState
+    val state = vm.linkState
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Connect Plex", color = Tok.Text, fontSize = 40.sp, fontWeight = FontWeight.Bold)
@@ -338,6 +338,9 @@ fun SettingsScreen(vm: ShelfViewModel) {
     val crash by produceState<dev.shelf.tv.data.CrashLog.Report?>(null) {
         value = withContext(Dispatchers.IO) { dev.shelf.tv.data.CrashLog.last(ctx) }
     }
+    val list = vm.watchlist
+    // Where Seerr stands, as the rows below say it: asked when Settings opens.
+    LaunchedEffect(Unit) { list.probe(); list.loadInfo() }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 220.dp),
@@ -528,6 +531,38 @@ fun SettingsScreen(vm: ShelfViewModel) {
                 }
             }
 
+            item { SectionLabel("Watchlist") }
+            item {
+                SettingRow(
+                    "Watchlist on Home",
+                    when {
+                        !list.signedIn -> "Needs a Plex sign-in, under Media Server"
+                        list.onHome -> "On - your Plex Watchlist is a row on the home screen"
+                        else -> "Off"
+                    },
+                    Modifier.remembersFocus("wlhome", mem),
+                    checked = list.onHome,
+                ) { list.showOnHome(!list.onHome) }
+            }
+            item {
+                SettingRow("Downloads", seerrLine(list), Modifier.remembersFocus("seerr", mem)) { vm.push(Screen.Seerr) }
+            }
+            val auto = list.autoRequest
+            if (list.session != null && auto?.on == true) item {
+                val what = if (auto.movies && auto.shows) "movie and show" else if (auto.movies) "movie" else "show"
+                SettingRow(
+                    "Seerr Auto-Request",
+                    "On - Seerr downloads every $what on your Watchlist by itself. Press OK to turn it off",
+                    Modifier.remembersFocus("autorequest", mem),
+                    checked = true,
+                ) { mem.pending = "seerr"; list.turnOffAutoRequest() }
+            }
+            if (list.signInAgain) item {
+                SettingRow("Sign In to Plex Again", "plex.tv refused the sign-in, so the Watchlist is not updating", Modifier.remembersFocus("relink", mem)) {
+                    vm.push(Screen.Login)
+                }
+            }
+
             item { SectionLabel("System") }
             item {
                 SettingRow("Screensaver", "Choose “Shelf” to see your library's artwork when idle", Modifier.remembersFocus("dream", mem)) {
@@ -587,6 +622,85 @@ private fun SettingRow(
                 if (subtitle != null) Text(subtitle, fontSize = 14.sp, modifier = Modifier.padding(top = 2.dp), color = androidx.tv.material3.LocalContentColor.current.copy(alpha = 0.6f))
             }
             if (checked) Icon(Icons.Filled.Check, contentDescription = "Selected", modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- seerr
+
+private fun seerrLine(list: WatchlistStore): String {
+    val found = list.found
+    return when {
+        !list.signedIn -> "Needs a Plex sign-in, under Media Server"
+        list.session != null -> "Connected to Seerr at ${list.host}"
+        found == null -> "Not connected - set up Seerr to download from the TV"
+        found.jellyfinSignIn -> "Seerr at ${dev.shelf.tv.seerr.hostOf(found.base)} signs in with Jellyfin, which Shelf does not do"
+        else -> "Seerr found at ${dev.shelf.tv.seerr.hostOf(found.base)} - not connected yet"
+    }
+}
+
+/** The connection to Seerr: the one found on the media server, or a typed address. Signing in uses the Plex account. */
+@Composable
+fun SeerrScreen(vm: ShelfViewModel) {
+    val mem = vm.focus
+    val list = vm.watchlist
+    val session = list.session
+    val found = list.found
+    var address by remember { mutableStateOf(vm.prefs.seerrAddress ?: "") }
+    LaunchedEffect(vm.server) { list.probe() }
+    // Connecting and disconnecting change which tiles there are: the new step's default takes the focus.
+    LaunchedEffect(session != null) { mem.pending = FocusMemory.DEFAULT }
+    LaunchedEffect(found != null) { if (found != null && !mem.userMoved()) mem.pending = FocusMemory.DEFAULT }
+    val offer = found?.takeIf { !it.jellyfinSignIn }
+    // At the top of the screen: the TV's keyboard takes the lower half.
+    Box(Modifier.fillMaxSize().padding(top = 44.dp), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.width(720.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Downloads", color = Tok.Text, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            when {
+                !list.signedIn -> {
+                    Text("Downloads need a Plex sign-in, under Media Server.", color = Tok.Text2, fontSize = 18.sp)
+                    Spacer(Modifier.height(24.dp))
+                    ActionButton("Back", Modifier.remembersFocus("seerrback", mem, isDefault = true)) { vm.back() }
+                }
+                session != null -> {
+                    Text(
+                        "Connected to Seerr at ${list.host}" + if (session.userName.isBlank()) "" else " as ${session.userName}",
+                        color = Tok.Text2, fontSize = 18.sp,
+                    )
+                    Spacer(Modifier.height(24.dp))
+                    ActionButton("Disconnect", Modifier.remembersFocus("seerroff", mem, isDefault = true)) { list.disconnect() }
+                }
+                else -> {
+                    Text(
+                        when {
+                            offer != null -> "Seerr ${offer.version} is at ${dev.shelf.tv.seerr.hostOf(offer.base)}. Connecting signs in there with your Plex account."
+                            found != null -> "Seerr at ${dev.shelf.tv.seerr.hostOf(found.base)} signs in with Jellyfin, which Shelf does not do."
+                            else -> "No Seerr found on your media server. Enter its address. Connecting signs in there with your Plex account."
+                        },
+                        color = Tok.Text2, fontSize = 17.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    if (offer != null) {
+                        ActionButton(
+                            "Connect to ${dev.shelf.tv.seerr.hostOf(offer.base)}",
+                            Modifier.remembersFocus("seerrfound", mem, isDefault = true),
+                            primary = true,
+                        ) { list.connectFound() }
+                        Spacer(Modifier.height(18.dp))
+                    }
+                    InputField(address, { address = it }, "192.168.1.20:5055", Modifier.remembersFocus("seerraddress", mem, isDefault = offer == null), ImeAction.Go) {
+                        list.connectTo(address)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    ActionButton("Connect", Modifier.remembersFocus("seerrgo", mem)) { list.connectTo(address) }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                if (list.connecting) "Connecting." else if (session == null) list.seerrError.orEmpty() else "",
+                color = Tok.Text2, fontSize = 16.sp,
+            )
         }
     }
 }

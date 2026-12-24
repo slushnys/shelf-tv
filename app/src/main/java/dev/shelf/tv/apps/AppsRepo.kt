@@ -105,6 +105,12 @@ class AppsRepo(private val context: Context) {
         start(app.launchIntent, options)
     }
 
+    /** Opens a web address in [preferred] (the TV's YouTube app), else whatever takes it; false when nothing does. */
+    fun openUrl(url: String, preferred: String): Boolean {
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return start(Intent(view).setPackage(preferred)) || start(view)
+    }
+
     fun openSettings() = start(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
     fun openScreensaverSettings() {

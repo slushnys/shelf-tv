@@ -51,6 +51,7 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.plex.isCatalogKey
 import dev.shelf.tv.plex.qualityBadges
 
 /** Episode cards (158) + title lines + the row's vertical padding. */
@@ -58,23 +59,11 @@ private val EPISODE_ROW_HEIGHT = 236.dp
 
 @Composable
 fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
+    // A title known only online has a page of its own; navigation, layers and the backdrop are the same.
+    if (isCatalogKey(ratingKey)) return CatalogPage(vm, ratingKey)
     // Start from the tile's data so the header is on screen from the very first frame.
     var item by remember(ratingKey) { mutableStateOf(vm.seedFor(ratingKey)) }
-    // Everything below the title/rating rises in, staggered, as the page "grows" out of Home.
-    val reveal = remember(ratingKey) { androidx.compose.animation.core.Animatable(0f) }
-    // Over Home's header the title is shared and stays put; the rest waits until Home's header
-    // text has faded out (Home layer fade-out is 260 ms) so two texts never overlap.
-    val handoff = LocalHeroHandoff.current
-    LaunchedEffect(ratingKey) {
-        delay(if (handoff?.fromHome == true) 260 else 90)
-        reveal.animateTo(1f, androidx.compose.animation.core.tween(900, easing = Glide))
-    }
-    fun Modifier.rise(i: Int) = this.graphicsLayer {
-        val t = (reveal.value * 1.8f - i * 0.16f).coerceIn(0f, 1f)
-        // Handing back to Home: everything but the title gives way at once to Home's own header.
-        fadeWithoutBuffer(if (handoff?.leaving?.invoke() == true) 0f else t)
-        translationY = (1f - t) * 24.dp.toPx()
-    }
+    val rise = rememberRise(ratingKey)
     var seasons by remember(ratingKey) { mutableStateOf<List<PlexItem>>(emptyList()) }
     // The pill that is selected/focused right now; the episodes below follow it after a short settle.
     var season by remember(ratingKey) { mutableStateOf<PlexItem?>(null) }
@@ -175,34 +164,9 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides CalmScroll) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
         item("info") {
-            // Same position, size and spacing as the Home header, so title + rating don't move.
-            Column(Modifier.padding(start = Tok.Edge, top = TOP_BAR_HEIGHT + HERO_TOP, end = Tok.Edge).width(640.dp)) {
-                TitleArt(it.title, vm.logo(it), 44.sp, logoHeight = 104.dp)
-                Spacer(Modifier.height(8.dp))
-                Box(Modifier.rise(0)) { MetaRow(vm.imdb(it), metaLine(it)) }
-                val badges = (if (it.isShow) next?.qualityBadges() else it.qualityBadges()).orEmpty()
-                if (badges.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Box(Modifier.rise(0)) { QualityBadges(badges) }
-                }
-                it.tagline?.takeIf { t -> t.isNotBlank() }?.let { t ->
-                    Spacer(Modifier.height(14.dp))
-                    Text(t, modifier = Modifier.rise(1), color = Tok.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                }
-                it.summary?.takeIf { s -> s.isNotBlank() }?.let { s ->
-                    Spacer(Modifier.height(10.dp))
-                    Text(s, modifier = Modifier.rise(1), color = Tok.Text2, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                }
-                val credits = listOfNotNull(
-                    it.roles.take(4).joinToString(", ") { r -> r.tag }.takeIf { s -> s.isNotBlank() }?.let { s -> "Starring $s" },
-                    it.directors.take(2).joinToString(", ") { d -> d.tag }.takeIf { s -> s.isNotBlank() }?.let { s -> "Directed by $s" },
-                )
-                if (credits.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    credits.forEach { c -> Text(c, modifier = Modifier.rise(2), color = Tok.Text3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                }
-                Spacer(Modifier.height(26.dp))
-                Row(modifier = Modifier.rise(3), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            val badges = (if (it.isShow) next?.qualityBadges() else it.qualityBadges()).orEmpty()
+            TitleHeader(vm, it, rise, badges) {
+                Row(modifier = rise(3), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (next != null) {
                         val resume = (next.viewOffset ?: 0L) > 0L
                         val label = buildString {
@@ -214,7 +178,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                             Modifier.remembersFocus("play", mem, isDefault = true),
                             primary = true,
                             icon = Icons.Filled.PlayArrow,
-                        ) { vm.play(next) }
+                        ) { if (!vm.justAfterTrailer(ratingKey)) vm.play(next) }
                         if (resume) {
                             ActionButton("Start Over", Modifier.remembersFocus("restart", mem)) { vm.play(next, fromStart = true) }
                         }
@@ -246,7 +210,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                 }
                 LazyRow(
                     state = seasonRow,
-                    modifier = Modifier.rise(4).padding(top = 40.dp).focusRestorerLazy { if (seasonAttached[0]) seasonFR else FocusRequester.Default },
+                    modifier = rise(4).padding(top = 40.dp).focusRestorerLazy { if (seasonAttached[0]) seasonFR else FocusRequester.Default },
                     contentPadding = PaddingValues(horizontal = Tok.Edge),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -277,7 +241,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                 // bring the whole block (cards, titles, summary) into view instead.
                 val blockView = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
-                Column(Modifier.rise(5).padding(top = if (seasons.size > 1) 8.dp else 40.dp)
+                Column(rise(5).padding(top = if (seasons.size > 1) 8.dp else 40.dp)
                     .bringIntoViewRequester(blockView)) {
                     // The page's CalmScroll stops 48px short of the row start on the way back; rows glide like Home's.
                     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides EdgeGlide) {
@@ -327,6 +291,73 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
             }
         }
     }
+    }
+}
+
+/**
+ * What is below a title page's name rises in, staggered ([0] first), as the page "grows" out of Home. Over Home's header
+ * the title is shared and stays put; the rest waits until Home's header text has faded out (Home layer fade-out is
+ * 260 ms) so two texts never overlap.
+ */
+@Composable
+internal fun rememberRise(key: String): (Int) -> Modifier {
+    val reveal = remember(key) { androidx.compose.animation.core.Animatable(0f) }
+    val handoff = LocalHeroHandoff.current
+    LaunchedEffect(key) {
+        delay(if (handoff?.fromHome == true) 260 else 90)
+        reveal.animateTo(1f, androidx.compose.animation.core.tween(900, easing = Glide))
+    }
+    return { i ->
+        Modifier.graphicsLayer {
+            val t = (reveal.value * 1.8f - i * 0.16f).coerceIn(0f, 1f)
+            // Handing back to Home: everything but the title gives way at once to Home's own header.
+            fadeWithoutBuffer(if (handoff?.leaving?.invoke() == true) 0f else t)
+            translationY = (1f - t) * 24.dp.toPx()
+        }
+    }
+}
+
+/**
+ * A title page's header: name, rating line, badges, summary and credits, then [actions]. Same position, size and spacing
+ * as the Home header, so title and rating don't move. [width]: what the actions may take; the text stays 640 wide.
+ */
+@Composable
+internal fun TitleHeader(
+    vm: ShelfViewModel,
+    item: PlexItem,
+    rise: (Int) -> Modifier,
+    badges: List<String> = emptyList(),
+    width: Dp = 640.dp,
+    actions: @Composable () -> Unit,
+) {
+    Column(Modifier.padding(start = Tok.Edge, top = TOP_BAR_HEIGHT + HERO_TOP, end = Tok.Edge).width(width)) {
+        Column(Modifier.width(640.dp)) {
+            TitleArt(item.title, vm.logo(item), 44.sp, logoHeight = 104.dp)
+            Spacer(Modifier.height(8.dp))
+            Box(rise(0)) { MetaRow(vm.imdb(item), metaLine(item)) }
+            if (badges.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Box(rise(0)) { QualityBadges(badges) }
+            }
+            item.tagline?.takeIf { t -> t.isNotBlank() }?.let { t ->
+                Spacer(Modifier.height(14.dp))
+                Text(t, modifier = rise(1), color = Tok.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            }
+            item.summary?.takeIf { s -> s.isNotBlank() }?.let { s ->
+                Spacer(Modifier.height(10.dp))
+                Text(s, modifier = rise(1), color = Tok.Text2, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+            val credits = listOfNotNull(
+                item.roles.take(4).joinToString(", ") { r -> r.tag }.takeIf { s -> s.isNotBlank() }?.let { s -> "Starring $s" },
+                item.directors.take(2).joinToString(", ") { d -> d.tag }.takeIf { s -> s.isNotBlank() }?.let { s -> "Directed by $s" },
+            )
+            if (credits.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                credits.forEach { c -> Text(c, modifier = rise(2), color = Tok.Text3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+            Spacer(Modifier.height(26.dp))
+        }
+        actions()
     }
 }
 

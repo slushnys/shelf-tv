@@ -58,6 +58,9 @@ import dev.shelf.tv.ui.SettingsScreen
 import dev.shelf.tv.ui.SearchScreen
 import dev.shelf.tv.ui.PlayerScreen
 import dev.shelf.tv.ui.ContextMenuHost
+import dev.shelf.tv.ui.NoticeHost
+import dev.shelf.tv.ui.SeerrScreen
+import dev.shelf.tv.ui.TrailerScreen
 import dev.shelf.tv.ui.HeroHandoff
 import dev.shelf.tv.ui.LocalHeroHandoff
 import androidx.compose.runtime.LaunchedEffect
@@ -141,7 +144,16 @@ class MainActivity : ComponentActivity() {
 
 private fun MainActivity.debugHook(intent: Intent?) {
     if (!BuildConfig.DEBUG) return
+    // `--es debug_cloud http://host:port`: a pretend plex.tv for this process. Set before anything else, so a pretend
+    // token never reaches the real one; it may come with a server's sign-in in the same intent.
+    val cloud = intent?.getStringExtra("debug_cloud")
+    cloud?.let { dev.shelf.tv.plex.PlexCloud.debugUse(it) }
     val vm: ShelfViewModel by viewModels()
+    debugSignIn(vm, intent)
+    if (cloud != null) vm.watchlist.refresh(force = true)
+}
+
+private fun debugSignIn(vm: ShelfViewModel, intent: Intent?) {
     // Jellyfin: `--es debug_jellyfin http://host:8096 --es debug_token <token or API key> [--es debug_user <userId>]`.
     intent?.getStringExtra("debug_jellyfin")?.let { url ->
         vm.debugConnectJellyfin(url, intent.getStringExtra("debug_token") ?: return, intent.getStringExtra("debug_user"))
@@ -176,8 +188,15 @@ private fun SpotlightBackdrop(vm: ShelfViewModel, screen: Screen, underPlayer: B
     val spot = vm.spotlight
     // Muted trailer after the spotlight rests on a title for a few seconds.
     val trailerAllowed = screen == Screen.Home || screen is Screen.Detail
+    // A trailer being watched is the trailer screen's own: the effect below leaves it alone.
+    val watched = vm.trailer?.takeIf { screen == Screen.Trailer }
     LaunchedEffect(spot?.titleOwnerKey, trailerAllowed, vm.menuFor) {
         vm.ambientTrailer = null
+        // The one just watched with sound does not start again muted behind its page.
+        if (spot != null && vm.afterTrailer != null && screen != Screen.Trailer) {
+            if (spot.ratingKey == vm.afterTrailer) return@LaunchedEffect
+            vm.afterTrailer = null
+        }
         if (spot == null || !trailerAllowed || vm.menuFor != null || !vm.prefs.backgroundTrailers) return@LaunchedEffect
         delay(if (screen is Screen.Detail) 3500 else 6000)
         vm.ambientTrailer = vm.trailerUrl(spot)
@@ -188,16 +207,19 @@ private fun SpotlightBackdrop(vm: ShelfViewModel, screen: Screen, underPlayer: B
         // The screens no longer paint their own black fill: each dim is the backdrop's 0.3 combined
         // with the old fill alpha, 1 - (1 - 0.3)(1 - a), baked into the one scrim bitmap.
         val dim = when (screen) {
-            Screen.Home, is Screen.Detail, is Screen.Player -> 0f
+            Screen.Home, is Screen.Detail, is Screen.Player, Screen.Trailer -> 0f
             Screen.Search -> 0.685f
             Screen.Login, Screen.ServerPick, Screen.JellyfinLogin -> 0.72f
-            Screen.Settings -> 0.79f
+            Screen.Settings, Screen.Seerr -> 0.79f
             Screen.ManageApps -> 0.825f
         }
         Backdrop(
             vm.image(spot?.backdrop, 1920, 1080), dim,
-            trailer = if (trailerAllowed) vm.ambientTrailer else null,
+            trailer = watched?.url ?: if (trailerAllowed) vm.ambientTrailer else null,
             tintUrl = vm.image(spot?.backdrop, 64, 36),
+            full = watched,
+            onTrailerEnded = { vm.closeTrailer(ended = true) },
+            onTrailerError = { vm.trailerFailed() },
         )
     }
 }
@@ -245,6 +267,7 @@ private fun Root(vm: ShelfViewModel) {
     BackHandler {
         when {
             vm.menuFor != null -> vm.menuFor = null
+            vm.screen == Screen.Trailer -> vm.closeTrailer()
             !vm.back() && vm.tab != 0 -> { vm.tab = 0; shownTab = 0 }
         }
     }
@@ -272,7 +295,7 @@ private fun Root(vm: ShelfViewModel) {
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val cur = vm.screen
                 when {
-                    e.key == Key.Search && cur !is Screen.Player && cur != Screen.Search -> { vm.push(Screen.Search); true }
+                    e.key == Key.Search && cur !is Screen.Player && cur != Screen.Search && cur != Screen.Trailer -> { vm.push(Screen.Search); true }
                     e.key in DPad -> {
                         val now = SystemClock.uptimeMillis()
                         if (cur !is Screen.Player && e.nativeKeyEvent.repeatCount > 0 && now - lastMove[0] < REPEAT_GAP_MS) true
@@ -307,7 +330,7 @@ private fun Root(vm: ShelfViewModel) {
                 if (homeVisible || vm.playerExiting) 1f else 0f, tween(if (homeVisible) 380 else 260), label = "homeAlpha",
             )
             val homeScale by animateFloatAsState(
-                if (homeVisible || screen is Screen.Detail || vm.playerExiting) 1f else 0.94f, tween(520, easing = Glide), label = "homeScale",
+                if (homeVisible || screen is Screen.Detail || screen == Screen.Trailer || vm.playerExiting) 1f else 0.94f, tween(520, easing = Glide), label = "homeScale",
             )
             Column(
                 Modifier
@@ -432,12 +455,15 @@ private fun Root(vm: ShelfViewModel) {
                         Screen.Settings -> SettingsScreen(vm)
                         Screen.ManageApps -> ManageAppsScreen(vm)
                         Screen.Search -> SearchScreen(vm)
+                        Screen.Trailer -> TrailerScreen(vm)
+                        Screen.Seerr -> SeerrScreen(vm)
                     }
                 }
                 }
             }
         }
         ContextMenuHost(vm)
+        NoticeHost(vm)
         FocusFallback(vm.focus)
     }
 }

@@ -334,7 +334,7 @@ private fun rememberRow(tiles: Int): LazyListState {
  * [added] null = no fade-in (a tile that is always there).
  */
 @Composable
-private fun LazyItemScope.motion(added: AddedKeys? = null, key: Any = "", on: Boolean = true): Modifier =
+internal fun LazyItemScope.motion(added: AddedKeys? = null, key: Any = "", on: Boolean = true): Modifier =
     if (on) Modifier.animateItem(fadeInSpec = null, placementSpec = ItemSlide, fadeOutSpec = ItemFadeOut).let { m ->
         if (added != null) m.fadeInIfAdded(added, key) else m
     } else Modifier
@@ -382,6 +382,7 @@ fun HomeTab(vm: ShelfViewModel) {
     val list = rememberLazyListState()
     val cwState = rememberRow(5)
     val appsState = rememberRow(6)
+    val watchlistState = rememberRow(8)
     var moving by remember { mutableStateOf<String?>(null) }
     val mem = vm.focus
     val context = LocalContext.current
@@ -428,15 +429,20 @@ fun HomeTab(vm: ShelfViewModel) {
     val upNextQuiet = upNextSettled != vm.upNextToStart
     val cwAdded = rememberAddedKeys(vm.continueWatching) { "cw" + it.ratingKey }
     val appsAdded = rememberAddedKeys(vm.pinned) { "app" + it.packageName }
+    KeepWatchlistFocus(vm)
 
     // Rows below the fold: their first posters and the titles' logos load before they scroll in.
     LaunchedEffect(list, vm.server) {
         val w = with(density) { 150.dp.roundToPx() }
         val h = with(density) { (150.dp * 1.5f).roundToPx() }
         snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last ->
-            // Item 0 is Up Next (or its status line), 1 is Apps, recent rows follow.
+            // Item 0 is Up Next (or its status line), 1 is Apps, then the Watchlist when it is shown, then the recent rows.
+            val watchlist = vm.watchlist.visible
             for (idx in (last + 1)..(last + 2)) {
-                val shelf = vm.recent.getOrNull(idx - 2) ?: continue
+                if (watchlist && idx == 2) {
+                    for (item in vm.watchlist.items.take(8)) prefetch.warm(vm.image(item.poster, 300, 450), w, h)
+                }
+                val shelf = vm.recent.getOrNull(idx - if (watchlist) 3 else 2) ?: continue
                 for (item in shelf.items.take(8)) prefetch.warm(vm.image(item.poster, 300, 450), w, h)
             }
         }
@@ -508,10 +514,13 @@ fun HomeTab(vm: ShelfViewModel) {
             }
         }
 
+        val watchlist = vm.watchlist.visible
+        if (watchlist) item("watchlist") { WatchlistRow(vm, watchlistState, Modifier.introRise(vm, 3)) }
+
         vm.recent.forEachIndexed { idx, shelf ->
             item("recent" + shelf.section.key) {
                 val rowState = rememberRow(8)
-                ShelfRow("Recently Added in ${shelf.section.title}", rowState, Modifier.introRise(vm, 3 + idx)) {
+                ShelfRow("Recently Added in ${shelf.section.title}", rowState, Modifier.introRise(vm, (if (watchlist) 4 else 3) + idx)) {
                     items(shelf.items, key = { "r" + shelf.section.key + it.ratingKey }) { item ->
                         PosterCard(
                             item = item,

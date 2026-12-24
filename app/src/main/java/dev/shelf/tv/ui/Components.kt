@@ -115,6 +115,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import dev.shelf.tv.apps.TvApp
 import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.plex.isCatalog
 import kotlinx.coroutines.delay
 import java.util.Date
 
@@ -211,9 +212,20 @@ private class BackdropStage(dim: Float) {
  * with its scrim colour, so the screen never dips to black while art loads.
  * [tintUrl]: a tiny transcode of the same artwork (e.g. 64×36) used only to pick the scrim colour,
  * so the colour never costs a second full-size download. Null = derive from [url].
+ *
+ * [full]: the trailer is being watched (Screen.Trailer). The scrims fade out and the same player for the same URL goes on,
+ * now with sound: no second decoder, no black gap.
  */
 @Composable
-fun Backdrop(url: String?, dim: Float = 0f, trailer: String? = null, tintUrl: String? = null) {
+fun Backdrop(
+    url: String?,
+    dim: Float = 0f,
+    trailer: String? = null,
+    tintUrl: String? = null,
+    full: TrailerShow? = null,
+    onTrailerEnded: () -> Unit = {},
+    onTrailerError: () -> Unit = {},
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val stage = remember { BackdropStage(dim) }
@@ -258,18 +270,23 @@ fun Backdrop(url: String?, dim: Float = 0f, trailer: String? = null, tintUrl: St
                 stage.top?.let { drawArt(it.image, p) }
             }
         )
-        if (trailer != null) TrailerVideo(trailer, Modifier.fillMaxSize(), still = { stage.top?.image })
+        if (trailer != null) androidx.compose.runtime.key(trailer, full?.attempt ?: 0) {
+            TrailerVideo(trailer, Modifier.fillMaxSize(), still = { stage.top?.image }, full, onTrailerEnded, onTrailerError)
+        }
         // Both scrims baked into one tiny bitmap and stretched: a single full-screen draw
         // instead of two gradient fills (fill-rate is the bottleneck on this TV's GPU).
         // Built once per colour; the old one dissolves into the new one in the draw phase only
         // (no per-frame bitmap rebuild, no recomposition, no offscreen layer).
+        val watched = animateFloatAsState(if (full != null) 1f else 0f, tween(FADE_MS), label = "scrimAway")
         Box(
             Modifier.fillMaxSize().drawBehind {
                 val dst = IntSize(size.width.toInt(), size.height.toInt())
                 val p = stage.scrimP
+                val there = 1f - watched.value
+                if (there <= 0f) return@drawBehind
                 // The old scrim lingers (1 - p^4) so the combined darkness stays level and nothing pops at the end.
-                if (p < 1f) drawImage(stage.scrimFrom, dstSize = dst, alpha = 1f - p * p * p * p, filterQuality = FilterQuality.Low)
-                drawImage(stage.scrim, dstSize = dst, alpha = p, filterQuality = FilterQuality.Low)
+                if (p < 1f) drawImage(stage.scrimFrom, dstSize = dst, alpha = (1f - p * p * p * p) * there, filterQuality = FilterQuality.Low)
+                drawImage(stage.scrim, dstSize = dst, alpha = p * there, filterQuality = FilterQuality.Low)
             }
         )
     }
@@ -402,16 +419,30 @@ private fun artworkTint(bmp: android.graphics.Bitmap): Color {
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
+/** A muted run longer than this starts again from the beginning when the trailer is opened. */
+private const val TRAILER_KEEPS_MS = 4_000L
+
 /**
- * Muted, looping-free background video. PlayerView's SurfaceView ignores Compose alpha, so the
- * fade is a still ([still], the art underneath) drawn above the video: opaque until the first
- * frame renders, then dissolving away; it comes back when the trailer ends.
+ * Looping-free background video, muted unless [full] (the trailer is being watched: sound with audio focus, the whole
+ * picture, the screen kept on). PlayerView's SurfaceView ignores Compose alpha, so the fade is a still ([still], the art
+ * underneath) drawn above the video: opaque until the first frame renders, then dissolving away; it comes back when the
+ * trailer ends.
  */
 @Composable
-fun TrailerVideo(url: String, modifier: Modifier = Modifier, still: (() -> ImageBitmap?)? = null) {
+fun TrailerVideo(
+    url: String,
+    modifier: Modifier = Modifier,
+    still: (() -> ImageBitmap?)? = null,
+    full: TrailerShow? = null,
+    onEnded: () -> Unit = {},
+    onError: () -> Unit = {},
+) {
     val ctx = LocalContext.current
     var playing by remember(url) { mutableStateOf(false) }
     val reveal = animateFloatAsState(if (playing) 1f else 0f, tween(1200), label = "trailerReveal")
+    val watching by rememberUpdatedState(full)
+    val ended by rememberUpdatedState(onEnded)
+    val failed by rememberUpdatedState(onError)
     val player = remember(url) {
         androidx.media3.exoplayer.ExoPlayer.Builder(ctx).build().apply {
             volume = 0f
@@ -423,9 +454,23 @@ fun TrailerVideo(url: String, modifier: Modifier = Modifier, still: (() -> Image
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
             setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
             addListener(object : androidx.media3.common.Player.Listener {
-                override fun onRenderedFirstFrame() { playing = true }
+                private var rendered = false
+                override fun onRenderedFirstFrame() { rendered = true; playing = true }
                 override fun onPlaybackStateChanged(state: Int) {
-                    if (state == androidx.media3.common.Player.STATE_ENDED) playing = false
+                    // Started again from its end (opened as the muted run finished): the picture comes back over the still.
+                    if (state == androidx.media3.common.Player.STATE_READY && rendered) playing = true
+                    if (state == androidx.media3.common.Player.STATE_ENDED) {
+                        playing = false
+                        if (watching != null) ended()
+                    }
+                }
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    android.util.Log.w("Shelf", "trailer: ${error.errorCodeName}")
+                    if (watching != null) failed()
+                }
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    // Something else took the sound (a call, the assistant): shown as paused, OK goes on.
+                    if (reason == androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) watching?.paused = true
                 }
             })
             prepare()
@@ -436,19 +481,53 @@ fun TrailerVideo(url: String, modifier: Modifier = Modifier, still: (() -> Image
         onDispose {
             // This runs on a D-pad press / Play / app launch, and release() blocks the main thread
             // up to 500 ms: stop() hands the teardown to the playback thread, release() follows later.
+            player.volume = 0f
             player.stop()
             Handler(Looper.getMainLooper()).postDelayed({ player.release() }, 1500)
         }
     }
-    Box(modifier) {
+    // Standby, HOME, another app: silent at once, whether or not this is recomposed before it stops.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        player.volume = 0f
+        player.pause()
+    }
+    LaunchedEffect(player, full != null) {
+        if (full == null) {
+            player.volume = 0f
+            return@LaunchedEffect
+        }
+        if (player.playerError != null) { failed(); return@LaunchedEffect } // it had failed while muted, unnoticed
+        if (player.playbackState == androidx.media3.common.Player.STATE_ENDED || player.currentPosition > TRAILER_KEEPS_MS) player.seekTo(0)
+        player.setAudioAttributes(
+            androidx.media3.common.AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+            true, // the trailer takes audio focus
+        )
+        player.playWhenReady = !full.paused
+        launch { animate(0f, 1f, animationSpec = tween(600)) { v, _ -> player.volume = v } }
+        while (true) {
+            val length = player.duration
+            watching?.progress = if (length > 0) (player.currentPosition.toFloat() / length).coerceIn(0f, 1f) else 0f
+            delay(250)
+        }
+    }
+    LaunchedEffect(player, full?.paused) {
+        val paused = full?.paused ?: return@LaunchedEffect
+        player.playWhenReady = !paused
+    }
+    Box(if (full != null) modifier.background(Color.Black) else modifier) {
         androidx.compose.ui.viewinterop.AndroidView(
             factory = { c ->
                 androidx.media3.ui.PlayerView(c).apply {
                     useController = false
-                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                     this.player = player
                 }
+            },
+            update = { view ->
+                view.resizeMode = if (full != null) androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                view.keepScreenOn = full != null
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -714,6 +793,8 @@ fun PosterCard(
     onFocus: () -> Unit,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    /** A mark of the caller's own at the top corner, in place of the unwatched count and watched tick. */
+    badge: String? = null,
 ) {
     val sized = if (width != null) Modifier.width(width).height(width * 1.5f)
     else Modifier.fillMaxWidth().aspectRatio(2f / 3f)
@@ -749,6 +830,7 @@ fun PosterCard(
                 modifier = Modifier.fillMaxSize(),
             )
             when {
+                badge != null -> Badge(badge, Modifier.align(Alignment.TopEnd).padding(8.dp))
                 item.isShow && item.unwatchedCount > 0 -> Badge(
                     item.unwatchedCount.toString(),
                     Modifier.align(Alignment.TopEnd).padding(8.dp),
@@ -973,7 +1055,8 @@ fun formatMinutes(mins: Int): String = when {
 }
 
 fun metaLine(item: PlexItem): String = listOfNotNull(
-    item.year?.toString(),
+    // A title not out yet says when it is, not only its year.
+    (if (item.isCatalog) releaseLine(item.originallyAvailableAt, java.time.LocalDate.now()) else null) ?: item.year?.toString(),
     item.contentRating?.takeIf { it.isNotBlank() },
     item.duration?.takeIf { !item.isShow }?.let { formatMinutes((it / 60_000).toInt()) },
     item.childCount?.takeIf { item.isShow }?.let { if (it == 1) "1 season" else "$it seasons" },
