@@ -1015,10 +1015,19 @@ fun ActionButton(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    /** The next press does the opposite (Add / Remove, Mark Watched / Unwatched): a double one counts once. */
+    toggles: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val pressed = remember { longArrayOf(0L) }
     Surface(
-        onClick = onClick,
+        onClick = {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (!toggles || now - pressed[0] >= DOUBLE_PRESS_MS) {
+                pressed[0] = now
+                onClick()
+            }
+        },
         modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(
@@ -1041,6 +1050,16 @@ fun ActionButton(
             Text(text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
     }
+}
+
+/**
+ * False for a moment after [step] came on screen: the second half of the double OK that opened it must not press a button of
+ * it that does something (a sign-in, a download).
+ */
+@Composable
+fun rememberSettled(step: Any?): () -> Boolean {
+    val since = remember(step) { android.os.SystemClock.uptimeMillis() }
+    return { android.os.SystemClock.uptimeMillis() - since >= DOUBLE_PRESS_MS }
 }
 
 // ---------------------------------------------------------------- text helpers

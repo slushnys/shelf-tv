@@ -65,6 +65,7 @@ class WatchlistStoreTest {
     @Volatile private var libraryFails = false
     @Volatile private var inLibrary = setOf<String>()
     @Volatile private var requestReply = Reply(201, """{"id":1,"status":2}""")
+    @Volatile private var autoMovies = false
 
     private lateinit var fake: FakeHttp
     private val prefs = Prefs(StorePrefs())
@@ -94,7 +95,7 @@ class WatchlistStoreTest {
             path == "/api/v1/request" -> requestReply
             path.startsWith("/api/v1/media") -> Reply(body = """{"results":[]}""")
             path.startsWith("/api/v1/movie/") -> Reply(body = "{}")
-            path.startsWith("/api/v1/user/") -> Reply(body = """{"watchlistSyncMovies":false,"watchlistSyncTv":false}""")
+            path.startsWith("/api/v1/user/") -> Reply(body = """{"watchlistSyncMovies":$autoMovies,"watchlistSyncTv":false}""")
             path.startsWith("/api/v1/service/") -> Reply(body = "[]")
             else -> Reply(404)
         }
@@ -215,6 +216,8 @@ class WatchlistStoreTest {
         delay(300)
         assertEquals(1, requests().size)
         assertTrue(requests().single().body.contains(""""mediaType":"movie""""))
+        assertEquals("said where no page shows the countdown", "Film a downloads in 1 seconds. Hold OK on it to undo.", said.first())
+        assertFalse("too late to undo", w.store.undo("pd:a"))
     }
 
     @Test fun undoSendsNothing() = test(countdownMs = 1500) { w ->
@@ -226,8 +229,45 @@ class WatchlistStoreTest {
         delay(700)
         w.store.press("pd:a")
         assertFalse(w.store.isCounting("pd:a"))
+        delay(100)
+        w.store.press("pd:a") // the second half of a double OK on Undo starts nothing
+        assertFalse(w.store.isCounting("pd:a"))
         delay(1200)
         assertTrue(requests().isEmpty())
+        w.store.press("pd:a")
+        assertTrue("later it is a new Download", w.store.isCounting("pd:a"))
+    }
+
+    @Test fun whatTheLibraryGotMeanwhileIsNotRequested() = test(countdownMs = 600) { w ->
+        loaded(w.store)
+        inLibrary = setOf("a")
+        w.store.press("pd:a")
+        until("held") { w.store.downloadState("pd:a") == DownloadState.InLibrary }
+        until("counted") { !w.store.isCounting("pd:a") }
+        delay(200)
+        assertTrue(requests().isEmpty())
+        assertEquals("Film a is in your library already", said.last())
+    }
+
+    @Test fun aPageAsksTheLibraryAgain() = test { w ->
+        loaded(w.store)
+        assertEquals(DownloadState.CanAsk, w.store.downloadState("pd:a"))
+        inLibrary = setOf("a")
+        w.store.lookUp("pd:a")
+        until("held") { w.store.downloadState("pd:a") == DownloadState.InLibrary }
+    }
+
+    @Test fun addingAsksWhetherSeerrDownloadsByItself() = test { w ->
+        loaded(w.store)
+        w.store.loadInfo()
+        assertNull(w.store.autoRequestFor(show = false))
+        autoMovies = true // switched on in Seerr since
+        val a = w.store.title("pd:a")!!
+        w.store.setListed(a, false)
+        delay(200)
+        assertTrue("taking off needs no warning", said.isEmpty())
+        w.store.setListed(a, true)
+        until("said") { said.any { it.startsWith("Seerr downloads every movie") } }
     }
 
     @Test fun aRefusedRequestIsSaidInWords() = test { w ->
@@ -236,7 +276,7 @@ class WatchlistStoreTest {
         w.store.press("pd:a")
         until("failed") { w.store.downloadState("pd:a") is DownloadState.Failed }
         assertTrue((w.store.downloadState("pd:a") as DownloadState.Failed).message.endsWith("Movie quota exceeded."))
-        assertTrue(said.single().startsWith("Film a: "))
+        assertTrue(said.last().startsWith("Film a: "))
         // A 403 is also an expired sign-in: signed in once more and tried once more, then reported.
         assertEquals(2, requests().size)
         assertEquals("connect.sid=fresh", requests().last().headers["cookie"])

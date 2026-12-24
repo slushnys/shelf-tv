@@ -24,12 +24,26 @@ private val EXTERNAL_SCHEMES = listOf("imdb://", "tmdb://", "tvdb://")
 fun sameTitle(a: PlexItem, b: PlexItem): Boolean =
     a.type == b.type && externalIds(a).any { id -> id in externalIds(b) }
 
-/** [titles]' keys to the keys of the items of [library] that are the same movie or show ([sameTitle]'s rule, indexed). */
+private fun plain(title: String): String =
+    java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFD).lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() }
+
+/** The same movie or show going by name: type, title without accents and punctuation, year give or take one (both known). */
+fun sameName(a: PlexItem, b: PlexItem): Boolean =
+    a.type == b.type && a.year != null && b.year != null && kotlin.math.abs(a.year - b.year) <= 1 && plain(a.title) == plain(b.title)
+
+/**
+ * [titles]' keys to the keys of the items of [library] that are the same movie or show ([sameTitle]'s rule, indexed). One that
+ * carries no id at all (an online search's result) goes by name.
+ */
 fun matchByExternalIds(titles: List<PlexItem>, library: List<PlexItem>): Map<String, String> {
     val byId = HashMap<String, String>()
     // The first copy of a title wins.
     for (item in library.asReversed()) for (id in externalIds(item)) byId[item.type + " " + id] = item.ratingKey
-    return titles.mapNotNull { t -> externalIds(t).firstNotNullOfOrNull { byId[t.type + " " + it] }?.let { t.ratingKey to it } }.toMap()
+    return titles.mapNotNull { t ->
+        val ids = externalIds(t)
+        val own = if (ids.isEmpty()) library.firstOrNull { sameName(t, it) }?.ratingKey else ids.firstNotNullOfOrNull { byId[t.type + " " + it] }
+        own?.let { t.ratingKey to it }
+    }.toMap()
 }
 
 /** Of [candidates] (a search's), the ones worth asking for their ids: [like]'s type, its year give or take one (when both have one). */

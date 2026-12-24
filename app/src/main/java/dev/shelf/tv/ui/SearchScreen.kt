@@ -135,6 +135,8 @@ fun SearchScreen(vm: ShelfViewModel) {
     /** Titles Plex knows online that the library's results do not have (null while asked); whether that request failed. */
     var online by remember { mutableStateOf(kept?.online) }
     var onlineFailed by remember { mutableStateOf(false) }
+    /** The library could not be asked which of the online titles it has: they are not called missing from it. */
+    var unsure by remember { mutableStateOf(false) }
     val signedIn = vm.watchlist.signedIn
     val resultsAdded = rememberAddedKeys(results ?: emptyList()) { "q" + it.ratingKey }
     var fieldFocused by remember { mutableStateOf(false) }
@@ -170,7 +172,7 @@ fun SearchScreen(vm: ShelfViewModel) {
     }
 
     LaunchedEffect(query, vm.server, signedIn) {
-        if (query.isBlank()) { results = null; online = null; failed = false; onlineFailed = false; return@LaunchedEffect }
+        if (query.isBlank()) { results = null; online = null; failed = false; onlineFailed = false; unsure = false; return@LaunchedEffect }
         delay(350)
         val asked = query.trim()
         // Both at once; either may fail without hiding the other.
@@ -183,11 +185,15 @@ fun SearchScreen(vm: ShelfViewModel) {
             landOnFirst(found)
             val more = plex.await()
             onlineFailed = more == null
-            val beyond = catalogNotInLibrary(results ?: emptyList(), more ?: emptyList())
+            // The library is asked about these too: its own search misses other spellings and languages.
+            val held = if (more.isNullOrEmpty()) emptyMap() else vm.heldAmong(more)
+            unsure = held == null && vm.server != null
+            val (own, beyond) = splitResults(found ?: emptyList(), more ?: emptyList(), held ?: emptyMap())
+            results = own
             online = beyond
-            landOnFirst(beyond)
+            landOnFirst(own + beyond)
             spoken = false
-            vm.lastSearch = SearchResults(asked, results ?: emptyList(), beyond)
+            vm.lastSearch = SearchResults(asked, own, beyond)
         }
     }
 
@@ -195,7 +201,7 @@ fun SearchScreen(vm: ShelfViewModel) {
     val firstKey = (results?.firstOrNull() ?: online?.firstOrNull())?.ratingKey
     val lines = searchLines(
         query, signedIn, vm.server?.let { if (it.isJellyfin) "Jellyfin" else "Plex" },
-        results?.size, failed, online?.size, onlineFailed,
+        results?.size, failed || unsure, online?.size, onlineFailed,
     )
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(

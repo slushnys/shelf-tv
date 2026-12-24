@@ -37,8 +37,9 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
         }
         return
     }
-    // Something did not answer (the library, plex.tv, Seerr): asked again for as long as the page waits for it.
-    val waiting = list.downloadState(key) == DownloadState.Checking
+    // Something did not answer (the library, plex.tv, Seerr), or the library does not list the download yet: asked again for
+    // as long as the page waits for it.
+    val waiting = list.downloadState(key).let { it == DownloadState.Checking || it == DownloadState.Downloaded }
     LaunchedEffect(key, waiting, vm.foreground) {
         while (waiting && vm.foreground) {
             delay(RETRY_MS)
@@ -71,8 +72,7 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
                 icon = Icons.Filled.PlayArrow,
             ) { vm.playTrailer(item, fromPage = true) }
             if (label != null) {
-                ActionButton(label, Modifier.remembersFocus("download", mem)) {
-                    if (vm.justAfterTrailer(key)) return@ActionButton
+                ActionButton(label, Modifier.remembersFocus("download", mem), toggles = true) {
                     if (state == DownloadState.InLibrary) held?.let { if (item.isShow) vm.details(it) else vm.play(it) }
                     else if (downloadPressable(state)) vm.download(item)
                 }
@@ -80,6 +80,7 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
             ActionButton(
                 if (onList) "Remove from Watchlist" else "Add to Watchlist",
                 Modifier.remembersFocus("wlist", mem),
+                toggles = true,
             ) { list.setListed(item, !onList) }
         }
         Spacer(Modifier.height(14.dp))

@@ -115,6 +115,8 @@ class TrailerShow(val key: String, val item: PlexItem, val url: String, val from
     var paused by mutableStateOf(false)
     /** The player's position, 0 to 1. */
     var progress by androidx.compose.runtime.mutableFloatStateOf(0f)
+    /** A later title of the list has a trailer to go on to. */
+    var next by mutableStateOf(false)
 }
 
 /** What the Seerr polling depends on. */
@@ -155,7 +157,21 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     // navigation: simple back stack
     val stack = mutableStateListOf<Screen>(Screen.Home)
     val screen: Screen get() = stack.last()
-    fun push(s: Screen) { stack.add(s); focus.enter(s) }
+    /** Opens [s]; the one already on top is not opened again (a double OK before it took the focus: Back would need two presses). */
+    fun push(s: Screen) {
+        if (screen == s) return
+        stack.add(s)
+        enterNew(s)
+    }
+
+    /**
+     * Focus for a screen opened anew (Back into one keeps its place). Search starts on Speak, an online title's page on its
+     * trailer, not on the button they were left on: a second quick OK on a poster must reach neither Download nor Remove.
+     */
+    private fun enterNew(s: Screen) {
+        if (s == Screen.Search || s == Screen.Seerr || (s is Screen.Detail && isCatalogKey(s.ratingKey))) focus.forget(s.toString())
+        focus.enter(s)
+    }
     fun back(): Boolean = if (stack.size > 1) {
         stack.removeAt(stack.lastIndex); focus.enter(screen); true
     } else false
@@ -164,7 +180,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         focus.enter(screen)
     }
     /** [s] in place of the top screen (Back skips the one replaced). Entered like a pushed one: its default tile takes focus. */
-    private fun replaceTop(s: Screen) { stack[stack.lastIndex] = s; focus.enter(s) }
+    private fun replaceTop(s: Screen) { stack[stack.lastIndex] = s; enterNew(s) }
 
     var plexState by mutableStateOf<PlexState>(PlexState.Unknown); private set
     var servers by mutableStateOf<List<PlexServer>>(emptyList()); private set
@@ -1242,6 +1258,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return clientFor(s).search(s, query)
     }
 
+    /** Which of [online] titles the library in use has (key to its own item); null when it could not be asked. */
+    suspend fun heldAmong(online: List<PlexItem>): Map<String, PlexItem>? {
+        val s = server ?: return null
+        return runCatchingIo { clientFor(s).findHeld(s, online, maxAgeMs = 60_000) }
+    }
+
     /** Titles Plex knows online that match [query]; none without a Plex sign-in. */
     suspend fun searchCatalog(query: String): List<PlexItem> = prefs.plexToken?.let { plex.catalogSearch(it, query) } ?: emptyList()
 
@@ -1492,7 +1514,17 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             return url
         }
         val s = server ?: return null
-        val url = runCatchingIo {
+        var failed = false
+        suspend fun ask(block: suspend () -> String?): String? = try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "trailer: ${safeError(e)}")
+            failed = true
+            null
+        }
+        val url = ask {
             val extras = clientFor(s).extras(s, key)
             val t = extras.firstOrNull { it.subtype == "trailer" || it.extraType == 1 } ?: extras.firstOrNull()
             val part = t?.media?.firstOrNull()?.parts?.firstOrNull()
@@ -1502,14 +1534,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 else -> clientFor(s).directPlayUrl(s, part)
             }
         }
-            ?: runCatchingIo {
-                // No trailer files on the server: use Plex's online trailer for this title.
-                if (s.isJellyfin) return@runCatchingIo null
-                val guid = (if (key == item.ratingKey) item.guid else null) ?: plex.metadata(s, key)?.guid
-                val token = prefs.plexToken ?: s.token
-                guid?.let { plex.onlineTrailer(token, it) }
+            ?: ask {
+                // No trailer files on the server: use Plex's online trailer for this title (Jellyfin's: when it is on the Watchlist).
+                val guid = if (s.isJellyfin) watchlist.listedAs(item)?.guid
+                else (if (key == item.ratingKey) item.guid else null) ?: plex.metadata(s, key)?.guid
+                val token = prefs.plexToken ?: s.token.takeIf { !s.isJellyfin }
+                if (guid == null || token == null) null else plex.onlineTrailer(token, guid)
             }
-        trailerCache[key] = url ?: ""
+        // No answer is not "has none": asked again the next time.
+        if (url != null || !failed) trailerCache[key] = url ?: ""
         return url
     }
 
@@ -1523,7 +1556,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** An OK on [key]'s page this soon after its trailer was meant for the trailer: it must start nothing. */
     fun justAfterTrailer(key: String): Boolean =
-        afterTrailer == key && android.os.SystemClock.elapsedRealtime() - afterTrailerAt < AFTER_TRAILER_GUARD_MS
+        afterTrailer == key && android.os.SystemClock.elapsedRealtime() - afterTrailerAt < DOUBLE_PRESS_MS
 
     /** The trailer of [item] (an online title) and its button's words, for its page and its menu alike. */
     fun trailerWay(item: PlexItem): TrailerWay =
@@ -1537,9 +1570,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun openTrailer(item: PlexItem, fromPage: Boolean) {
         if (trailerJob?.isActive == true) return
         val from = screen
+        val tile = focus.lastKey()
         trailerJob = viewModelScope.launch {
             val url = trailerUrl(item)
-            if (screen != from) return@launch // moved on meanwhile
+            // Moved on, or the TV went to sleep, while it was looked up: nothing starts playing by itself later.
+            if (!foreground || screen != from || menuFor != null || focus.lastKey() != tile) return@launch
             if (url == null) {
                 // "" is an answer (none there); anything else is none yet.
                 say(if (knownTrailer(item) == "") "Plex has no trailer for ${item.title}" else "The trailer of ${item.title} did not load. Try again.")
@@ -1547,18 +1582,23 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             }
             spotlight = item
             val listed = if (item.isCatalog) item.takeIf { watchlist.onList(it.ratingKey) } else watchlist.listedAs(item)
-            trailer = TrailerShow(listed?.ratingKey ?: item.ratingKey, item, url, fromPage, hops = listed != null)
+            show(TrailerShow(listed?.ratingKey ?: item.ratingKey, item, url, fromPage, hops = listed != null))
             push(Screen.Trailer)
         }
     }
 
-    /** True when the list has a title after this one to go on to. */
-    fun hasNextTrailer(): Boolean {
-        val show = trailer ?: return false
-        if (!show.hops) return false
-        val list = watchlist.items
-        val at = list.indexOfFirst { it.ratingKey == show.key }
-        return at >= 0 && at < list.lastIndex
+    private var aheadJob: Job? = null
+
+    /** Puts [show] on, and looks for the next title that has a trailer: what the screen says of it is true, and Right starts it at once. */
+    private fun show(show: TrailerShow) {
+        trailer = show
+        aheadJob?.cancel()
+        if (!show.hops) return
+        aheadJob = viewModelScope.launch {
+            val list = watchlist.items
+            val at = list.indexOfFirst { it.ratingKey == show.key }
+            if (at >= 0) show.next = list.drop(at + 1).any { trailerUrl(watchlist.heldItem(it.ratingKey) ?: it) != null }
+        }
     }
 
     /** Right / Left: the next or previous title of the Watchlist that has a trailer; no wrap. */
@@ -1577,11 +1617,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 if (trailer !== show) return@launch
                 if (url != null) {
                     spotlight = item
-                    trailer = TrailerShow(title.ratingKey, item, url, show.fromPage, hops = true)
+                    show(TrailerShow(title.ratingKey, item, url, show.fromPage, hops = true))
                     // Back goes to the title playing now.
                     if (show.fromPage && stack.getOrNull(stack.lastIndex - 1) is Screen.Detail) {
                         seed(item)
-                        stack[stack.lastIndex - 1] = Screen.Detail(item.ratingKey)
+                        val page = Screen.Detail(item.ratingKey)
+                        focus.forget(page.toString())
+                        stack[stack.lastIndex - 1] = page
                     }
                     return@launch
                 }
@@ -1600,7 +1642,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             val url = trailerUrl(show.item)
             if (trailer !== show) return@launch
             if (url == null) giveUp()
-            else trailer = TrailerShow(show.key, show.item, url, show.fromPage, show.hops, attempt = 1)
+            else show(TrailerShow(show.key, show.item, url, show.fromPage, show.hops, attempt = 1))
         }
     }
 
@@ -1609,6 +1651,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
      * ([ended]) always to the title's page.
      */
     fun closeTrailer(ended: Boolean = false) {
+        trailerJob?.cancel() // one still being looked up must not open later
         val show = trailer ?: return
         dropTrailer()
         if (screen != Screen.Trailer) return
@@ -1617,8 +1660,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (show.fromPage || ended) {
             afterTrailer = show.item.ratingKey
             afterTrailerAt = android.os.SystemClock.elapsedRealtime()
-            if (!show.item.isCatalog) focus.remember(page.toString(), "play")
-            else if (downloadPressable(watchlist.downloadState(show.key))) focus.remember(page.toString(), "download")
             seed(show.item, overwrite = false)
             if (under == page) back() else replaceTop(page)
         } else {
@@ -1633,6 +1674,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun dropTrailer() {
         trailerJob?.cancel()
+        aheadJob?.cancel()
         trailer = null
         ambientTrailer = null
     }
@@ -1647,17 +1689,21 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Download (or Undo) on a title's page: a movie counts down at once, a show asks which seasons first. */
     fun download(item: PlexItem) {
         val key = item.ratingKey
+        if (watchlist.justPressed(key) || menuFor != null) return
         if (watchlist.isCounting(key) || !item.isShow) return watchlist.press(key)
         if (seasonsJob?.isActive == true) return
         val from = screen
+        val tile = focus.lastKey()
         seasonsJob = viewModelScope.launch {
             val choices = watchlist.seasonsFor(key) ?: return@launch
             when {
                 choices.isEmpty() -> say("Every season of ${item.title} is there or already requested")
                 choices.size == 1 -> watchlist.press(key, choices[0].seasons)
-                screen == from && menuFor == null && foreground -> openChoices(
+                screen == from && menuFor == null && foreground && focus.lastKey() == tile -> openChoices(
                     item, choices.map { c -> MenuAction(c.label) { menuFor = null; watchlist.press(key, c.seasons) } },
                 )
+                // Moved on while Seerr was asked: a question about another title would only get in the way.
+                else -> say("Nothing requested yet: choose the seasons of ${item.title} on its page")
             }
         }
     }
@@ -1673,6 +1719,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 val why = when (state) {
                     DownloadState.InLibrary -> "is already in your library"
                     DownloadState.Sending, DownloadState.WaitingForApproval, DownloadState.Requested -> "is already requested"
+                    is DownloadState.Counting -> "downloads in ${state.secondsLeft} seconds"
                     is DownloadState.Downloading -> "is already downloading"
                     DownloadState.Downloaded -> "is already downloaded"
                     DownloadState.Checking -> "cannot be checked against your library right now"
@@ -1682,11 +1729,17 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             download(item)
-            if (watchlist.isCounting(key) && screen != Screen.Detail(key)) say("${item.title} downloads in 5 seconds. Hold OK on it to undo.")
         }
     }
 
     // ---------------- hold-OK menu ----------------
+
+    /** Said by name: on a tile little or nothing shows it, and the wrong title may have had the focus. */
+    private fun setListedFromMenu(item: PlexItem, on: Boolean) {
+        menuFor = null
+        say(if (on) "${item.title} added to the Watchlist" else "${item.title} removed from the Watchlist")
+        watchlist.setListed(item, on)
+    }
 
     private fun catalogActions(item: PlexItem): List<MenuAction> {
         if (!watchlist.signedIn) return emptyList()
@@ -1694,10 +1747,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val list = mutableListOf<MenuAction>()
         val way = trailerWay(item)
         list += MenuAction(if (way.url == null) "Play Trailer" else way.label) { menuFor = null; playTrailer(item, fromPage = screen == Screen.Detail(key)) }
-        if (watchlist.isCounting(key)) list += MenuAction("Undo Download") { menuFor = null; watchlist.undo(key) }
+        if (watchlist.isCounting(key)) list += MenuAction("Undo Download") {
+            menuFor = null
+            if (!watchlist.undo(key)) say("Too late to undo ${item.title}. Cancel it in Seerr.")
+        }
         else if (watchlist.mayDownload(key)) list += MenuAction("Download") { menuFor = null; downloadFromMenu(item) }
         val add = !watchlist.onList(key)
-        list += MenuAction(if (add) "Add to Watchlist" else "Remove from Watchlist") { menuFor = null; watchlist.setListed(item, add) }
+        list += MenuAction(if (add) "Add to Watchlist" else "Remove from Watchlist") { setListedFromMenu(item, add) }
         return list
     }
 
@@ -1714,7 +1770,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                         playableCache.clear()
                         dataVersion++
                     }
-                    .onFailure { Log.w(TAG, "menu action", it) }
+                    .onFailure {
+                        Log.w(TAG, "menu action: ${safeError(it)}")
+                        say("${item.headline} was not changed. Try again.")
+                    }
                 refocusAfterRefresh = true
                 refresh(force = true)
             }
@@ -1745,9 +1804,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             val listed = watchlist.listedAs(item)
             if (listed != null) {
                 if (knownTrailer(item) != "") list += MenuAction("Play Trailer") { menuFor = null; openTrailer(item, fromPage = screen is Screen.Detail) }
-                list += MenuAction("Remove from Watchlist") { menuFor = null; watchlist.setListed(listed, false) }
+                list += MenuAction("Remove from Watchlist") { setListedFromMenu(listed, false) }
             } else if (!menuOkPlays && watchlist.catalogFor(item) != null) {
-                list += MenuAction("Add to Watchlist") { menuFor = null; watchlist.addFromLibrary(item) }
+                list += MenuAction("Add to Watchlist") {
+                    menuFor = null
+                    say("${item.title} added to the Watchlist")
+                    watchlist.addFromLibrary(item)
+                }
             }
         }
         return list
@@ -1883,7 +1946,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         /** How often what Seerr is downloading is asked about. */
         private const val SEERR_POLL_HOME_MS = 45_000L
         private const val SEERR_POLL_PAGE_MS = 15_000L
-        private const val AFTER_TRAILER_GUARD_MS = 700L
         /** How long a title page may take to decide whether its Play target is the preload it opened over. */
         private const val ADOPT_WINDOW_MS = 4_000L
         /** Episodes per metadata request when fetching their IMDb scores. */

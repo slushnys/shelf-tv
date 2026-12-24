@@ -340,7 +340,7 @@ fun SettingsScreen(vm: ShelfViewModel) {
     }
     val list = vm.watchlist
     // Where Seerr stands, as the rows below say it: asked when Settings opens.
-    LaunchedEffect(Unit) { list.probe(); list.loadInfo() }
+    LaunchedEffect(Unit) { list.probe(); list.loadInfo(force = true) }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 220.dp),
@@ -652,6 +652,8 @@ fun SeerrScreen(vm: ShelfViewModel) {
     LaunchedEffect(session != null) { mem.pending = FocusMemory.DEFAULT }
     LaunchedEffect(found != null) { if (found != null && !mem.userMoved()) mem.pending = FocusMemory.DEFAULT }
     val offer = found?.takeIf { !it.jellyfinSignIn }
+    // Connect gives Seerr the Plex sign-in, Disconnect drops it: neither to a quick second OK.
+    val settled = rememberSettled(session != null)
     // At the top of the screen: the TV's keyboard takes the lower half.
     Box(Modifier.fillMaxSize().padding(top = 44.dp), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.width(720.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -669,7 +671,7 @@ fun SeerrScreen(vm: ShelfViewModel) {
                         color = Tok.Text2, fontSize = 18.sp,
                     )
                     Spacer(Modifier.height(24.dp))
-                    ActionButton("Disconnect", Modifier.remembersFocus("seerroff", mem, isDefault = true)) { list.disconnect() }
+                    ActionButton("Disconnect", Modifier.remembersFocus("seerroff", mem, isDefault = true)) { if (settled()) list.disconnect() }
                 }
                 else -> {
                     Text(
@@ -686,14 +688,14 @@ fun SeerrScreen(vm: ShelfViewModel) {
                             "Connect to ${dev.shelf.tv.seerr.hostOf(offer.base)}",
                             Modifier.remembersFocus("seerrfound", mem, isDefault = true),
                             primary = true,
-                        ) { list.connectFound() }
+                        ) { if (settled()) list.connectFound() }
                         Spacer(Modifier.height(18.dp))
                     }
                     InputField(address, { address = it }, "192.168.1.20:5055", Modifier.remembersFocus("seerraddress", mem, isDefault = offer == null), ImeAction.Go) {
                         list.connectTo(address)
                     }
                     Spacer(Modifier.height(16.dp))
-                    ActionButton("Connect", Modifier.remembersFocus("seerrgo", mem)) { list.connectTo(address) }
+                    ActionButton("Connect", Modifier.remembersFocus("seerrgo", mem)) { if (settled()) list.connectTo(address) }
                 }
             }
             Spacer(Modifier.height(16.dp))

@@ -161,6 +161,10 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         vm.preloadPlay(ratingKey, next)
     }
 
+    // The Watchlist's title this one is; kept once it was on the list, so Remove can be taken back here.
+    var listed by remember(it.ratingKey) { mutableStateOf<PlexItem?>(null) }
+    val onWatchlist = if (vm.watchlist.visible) vm.watchlist.listedAs(it) else null
+    if (onWatchlist != null && onWatchlist.ratingKey != listed?.ratingKey) listed = onWatchlist
     // Whether there is a Trailer button; the muted one behind the page uses the same answer.
     LaunchedEffect(it.ratingKey, vm.server) { if (it.isMovie || it.isShow) vm.trailerUrl(it) }
 
@@ -168,7 +172,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
         item("info") {
             val badges = (if (it.isShow) next?.qualityBadges() else it.qualityBadges()).orEmpty()
-            TitleHeader(vm, it, rise, badges) {
+            TitleHeader(vm, it, rise, badges, width = 900.dp) {
                 Row(modifier = rise(3), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (next != null) {
                         val resume = (next.viewOffset ?: 0L) > 0L
@@ -190,10 +194,22 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                         ActionButton(
                             if (it.watched) "Mark Unwatched" else "Mark Watched",
                             Modifier.remembersFocus("watched", mem, isDefault = next == null && settled),
+                            toggles = true,
                         ) { vm.menuActions(it).firstOrNull { a -> a.label.startsWith("Mark") }?.run?.invoke() }
-                        // For choosing what to watch, so not once it is started: then Start Over and the progress are here.
-                        if ((next?.viewOffset ?: 0L) == 0L && !vm.knownTrailer(it).isNullOrEmpty()) {
-                            ActionButton("Trailer", Modifier.remembersFocus("trailer", mem)) { vm.openTrailer(it, fromPage = true) }
+                        // For choosing what to watch and for tidying up after it, so not once it is started: then Start Over and
+                        // the progress are here.
+                        if ((next?.viewOffset ?: 0L) == 0L) {
+                            if (!vm.knownTrailer(it).isNullOrEmpty()) {
+                                ActionButton("Trailer", Modifier.remembersFocus("trailer", mem)) { vm.openTrailer(it, fromPage = true) }
+                            }
+                            listed?.let { title ->
+                                val onList = vm.watchlist.onList(title.ratingKey)
+                                ActionButton(
+                                    if (onList) "Remove from Watchlist" else "Add to Watchlist",
+                                    Modifier.remembersFocus("wlist", mem),
+                                    toggles = true,
+                                ) { vm.watchlist.setListed(title, !onList) }
+                            }
                         }
                     }
                     if (next != null && (next.viewOffset ?: 0L) > 0L) {

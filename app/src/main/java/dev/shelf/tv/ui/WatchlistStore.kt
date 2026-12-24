@@ -266,7 +266,11 @@ class WatchlistStore(
         if (on) {
             loadDetails(token)
             match()
-            autoRequestFor(item.isShow)?.let(say)
+            // Asked now: it may have been switched on in Seerr a minute ago, and then adding is as good as Download.
+            scope.launch {
+                readAutoRequest(maxAgeMs = 0)
+                autoRequestFor(item.isShow)?.let(say)
+            }
         }
     }
 
@@ -306,6 +310,8 @@ class WatchlistStore(
     /** Titles the library was asked about: with the server's item, or without one (not held). Not here: not known. */
     private val held = mutableStateMapOf<String, Held>()
     var matchFailed by mutableStateOf(false); private set
+    /** When the library in use last answered. */
+    private var matchedAt: Long? = null
     private var serverIdentity: String? = null
     private var serverGen = 0
     private var matchJob: Job? = null
@@ -345,7 +351,7 @@ class WatchlistStore(
         serverIdentity = identity
         serverGen++
         held.clear()
-        matchFailed = false
+        matchFailed = false; matchedAt = null
         if (session == null) found = null
     }
 
@@ -357,7 +363,9 @@ class WatchlistStore(
         probe()
     }
 
-    private fun needsMatch(): Boolean = items.any { it.ratingKey !in held } || downloadedNotHeld()
+    private fun needsMatch(): Boolean = items.any { it.ratingKey !in held } || downloadedNotHeld() ||
+        // What the library gained or lost without a word to Shelf (Jellyfin sends no live notices).
+        matchedAt?.let { now() - it > MATCH_TTL_MS } != false
 
     /** Seerr has finished one the library did not list yet. */
     private fun downloadedNotHeld(): Boolean = held.any { (key, h) ->
@@ -394,7 +402,7 @@ class WatchlistStore(
                 return
             }
             for (t in titles) held[t.ratingKey] = Held(found[t.ratingKey])
-            matchFailed = false
+            matchFailed = false; matchedAt = now()
             Log.i(TAG, "watchlist match on ${s.kind}: ${found.size} of ${titles.size}")
         } catch (e: CancellationException) {
             throw e
@@ -418,6 +426,7 @@ class WatchlistStore(
     /** The default quality for movies (false) and shows (true). */
     private val qualities = mutableStateMapOf<Boolean, SeerrQuality>()
     private var infoAt: Long? = null
+    private var autoAt: Long? = null
     private var autoNoticed = false
     private var probeJob: Job? = null
     /** Seerr's answers by "movie:<tmdb>" / "tv:<tmdb>". */
@@ -474,7 +483,7 @@ class WatchlistStore(
     }
 
     private suspend fun signIn(base: String, token: String): SeerrSession =
-        seerr.signIn(base, token).also { session = it; prefs.seerrSession = it }
+        seerr.signIn(base, token).also { session = it; prefs.seerrSession = it; infoAt = null; autoAt = null }
 
     /**
      * Signs in at [base] with the Plex account. Only ever after a press while the screen named that host (Connect here,
@@ -486,7 +495,6 @@ class WatchlistStore(
         seerrError = null
         return try {
             signIn(base, token)
-            infoAt = null
             autoNoticed = false
             loadInfo()
             readInFlight(force = true)
@@ -531,7 +539,7 @@ class WatchlistStore(
         countJobs.clear(); counting.clear()
         prefs.seerrSession = null
         session = null; found = null; seerrError = null
-        autoRequest = null; qualities.clear(); infoAt = null
+        autoRequest = null; qualities.clear(); infoAt = null; autoAt = null
         media.clear(); seerrTitles.clear(); failed.clear(); readFailed.clear()
         probe()
     }
@@ -550,24 +558,33 @@ class WatchlistStore(
         }
     }
 
-    /** Auto-Request and the default quality with its free space, at most every ten minutes. */
-    suspend fun loadInfo() {
-        if (session == null || infoAt?.let { now() - it < INFO_TTL_MS } == true) return
-        infoAt = now()
+    /** Auto-Request as it is: switched in Seerr at any time, so what was read is good for [maxAgeMs] only. */
+    private suspend fun readAutoRequest(maxAgeMs: Long = AUTO_TTL_MS) {
+        if (session == null || autoAt?.let { now() - it < maxAgeMs } == true) return
+        autoAt = now()
         try {
             val auto = withSession { autoRequestOf(seerr.userSettings(it)) }
-            autoRequest = auto
-            Log.i(TAG, "seerr: signed in, auto-request movies=${if (auto.movies) "on" else "off"} shows=${if (auto.shows) "on" else "off"}")
-            if (auto.on && !autoNoticed) {
-                autoNoticed = true
-                say(autoRequestLine(auto))
+            if (auto != autoRequest) {
+                Log.i(TAG, "seerr: signed in, auto-request movies=${if (auto.movies) "on" else "off"} shows=${if (auto.shows) "on" else "off"}")
             }
+            autoRequest = auto
+            // Said once by itself, on a Home that shows the list; the title pages and Settings say it all the time.
+            if (auto.on && !autoNoticed && onHome) say(autoRequestLine(auto))
+            autoNoticed = auto.on && (autoNoticed || onHome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            infoAt = null
+            autoAt = null
             Log.w(TAG, "seerr settings: ${safeError(e)}")
         }
+    }
+
+    /** Auto-Request ([force]: read now), and the default quality with its free space, at most every ten minutes. */
+    suspend fun loadInfo(force: Boolean = false) {
+        if (session == null) return
+        readAutoRequest(if (force) 0 else AUTO_TTL_MS)
+        if (infoAt?.let { now() - it < INFO_TTL_MS } == true) return
+        infoAt = now()
         for ((show, kind) in listOf(false to "radarr", true to "sonarr")) {
             try {
                 val service = withSession { seerr.services(it, kind) }.firstOrNull { it.isDefault && !it.is4k } ?: continue
@@ -577,6 +594,7 @@ class WatchlistStore(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                infoAt = null // asked again the next time
                 Log.w(TAG, "seerr $kind: ${safeError(e)}")
             }
         }
@@ -587,8 +605,7 @@ class WatchlistStore(
         scope.launch {
             try {
                 withSession { s -> seerr.saveUserSettings(s, autoRequestOff(seerr.userSettings(s))) }
-                infoAt = null
-                loadInfo()
+                readAutoRequest(maxAgeMs = 0)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -622,7 +639,7 @@ class WatchlistStore(
                     loadDetail(token, key)
                     if (onList(key)) persist()
                 }
-                if (held[key] == null || matchFailed || downloadedNotHeld()) match()
+                match() // however fresh the last answer: the library may have gained it since
                 if (session == null) {
                     probe()
                     return@launch
@@ -706,23 +723,25 @@ class WatchlistStore(
     suspend fun prepare(key: String) {
         val token = prefs.plexToken ?: return
         if (stale(details[key])) loadDetail(token, key)
-        if (held[key] == null) {
-            match()
-            matchJob?.join()
-        }
+        match()
+        matchJob?.join()
         readStatus(key)
     }
 
     fun youtubeTrailer(key: String): String? = title(key)?.let(::seerrKey)?.let { seerrTitles[it] }?.let { youtubeTrailerOf(it.relatedVideos) }
 
+    /** Download or Undo was taken for this title a moment ago: a press now is the second half of a double one. */
+    fun justPressed(key: String): Boolean = pressedAt[key]?.let { now() - it < DOUBLE_PRESS_MS } == true
+
     /**
-     * Download was pressed: nothing is sent for [countdownMs], and a second press in that time undoes it (one within 700 ms
-     * is the same press twice). Held here, so leaving the page does not cancel it. [seasons]: a show's, null for a movie.
+     * Download was pressed: nothing is sent for [countdownMs], and a second press in that time undoes it. A press right after
+     * the last one counts for nothing ([justPressed]): it would undo a Download, or start an undone one again. Held here, so
+     * leaving the page does not cancel it. [seasons]: a show's, null for a movie.
      */
     fun press(key: String, seasons: List<Int>? = null) {
-        if (sending[key] == true) return
+        if (sending[key] == true || justPressed(key)) return
         if (key in counting) {
-            if (now() - (pressedAt[key] ?: 0L) >= DOUBLE_PRESS_MS) undo(key)
+            undo(key)
             return
         }
         // Only where the button says Download: whoever calls, a title on its way is never asked for again.
@@ -732,6 +751,14 @@ class WatchlistStore(
         failed.remove(key)
         pressedAt[key] = now()
         counting[key] = ((countdownMs + 999) / 1000).toInt()
+        val name = title(key)?.title.orEmpty() + when (seasons?.size) {
+            null -> ""
+            1 -> ", season ${seasons[0]},"
+            else -> ", ${seasons.size} seasons,"
+        }
+        // The page shows the countdown and Undo; anywhere else this is all that tells of it.
+        if (!onScreen(key)) say("$name downloads in ${counting[key]} seconds. Hold OK on it to undo.")
+        match() // asked again meanwhile: what the library has got by the end is not requested
         countJobs[key] = scope.launch {
             var left = countdownMs
             while (left > 0) {
@@ -739,6 +766,11 @@ class WatchlistStore(
                 val step = if (left % 1000 == 0L) 1000L else left % 1000
                 delay(step)
                 left -= step
+            }
+            if (held[key]?.item != null) {
+                counting.remove(key)
+                say("${title(key)?.title.orEmpty()} is in your library already")
+                return@launch
             }
             // Sending before counting ends: between the two no press may start a second request.
             sending[key] = true
@@ -751,10 +783,13 @@ class WatchlistStore(
         }
     }
 
-    fun undo(key: String) {
-        if (sending[key] == true) return
+    /** Stops the countdown. False: there is none any more, the request went out. */
+    fun undo(key: String): Boolean {
+        if (sending[key] == true || key !in counting) return false
         countJobs.remove(key)?.cancel()
         counting.remove(key)
+        pressedAt[key] = now()
+        return true
     }
 
     private fun fail(key: String, title: String, message: String) {
@@ -772,7 +807,6 @@ class WatchlistStore(
                 signingIn = true
                 signIn(base, prefs.plexToken ?: return)
                 signingIn = false
-                infoAt = null
                 scope.launch { loadInfo() }
             }
             val answer = withSession { seerr.request(it, t.isShow, tmdb, seasons, t.externalNumber("tvdb")) }
@@ -835,7 +869,6 @@ class WatchlistStore(
                 signingIn = true
                 signIn(base, prefs.plexToken ?: return null)
                 signingIn = false
-                infoAt = null
                 scope.launch { loadInfo() }
             }
             val answer = seerrTitles["tv:$tmdb"] ?: readSeerr(true, tmdb)
@@ -868,7 +901,7 @@ class WatchlistStore(
         etag = null; lastRead = null; errors = 0; readAgain = false; matchAgain = false
         writing.clear(); looking.clear(); held.clear(); matchFailed = false; serverIdentity = null; serverGen++
         session = null; found = null; connecting = false; seerrError = null; autoRequest = null
-        qualities.clear(); infoAt = null; flightAt = null; autoNoticed = false
+        qualities.clear(); infoAt = null; autoAt = null; flightAt = null; autoNoticed = false; matchedAt = null
         media.clear(); seerrTitles.clear(); failed.clear(); readFailed.clear()
         countJobs.clear(); counting.clear(); pressedAt.clear(); sending.clear()
     }
@@ -876,7 +909,6 @@ class WatchlistStore(
     companion object {
         private const val TAG = "Shelf"
         const val COUNTDOWN_MS = 5_000L
-        const val DOUBLE_PRESS_MS = 700L
         private const val THROTTLE_MS = 15_000L
         private const val POLL_MS = 60_000L
         private const val POLL_MAX_MS = 600_000L
@@ -885,6 +917,8 @@ class WatchlistStore(
         private const val DETAILS_AT_ONCE = 3
         private const val DETAIL_TTL_MS = 7 * 24 * 3_600_000L
         private const val INFO_TTL_MS = 600_000L
+        private const val AUTO_TTL_MS = 60_000L
+        private const val MATCH_TTL_MS = 300_000L
         private const val FLIGHT_MIN_MS = 10_000L
     }
 }

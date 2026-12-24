@@ -158,6 +158,7 @@ class WatchlistRulesTest {
         assertNull(tileBadge(movie.copy(viewOffset = 5), DownloadState.InLibrary))
         assertNull(tileBadge(movie.copy(viewCount = 1), DownloadState.InLibrary))
         assertNull(tileBadge(item("2", type = "show"), DownloadState.InLibrary))
+        assertEquals("In 4 s", tileBadge(null, DownloadState.Counting(4)))
         assertEquals("42%", tileBadge(null, DownloadState.Downloading(42, 1)))
         assertEquals("Requested", tileBadge(null, DownloadState.WaitingForApproval))
         assertNull(tileBadge(null, DownloadState.CanAsk))
@@ -225,6 +226,17 @@ class WatchlistRulesTest {
         assertEquals("c", focusAfterRemoval(before, "a", setOf("c", "new")))
         assertEquals(FIND_TILE, focusAfterRemoval(before, "a", emptySet()))
         assertEquals(FIND_TILE, focusAfterRemoval(emptyList(), "a", setOf("b")))
+    }
+
+    @Test fun searchCountsWhatTheLibraryHasUnderAnotherSpelling() {
+        val own = item("100", "Heat", year = 1995)
+        val online = listOf(item("pd:1", "Heat", year = 1995), item("pd:2", "La Haine", year = 1995))
+        // The library's own search found nothing for "1995"; asked about the online titles it knows Heat.
+        val (library, beyond) = splitResults(emptyList(), online, mapOf("pd:1" to own))
+        assertEquals(listOf("100"), library.map { it.ratingKey })
+        assertEquals(listOf("pd:2"), beyond.map { it.ratingKey })
+        // Found by both: once.
+        assertEquals(listOf("100"), splitResults(listOf(own), online, mapOf("pd:1" to own)).first.map { it.ratingKey })
     }
 
     @Test fun searchLeavesOutWhatTheLibraryHas() {

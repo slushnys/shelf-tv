@@ -215,13 +215,21 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
         items(server, "searchTerm=${uriEncode(query)}&includeItemTypes=Movie,Series,Episode&recursive=true&limit=30&fields=$ROW_FIELDS")
             .items.map { it.toItem() }
 
+    /** All movies and shows of a server's user as last listed, for a question that may be answered from a moment ago. */
+    private class Listing(val of: String, val at: Long, val items: List<PlexItem>)
+    @Volatile private var listing: Listing? = null
+
     /**
      * Jellyfin cannot be asked for a given IMDb or TMDB id: all movies and shows are listed once with their ids, matched
      * here, and the matched ones read for their marks and art.
      */
-    override suspend fun findHeld(server: PlexServer, titles: List<PlexItem>): Map<String, PlexItem> {
-        val listed = items(server, "recursive=true&includeItemTypes=Movie,Series&fields=ProviderIds&enableImages=false&enableUserData=false")
-        val all = withContext(Dispatchers.Default) { listed.items.map { it.toItem() } }
+    override suspend fun findHeld(server: PlexServer, titles: List<PlexItem>, maxAgeMs: Long): Map<String, PlexItem> {
+        val of = server.id + " " + server.userId
+        val asked = System.nanoTime() / 1_000_000
+        val all = listing?.takeIf { it.of == of && asked - it.at < maxAgeMs }?.items ?: run {
+            val listed = items(server, "recursive=true&includeItemTypes=Movie,Series&fields=ProviderIds&enableImages=false&enableUserData=false")
+            withContext(Dispatchers.Default) { listed.items.map { it.toItem() } }.also { listing = Listing(of, asked, it) }
+        }
         val matched = matchByExternalIds(titles, all)
         if (matched.isEmpty()) return emptyMap()
         val full = matched.values.distinct().chunked(40).flatMap { metadataBatch(server, it) }.associateBy { it.ratingKey }

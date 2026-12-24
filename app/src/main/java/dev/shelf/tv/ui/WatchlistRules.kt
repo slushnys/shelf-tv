@@ -7,10 +7,10 @@ import dev.shelf.tv.seerr.SeerrMediaInfo
 import dev.shelf.tv.seerr.SeerrQuality
 import dev.shelf.tv.seerr.SeerrSeason
 import dev.shelf.tv.seerr.SeerrVideo
+import dev.shelf.tv.server.sameName
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.abs
 
 // The Watchlist's decisions, kept pure so they are unit tested; WatchlistStore holds the state they are made from.
 
@@ -41,6 +41,9 @@ fun settleIntents(intents: Map<String, ListIntent>, read: Set<String>, readStart
     }
 
 // ---------------------------------------------------------------- download
+
+/** Two presses of OK closer than this are one press by a quick thumb: the second must not act on what the first brought up. */
+const val DOUBLE_PRESS_MS = 700L
 
 /** How Shelf stands with Seerr: none, found but not signed in, signed in. */
 enum class SeerrLink { NONE, FOUND, CONNECTED }
@@ -226,6 +229,7 @@ fun statusLine(
 /** The mark at a Watchlist tile's corner; null: none of its own (a held title shows the library's marks). */
 fun tileBadge(held: PlexItem?, state: DownloadState): String? = when {
     held != null -> if (held.isMovie && !held.watched && (held.viewOffset ?: 0L) == 0L) "Ready" else null
+    state is DownloadState.Counting -> "In ${state.secondsLeft} s"
     state is DownloadState.Downloading -> "${state.percent}%"
     state == DownloadState.Requested || state == DownloadState.WaitingForApproval || state == DownloadState.Sending -> "Requested"
     else -> null
@@ -309,13 +313,15 @@ fun focusAfterRemoval(before: List<String>, gone: String, now: Set<String>): Str
     return FIND_TILE
 }
 
-private fun plain(title: String): String =
-    java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFD).lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+/** The online results [library]'s own do not already have: neither by guid nor by name ([sameName]). */
+fun catalogNotInLibrary(library: List<PlexItem>, catalog: List<PlexItem>): List<PlexItem> =
+    catalog.filterNot { c -> library.any { l -> (c.guid != null && l.guid == c.guid) || sameName(l, c) } }
 
-/** The online results [library]'s own do not already have: not the same guid, nor type, title and year give or take one. */
-fun catalogNotInLibrary(library: List<PlexItem>, catalog: List<PlexItem>): List<PlexItem> = catalog.filterNot { c ->
-    library.any { l ->
-        (c.guid != null && l.guid == c.guid) ||
-            (l.type == c.type && plain(l.title) == plain(c.title) && l.year != null && c.year != null && abs(l.year - c.year) <= 1)
-    }
+/**
+ * Search's two groups: what the library has (its own results, then what only the online search matched, by another spelling or
+ * a year) and what it does not. [held]: the library's answer about [online], a title's key to its own item.
+ */
+fun splitResults(library: List<PlexItem>, online: List<PlexItem>, held: Map<String, PlexItem>): Pair<List<PlexItem>, List<PlexItem>> {
+    val own = (library + online.mapNotNull { held[it.ratingKey] }).distinctBy { it.ratingKey }
+    return own to catalogNotInLibrary(own, online.filter { it.ratingKey !in held })
 }

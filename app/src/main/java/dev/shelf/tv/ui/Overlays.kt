@@ -120,6 +120,9 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
     // The press that opened the menu (OK held) is still going: its repeats and its release reach the menu's first item
     // once it has focus, and the release would click it. Nothing counts until a fresh OK press starts.
     val okArmed = remember { booleanArrayOf(false) }
+    // A question a button asked (which seasons): its answer needs a press of its own, not the second half of a double one.
+    val settled = rememberSettled(Unit)
+    val asks = remember { vm.menuChoices != null }
     // Remember the tile the menu was opened from before focus moves into the menu.
     val returnTo = remember { vm.focus.lastKey() }
     val openedOn = remember { vm.screen }
@@ -152,7 +155,7 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
                 .focusGroup()
                 .onPreviewKeyEvent { e ->
                     if (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter) return@onPreviewKeyEvent false
-                    if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) okArmed[0] = true
+                    if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) okArmed[0] = !asks || settled()
                     !okArmed[0]
                 },
             verticalArrangement = Arrangement.spacedBy(6.dp),

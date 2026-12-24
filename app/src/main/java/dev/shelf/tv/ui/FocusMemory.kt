@@ -61,6 +61,9 @@ class FocusMemory {
     /** The tile [screen] lands on the next time it is entered. */
     fun remember(screen: String, key: String) { last[screen] = key }
 
+    /** [screen] opens on its default tile the next time, not on the one it was left on. */
+    fun forget(screen: String) { last.remove(screen) }
+
     /** Tiles that left their screen, and which took their place (an overlay that closes later still names the old one). */
     private val moved = HashMap<String, String>()
 
@@ -166,9 +169,17 @@ class RowFocus(val last: androidx.compose.runtime.MutableState<String?>) {
 /** The row the tiles below sit in, if it restores focus ([remembersFocus] reports to it). */
 val LocalRowFocus = androidx.compose.runtime.staticCompositionLocalOf<RowFocus?> { null }
 
-/** Up/Down into the row lands on its last focused tile; if that tile is gone, the default search goes on. */
+/**
+ * Up/Down into the row lands on its last focused tile; if that tile is gone, the default search goes on. Left and Right stay
+ * in the row: past the end of a short one the search found the top bar's icons.
+ */
 fun Modifier.restoresRowFocus(row: RowFocus): Modifier = this
     .focusProperties {
+        onExit = {
+            if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Left ||
+                requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Right
+            ) cancelFocusChange()
+        }
         onEnter = {
             if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up ||
                 requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Down

@@ -81,7 +81,7 @@ fun TrailerScreen(vm: ShelfViewModel) {
                 Row(Modifier.fillMaxWidth()) {
                     Text(if (show.paused) "Paused" else "", color = Tok.Text2, fontSize = 14.sp)
                     Spacer(Modifier.weight(1f))
-                    Text(if (vm.hasNextTrailer()) "Right for the next trailer" else "", color = Tok.Text2, fontSize = 14.sp)
+                    Text(if (show.next) "Right for the next trailer" else "", color = Tok.Text2, fontSize = 14.sp)
                 }
             }
         }

@@ -262,7 +262,7 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
             container(server, "/library/all?type=${if (show) 2 else 1}&guid=$list&includeGuids=1").metadata
         }
 
-    override suspend fun findHeld(server: PlexServer, titles: List<PlexItem>): Map<String, PlexItem> {
+    override suspend fun findHeld(server: PlexServer, titles: List<PlexItem>, maxAgeMs: Long): Map<String, PlexItem> {
         val out = HashMap<String, PlexItem>()
         for ((show, group) in titles.groupBy { it.isShow }) {
             val byGuid = group.mapNotNull { t -> t.guid?.takeIf { it.startsWith("plex://") }?.let { it to t.ratingKey } }.toMap()

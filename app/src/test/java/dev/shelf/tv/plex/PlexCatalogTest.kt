@@ -83,4 +83,17 @@ class PlexCatalogTest {
         val titles = listOf(item("pd:a", "movie", "tmdb://5"), item("pd:b", "movie", "tmdb://6"), item("pd:c", "movie", "imdb://tt7"), item("pd:d", "movie"))
         assertEquals(mapOf("pd:a" to "jf:1", "pd:c" to "jf:3"), matchByExternalIds(titles, library))
     }
+
+    @Test fun aTitleWithoutIdsGoesByName() {
+        fun title(key: String, name: String, year: Int?, type: String = "movie", id: String? = null) =
+            PlexItem(ratingKey = key, type = type, title = name, year = year, guids = listOfNotNull(id?.let { PlexGuid(it) }))
+        val library = listOf(title("jf:1", "Amélie", 2001, id = "imdb://tt1"), title("jf:2", "Heat", 1995, id = "imdb://tt2"))
+        fun match(t: PlexItem) = matchByExternalIds(listOf(t), library)[t.ratingKey]
+        assertEquals("jf:1", match(title("pd:1", "Amelie", 2002)))
+        assertNull("another year", match(title("pd:1", "Heat", 1986)))
+        assertNull("a year not known proves nothing", match(title("pd:1", "Heat", null)))
+        assertNull("a show", match(title("pd:1", "Heat", 1995, type = "show")))
+        // With ids of its own the name does not count.
+        assertNull(match(title("pd:1", "Heat", 1995, id = "imdb://tt9")))
+    }
 }

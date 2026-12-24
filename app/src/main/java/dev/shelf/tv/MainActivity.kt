@@ -199,7 +199,8 @@ private fun SpotlightBackdrop(vm: ShelfViewModel, screen: Screen, underPlayer: B
         }
         if (spot == null || !trailerAllowed || vm.menuFor != null || !vm.prefs.backgroundTrailers) return@LaunchedEffect
         delay(if (screen is Screen.Detail) 3500 else 6000)
-        vm.ambientTrailer = vm.trailerUrl(spot)
+        val url = vm.trailerUrl(spot)
+        if (vm.foreground) vm.ambientTrailer = url // looked up into standby: nothing plays in the dark
     }
     // Home and its backdrop stay composed and recorded under the player at alpha 0 (the GPU
     // skips alpha-0 layers), so Back from a movie has nothing to build or record.

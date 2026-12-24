@@ -84,9 +84,10 @@ interface MediaClient {
     suspend fun search(server: PlexServer, query: String): List<PlexItem>
     /**
      * Which of [titles] (online ones, see plex/PlexCatalog.kt) this library has: the title's own key to the server's item.
-     * Throws when the server cannot be asked: that is no answer, never "not in the library".
+     * Throws when the server cannot be asked: that is no answer, never "not in the library". [maxAgeMs]: how old an answer
+     * will do, where asking means listing the whole library.
      */
-    suspend fun findHeld(server: PlexServer, titles: List<PlexItem>): Map<String, PlexItem>
+    suspend fun findHeld(server: PlexServer, titles: List<PlexItem>, maxAgeMs: Long = 0): Map<String, PlexItem>
     suspend fun markWatched(server: PlexServer, ratingKey: String)
     suspend fun markUnwatched(server: PlexServer, ratingKey: String)
     /** False when [removeFromContinueWatching] could not take [item] out of the row (the menu then leaves the action out). */
