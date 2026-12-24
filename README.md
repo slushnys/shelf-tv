@@ -18,6 +18,8 @@ Technically, Shelf is an Android TV / Google TV launcher: installing it replaces
 
 - **A home screen that is actually yours.** A big hero for whatever you are hovering over, an Up Next row (press OK and it just plays, no questions asked), your apps and HDMI inputs, and Recently Added rows for Movies and TV.
 - **Movies and TV Shows tabs.** Your whole library in grids, sorted by Recently Added, A-Z or Release Date. Alphabetical order: still undefeated.
+- **Your Watchlist, on the big screen.** Saw a film on your phone? Add it to your Plex Watchlist there and it shows up on the TV by itself. Watch the trailers from the couch, keep what looks good, remove the rest. No typing: press **Speak** and say a title.
+- **Download, if you run Seerr.** A title you do not have gets a Download button, which asks your [Seerr](https://seerr.dev) for it (and Radarr or Sonarr take it from there). Nothing downloads unless you press it, and you get 5 seconds to change your mind.
 - **Title pages.** Cast, ratings, Play / Resume / Start Over, Mark Watched, seasons and episodes, and a muted trailer playing behind it all like a very polite fireplace.
 - **A player built for the couch.** Direct play of your files, Skip Intro and Skip Credits (you're welcome), scrubbing thumbnails, audio and subtitle tracks, and the next episode lined up before you can reach for the remote.
 - **Suspiciously fast starts.** Rest on a title for a second and Shelf quietly loads its first few seconds. By the time you press OK it is basically already playing: about 1.6 s for 4K Dolby Vision, and most of that is your TV putting on its HDR sunglasses.
@@ -40,6 +42,8 @@ Captured from a Sony BRAVIA XR A80J over adb. No player shots: video shows up bl
 - A **Plex Media Server** or a **Jellyfin server** with at least one Movies or TV Shows library. Music, photos and live TV are not shown. Shelf has a type.
 - A **Plex account** or a **Jellyfin user**. First launch looks for servers on your network, then shows a short code: type it in at [plex.tv/link](https://plex.tv/link) for Plex, or under Settings → Quick Connect in another Jellyfin app. Nobody types a password with a TV remote, we are not monsters.
 - A **supported TV** (see below), on the same network as your computer while you install.
+- For the Watchlist: a Plex account (also when the library is Jellyfin's). It is read from plex.tv, so it needs the internet.
+- Optional, for Download: **Seerr** set up with Plex sign-in. Shelf looks for it on your media server's machine (port 5055); if it lives elsewhere, type its address once under Settings. Turn Seerr's Auto-Request off unless you want everything on the Watchlist downloaded by itself (Shelf tells you when it is on).
 - A **computer** with `adb` (Android platform-tools) to install. Never heard of it? That is fine, the [AI install prompt](INSTALL_WITH_AI.md) sets it up for you.
 
 ## Supported TVs

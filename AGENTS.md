@@ -2,6 +2,7 @@
 
 Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compose for TV. It:
 - shows a Plex or Jellyfin library (hero, Up Next, apps row, Recently Added, Movies/TV grids, detail pages)
+- shows the account's Plex Watchlist on Home, with trailers and Download through Seerr for what the library lacks
 - plays titles with Media3
 - launches TV apps and HDMI inputs
 - provides a screensaver (`ShelfDream`)
@@ -17,6 +18,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - Test hooks, set over adb as system properties and read through getprop (`data/DebugProps.kt`); unset, they change nothing:
   - `adb shell "setprop debug.shelf.ds 'k=v&k=v'"`: replaces, adds or (empty value) removes direct stream parameters; read at each new session.
   - `adb shell setprop debug.shelf.noaudio 1`: **silent testing.** Every player Shelf builds (the film's, a background trailer's) has its audio track type off, so no audio output is opened at all (a muted TV still passes a bitstream to the sound system). Read at the app's start and whenever Shelf comes to the foreground: set it, restart Shelf or press HOME, and check `adb logcat -s Shelf` for `debug.shelf.noaudio=1: every player is built without audio` before the first play (each player then logs `player without audio`). Without an audio track Media3 does not tunnel the video, and the `audioTrack`/passthrough lines stay empty. Clear with `setprop debug.shelf.noaudio ''`.
+- Debug builds only: `adb shell am start -n dev.shelf.tv/.MainActivity --es debug_server <url> --es debug_token <token>` (or `debug_jellyfin`) points Shelf at a server without plex.tv; `--es debug_cloud http://<host>:<port>`, alone or in the same intent, replaces both plex.tv online services (Watchlist, search, item, trailers) for that process, so a pretend account token never leaves the network.
 - Tests on the TV change the server's user data (a title's saved position, play count, last played). Note the title's `UserData` before and put it back after (`POST /UserItems/<id>/UserData?userId=<user>` on Jellyfin).
 
 ## Code map (`app/src/main/java/dev/shelf/tv/`)
@@ -26,6 +28,11 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `MainActivity.kt` | `Root`: layered screens; Home always composed underneath; per-tab content; key-repeat throttle; `SpotlightBackdrop` |
 | `ui/ShelfViewModel.kt` | navigation stack, Plex state, refresh, app pins, playable prefetch, logos/IMDb cache. New members go in the region they belong to. The `init {}` block must stay last. |
 | `ui/HomeScreen.kt` | hero, Home rows, library grids |
+| `ui/WatchlistRow.kt` | Home's Watchlist row, and where focus goes when a title leaves it |
+| `ui/WatchlistStore.kt` | the Plex Watchlist's state, held by the ViewModel as `watchlist`: list and details, changes made on the TV, which titles the library has, the Seerr sign-in and requests |
+| `ui/WatchlistRules.kt` | the Watchlist's decisions as pure functions (what Download says and does, pending changes, seasons, focus); unit tested |
+| `ui/CatalogPage.kt` | the title page of a title that is not in the library (trailer, Download, Add/Remove) |
+| `ui/TrailerScreen.kt` | keys and overlay over a trailer watched with sound (the backdrop's own player plays it) |
 | `ui/DetailScreen.kt` | title page |
 | `ui/PlayerScreen.kt` | player UI and logic |
 | `ui/DirectStream.kt` | pure helpers of the direct stream (embedded subtitle choice, stream offsets, decision key, multichannel-PCM test); unit tested |
@@ -34,12 +41,13 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile) |
 | `ui/Scrolling.kt` | BringIntoView springs, `Glide` easing |
 | `ui/Motion.kt` | sheen effect, `fadeWithoutBuffer`, `FadeVisibility`, list-item fade-in (`rememberAddedKeys`, `fadeInIfAdded`) |
-| `plex/` | PlexClient (API, URLs), models, `ParallelHttpDataSource` (multi-connection direct play), BIF scrub thumbnails |
+| `seerr/` | SeerrClient (Seerr's API, sign-in with the Plex account) and its models |
+| `plex/` | PlexClient (API, URLs), models, `PlexCatalog` (titles known to Plex online, keys prefixed `pd:`; image resizer), `ParallelHttpDataSource` (multi-connection direct play), BIF scrub thumbnails |
 | `server/` | `MediaClient` (what the app asks of either server; PlexClient and JellyfinClient implement it), LAN discovery, `CrossServer` (a Jellyfin title's copy on Plex) |
 | `jellyfin/` | JellyfinClient (API, URLs, direct stream, trickplay) and the mapping of its items into the app's models (every id prefixed `jf:`) |
 | `net/Http.kt` | the single shared OkHttpClient. Derive variants with `newBuilder()`. |
 | `ShelfApp.kt` | Application: Coil ImageLoader and the package watcher |
-| `data/` | Prefs, `HomeCache` (the `home.json` snapshot of Home; Jellyfin's is `home-jellyfin.json`), and `DebugProps` (the adb test hooks) |
+| `data/` | Prefs, `HomeCache` (the `home.json` snapshot of Home; Jellyfin's is `home-jellyfin.json`), `WatchlistCache` (`watchlist.json`), and `DebugProps` (the adb test hooks) |
 
 ## Target device (verified over adb)
 - Sony BRAVIA XR A80J (Google TV), Android 12. It reports the model "BRAVIA 4K VH2". It is the only TV Shelf is tested on.
@@ -58,6 +66,12 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - Never use `AnimatedVisibility(fadeIn/fadeOut)` or default `animateItem` fades: use `FadeVisibility` and `fadeInIfAdded` (ui/Motion.kt), which fade with ModulateAlpha. animateItem's fade-out is the one default fade left (nothing else keeps a removed item on screen).
 - Play transition: the default is "Cut to Black" (the user prefers it: with the dissolve they saw art, a black frame, art again, then the film). "Artwork Dissolve" (Settings → Playback; the title's art covers the video from Play, then dissolves into it at the first steady frame) stays selectable and must keep behaving as it did. `Prefs.playDissolve` uses the key `play_transition_dissolve`, not the 1.3-1.4 `play_dissolve`, so a stored old default is ignored.
 - Motion: calm, Apple-TV-like. Use the `Glide` easing and critically damped springs for scrolling. Keep current timings unless asked.
+
+## Rules of the Watchlist
+- Nothing downloads unless Download was pressed on the TV; adding to the list never does. The Plex token goes to Seerr only after a press while the screen named that host.
+- A library that could not be asked is never "not in the library": no Download then (`downloadState`, the one place that decides).
+- A failed read never empties the list. Everything of the Watchlist belongs to the Plex account: every sign-out path calls `watchlist.reset()`.
+- A `pd:` key is never sent to a media server.
 
 ## Releasing (version every delivered change)
 1. Bump `versionName` (SemVer) and `versionCode` (+1) in `app/build.gradle.kts`.
