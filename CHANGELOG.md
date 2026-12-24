@@ -130,7 +130,8 @@ The Plex Watchlist on Home: see on the TV what was saved on the phone, watch the
 
 ### Changed and fixed
 - **The tab bar takes focus on the tab that is open.** It went to the tab last focused, and a tab opens by taking focus: after passing over TV Shows on the way to Settings, a tile that left Home under the focus (Remove from Up Next too) switched to TV Shows.
-- **A quick double OK counts once** where the second press would do harm: it opened a page twice (Back then needed two presses), marked a title watched and unwatched.
+- **A quick double OK counts once** where the second press would do harm: it opened a page twice (Back then needed two presses), marked a title watched and unwatched, and after a menu entry it pressed the tile behind the menu (an Up Next card started to play). A hold still opens the menu.
+- **Closing the hold-OK menu no longer moves the page.** Focus went to a poster of the row above for a moment, so Home scrolled there and back, sometimes not all the way.
 - Right at the end of a short row stays there; it jumped to the Search icon.
 - A Mark as Watched or Remove from Up Next the server refuses is said; it was silent.
 - A trailer lookup that failed is asked again; it hid the title's trailer until Shelf restarted. A trailer still being looked up when the TV goes to sleep does not start.
@@ -140,7 +141,7 @@ The Plex Watchlist on Home: see on the TV what was saved on the phone, watch the
 ### Verification
 - Built (R8), lint without errors, 184 unit tests (the list and its pending changes, every download state, seasons, sign-in and sign-out, search headings, addresses, the requests' bodies), some against a pretended plex.tv, Plex server and Seerr.
 - Walked on an Android TV emulator against pretended servers, on Plex and on Jellyfin, by the builder and by an independent review; what both found is fixed and each case was repeated there, where it matters with the network's answers up to 1.5 s late. The main path and the last corrected cases also with an R8 build.
-- **Nothing of it has run on the TV, or against the real Watchlist and Seerr, yet** (the TV was not reachable): see Open items. Commits 44507d4 to a4b75bc.
+- **Nothing of it has run on the TV, or against the real Watchlist and Seerr, yet** (the TV was not reachable): see Open items. Commits 44507d4 to a1c7da7.
 
 ## [1.7.0] - 2026-12-22
 

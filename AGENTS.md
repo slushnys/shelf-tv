@@ -73,7 +73,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - A failed read never empties the list. Everything of the Watchlist belongs to the Plex account: every sign-out path calls `watchlist.reset()`.
 - A `pd:` key is never sent to a media server.
 - The page and the hold-OK menu of a title that is not in the library always lead with its trailer (`trailerWay`), never with Download or Remove: a second quick OK must do no harm.
-- A quick double OK counts once (`DOUBLE_PRESS_MS`): `ActionButton(toggles = true)` for a button whose next press does the opposite, `rememberSettled` for a screen or question whose first button does something, `enterNew` (ShelfViewModel) for a screen that must not open on the button it was left on. Test it with presses 100 to 450 ms apart, as a thumb makes them.
+- A quick double OK counts once (`DOUBLE_PRESS_MS`): `ActionButton(toggles = true)` for a button whose next press does the opposite, `rememberSettled` for a screen or question whose first button does something, `enterNew` (ShelfViewModel) for a screen that must not open on the button it was left on, `runFromMenu` for a menu's entry. Test it with presses 100 to 450 ms apart, as a thumb makes them.
+- What holds focus gives it back before it leaves the screen (`ContextMenu` as it starts to fade, `TrailerScreen` by keeping its last show): once it has gone, the framework picks a tile of its own first and Home scrolls there.
 - Focus enters the tab bar on the open tab (`TopBar`): a pill opens its tab by taking focus, so focus passing through (a tile that leaves the screen) must not land on another one.
 
 ## Releasing (version every delivered change)
