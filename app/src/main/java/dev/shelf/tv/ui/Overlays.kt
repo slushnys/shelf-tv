@@ -126,13 +126,20 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
     // Remember the tile the menu was opened from before focus moves into the menu.
     val returnTo = remember { vm.focus.place() }
     val openedOn = remember { vm.screen }
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose {
-            // A tile the action removed has a successor; a screen the action opened has a memory of its own.
-            if (vm.screen == openedOn) vm.focus.pending = returnTo?.let { vm.focus.resolve(it) } ?: FocusMemory.DEFAULT
-            else vm.focus.restore()
-        }
+    val handedBack = remember { booleanArrayOf(false) }
+    fun handBack() {
+        if (handedBack[0]) return
+        handedBack[0] = true
+        // A tile the action removed has a successor; a screen the action opened has a memory of its own.
+        if (vm.screen == openedOn) vm.focus.pending = returnTo?.let { vm.focus.resolve(it) } ?: FocusMemory.DEFAULT
+        else vm.focus.restore()
     }
+    // Focus goes back as the card starts to fade. Once the card had gone with it, the framework picked a place of its own first
+    // (a poster of the row above), and Home scrolled there and back.
+    val closing = vm.menuFor == null
+    LaunchedEffect(closing) { if (closing) handBack() }
+    // Another card in this one's place (a question) takes the focus and gives it back itself.
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (vm.menuFor == null) handBack() } }
     Box(
         // Dim is a plain alpha-modulated fill: no full-screen offscreen buffer while it fades.
         Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 0.6f * progress()) },
@@ -150,11 +157,12 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
                 .clip(RoundedCornerShape(22.dp))
                 .background(Color(0xF02C2C2E))
                 .padding(18.dp)
-                .focusProperties { onExit = { cancelFocusChange() } }
+                .focusProperties { onExit = { if (vm.menuFor != null) cancelFocusChange() } }
                 .onFocusChanged { inMenu[0] = it.hasFocus }
                 .focusGroup()
                 .onPreviewKeyEvent { e ->
                     if (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                    if (vm.menuFor == null) return@onPreviewKeyEvent true // on its way out: it takes no press any more
                     if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) okArmed[0] = !asks || settled()
                     !okArmed[0]
                 },
@@ -175,7 +183,7 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
             Spacer(Modifier.height(8.dp))
             actions.forEachIndexed { i, a ->
                 Surface(
-                    onClick = a.run,
+                    onClick = { vm.runFromMenu(a) },
                     modifier = Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier),
                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
                     colors = ClickableSurfaceDefaults.colors(

@@ -287,12 +287,20 @@ private fun Root(vm: ShelfViewModel) {
     }
 
     val lastMove = androidx.compose.runtime.remember { longArrayOf(0L) }
+    /** An OK that counts for nothing ([ShelfViewModel.justAfterMenu]), until it turns out to be a hold: that opens a menu as ever. */
+    val stray = androidx.compose.runtime.remember { booleanArrayOf(false) }
     Box(
         Modifier
             .fillMaxSize()
             .onFocusChanged { anyFocus[0] = it.hasFocus }
             // window background is already black; a second full-screen fill costs GPU time on TV
             .onPreviewKeyEvent { e ->
+                if (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter) {
+                    if (e.type == KeyEventType.KeyDown) stray[0] = e.nativeKeyEvent.repeatCount == 0 && vm.justAfterMenu()
+                    val swallow = stray[0]
+                    if (e.type == KeyEventType.KeyUp) stray[0] = false
+                    if (swallow) return@onPreviewKeyEvent true
+                }
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val cur = vm.screen
                 when {

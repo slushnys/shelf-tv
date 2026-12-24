@@ -381,6 +381,16 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         menuFor = item
     }
 
+    private var menuRunAt = 0L
+
+    fun runFromMenu(action: MenuAction) {
+        menuRunAt = android.os.SystemClock.uptimeMillis()
+        action.run()
+    }
+
+    /** An OK this soon after a menu entry's is the second half of a double one: it must not press what has the focus now. */
+    fun justAfterMenu(): Boolean = menuFor == null && android.os.SystemClock.uptimeMillis() - menuRunAt < DOUBLE_PRESS_MS
+
     private fun openChoices(item: PlexItem, choices: List<MenuAction>) {
         menuChoices = choices
         menuSeq++

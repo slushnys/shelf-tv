@@ -44,6 +44,8 @@ fun TrailerScreen(vm: ShelfViewModel) {
     val last = remember { arrayOfNulls<TrailerShow>(1) }
     vm.trailer?.let { last[0] = it }
     val show = last[0] ?: return
+    // The second half of the double OK that opened it does not pause it.
+    val settled = rememberSettled(Unit)
     var pressed by remember { mutableIntStateOf(0) }
     var overlay by remember { mutableStateOf(true) }
     LaunchedEffect(pressed, show.key) {
@@ -67,7 +69,7 @@ fun TrailerScreen(vm: ShelfViewModel) {
                 if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) {
                     pressed++
                     if (step != 0) vm.hopTrailer(step)
-                    if (toggle) show.paused = !show.paused
+                    if (toggle && settled()) show.paused = !show.paused
                     if (media) show.paused = e.key == Key.MediaPause
                 }
                 true
