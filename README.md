@@ -18,13 +18,13 @@ Technically, Shelf is an Android TV / Google TV launcher: installing it replaces
 
 - **A home screen that is actually yours.** A big hero for whatever you are hovering over, an Up Next row (press OK and it just plays, no questions asked), your apps and HDMI inputs, and Recently Added rows for Movies and TV.
 - **Movies and TV Shows tabs.** Your whole library in grids, sorted by Recently Added, A-Z or Release Date. Alphabetical order: still undefeated.
-- **Your Watchlist, on the big screen.** Saw a film on your phone? Add it to your Plex Watchlist there and it shows up on the TV by itself. Watch the trailers from the couch, keep what looks good, remove the rest. No typing: press **Speak** and say a title.
+- **Your Watchlist, on the big screen.** Saw a film on your phone? Add it to your Plex Watchlist there and it shows up on the TV by itself. Watch the trailers from the couch with sound (press Right for the next one), keep what looks good, remove the rest. No typing: press **Speak** and say a title.
 - **Download, if you run Seerr.** A title you do not have gets a Download button, which asks your [Seerr](https://seerr.dev) for it (and Radarr or Sonarr take it from there). Nothing downloads unless you press it, and you get 5 seconds to change your mind.
-- **Title pages.** Cast, ratings, Play / Resume / Start Over, Mark Watched, seasons and episodes, and a muted trailer playing behind it all like a very polite fireplace.
+- **Title pages.** Cast, ratings, Play / Resume / Start Over, Mark Watched, Trailer, seasons and episodes, and that same trailer playing muted behind it all like a very polite fireplace.
 - **A player built for the couch.** Direct play of your files, Skip Intro and Skip Credits (you're welcome), scrubbing thumbnails, audio and subtitle tracks, and the next episode lined up before you can reach for the remote.
 - **Suspiciously fast starts.** Rest on a title for a second and Shelf quietly loads its first few seconds. By the time you press OK it is basically already playing: about 1.6 s for 4K Dolby Vision, and most of that is your TV putting on its HDR sunglasses.
 - **A screensaver.** Your library's artwork, the title and the clock. Like an art gallery, but every painting is a movie you swore you would finish.
-- **Search**, a **context menu** (hold OK on a card), and **settings** for people who like settings: the player, the play transition, preloading, tunneled playback and subtitle size.
+- **Search** (your library, and with a Plex account also everything Plex has heard of), a **context menu** (hold OK on a card), and **settings** for people who like settings: the player, the play transition, preloading, tunneled playback and subtitle size.
 
 ## Screenshots
 

@@ -278,6 +278,22 @@ fun youtubeTrailerOf(videos: List<SeerrVideo>): String? = videos.firstOrNull {
         it.url?.matches(Regex("https://((www|m)\\.)?(youtube\\.com|youtu\\.be)/.+")) == true
 }?.url
 
+/** Where a title's trailer is to be had; [url]: on YouTube, null = Plex's own, played here. */
+data class TrailerWay(val label: String, val url: String?)
+
+/**
+ * Every title not in the library offers one, so its page and its menu always lead with the trailer and never with Download:
+ * Plex's own ([plex]: its URL, "" for none, null for not looked up yet), else the one Seerr names, else YouTube's search.
+ */
+fun trailerWay(plex: String?, youtube: String?, title: String, year: Int?): TrailerWay = when {
+    plex != "" -> TrailerWay("Trailer", null)
+    youtube != null -> TrailerWay("Trailer on YouTube", youtube)
+    else -> TrailerWay(
+        "Find Trailer on YouTube",
+        "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(listOfNotNull(title, year, "trailer").joinToString(" "), "UTF-8"),
+    )
+}
+
 const val FIND_TILE = "wl-find"
 
 /** A Watchlist tile's focus key. */

@@ -1525,13 +1525,26 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun justAfterTrailer(key: String): Boolean =
         afterTrailer == key && android.os.SystemClock.elapsedRealtime() - afterTrailerAt < AFTER_TRAILER_GUARD_MS
 
+    /** The trailer of [item] (an online title) and its button's words, for its page and its menu alike. */
+    fun trailerWay(item: PlexItem): TrailerWay =
+        trailerWay(knownTrailer(item), watchlist.youtubeTrailer(item.ratingKey), item.title, item.year)
+
+    fun playTrailer(item: PlexItem, fromPage: Boolean) {
+        val url = trailerWay(item).url ?: return openTrailer(item, fromPage)
+        if (!apps.openUrl(url, "com.google.android.youtube.tv")) say("No app on this TV can open YouTube")
+    }
+
     fun openTrailer(item: PlexItem, fromPage: Boolean) {
         if (trailerJob?.isActive == true) return
         val from = screen
         trailerJob = viewModelScope.launch {
             val url = trailerUrl(item)
             if (screen != from) return@launch // moved on meanwhile
-            if (url == null) { say("No trailer for ${item.title}"); return@launch }
+            if (url == null) {
+                // "" is an answer (none there); anything else is none yet.
+                say(if (knownTrailer(item) == "") "Plex has no trailer for ${item.title}" else "The trailer of ${item.title} did not load. Try again.")
+                return@launch
+            }
             spotlight = item
             val listed = if (item.isCatalog) item.takeIf { watchlist.onList(it.ratingKey) } else watchlist.listedAs(item)
             trailer = TrailerShow(listed?.ratingKey ?: item.ratingKey, item, url, fromPage, hops = listed != null)
@@ -1627,10 +1640,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** A title the Watchlist row is to scroll to (Back from its trailer, opened from Home's menu). */
     var revealInWatchlist by mutableStateOf<String?>(null)
 
-    fun openYoutube(url: String) {
-        if (!apps.openUrl(url, "com.google.android.youtube.tv")) say("No app on this TV can open YouTube")
-    }
-
     // ---------------- download ----------------
 
     private var seasonsJob: Job? = null
@@ -1683,7 +1692,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (!watchlist.signedIn) return emptyList()
         val key = item.ratingKey
         val list = mutableListOf<MenuAction>()
-        if (knownTrailer(item) != "") list += MenuAction("Play Trailer") { menuFor = null; openTrailer(item, fromPage = screen == Screen.Detail(key)) }
+        val way = trailerWay(item)
+        list += MenuAction(if (way.url == null) "Play Trailer" else way.label) { menuFor = null; playTrailer(item, fromPage = screen == Screen.Detail(key)) }
         if (watchlist.isCounting(key)) list += MenuAction("Undo Download") { menuFor = null; watchlist.undo(key) }
         else if (watchlist.mayDownload(key)) list += MenuAction("Download") { menuFor = null; downloadFromMenu(item) }
         val add = !watchlist.onList(key)

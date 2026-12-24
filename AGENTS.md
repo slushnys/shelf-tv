@@ -72,6 +72,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - A library that could not be asked is never "not in the library": no Download then (`downloadState`, the one place that decides).
 - A failed read never empties the list. Everything of the Watchlist belongs to the Plex account: every sign-out path calls `watchlist.reset()`.
 - A `pd:` key is never sent to a media server.
+- The page and the hold-OK menu of a title that is not in the library always lead with its trailer (`trailerWay`), never with Download or Remove: a second quick OK must do no harm.
+- Focus enters the tab bar on the open tab (`TopBar`): a pill opens its tab by taking focus, so focus passing through (a tile that leaves the screen) must not land on another one.
 
 ## Releasing (version every delivered change)
 1. Bump `versionName` (SemVer) and `versionCode` (+1) in `app/build.gradle.kts`.

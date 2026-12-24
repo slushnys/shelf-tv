@@ -48,36 +48,30 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
     LaunchedEffect(item) { vm.spotlight = item }
     LaunchedEffect(key, item.guid) { vm.trailerUrl(item) }
 
-    val trailer = vm.knownTrailer(item) // null: not looked up yet, the button is there all the same
-    val youtube = if (trailer == "") list.youtubeTrailer(key) else null
-    val hasTrailer = trailer != "" || youtube != null
     val state = list.downloadState(key)
     val held = list.heldItem(key)
     val label = downloadLabel(state, item.isShow)
     val onList = list.onList(key)
 
-    // A button that went (no trailer after all, no Download without Seerr) hands its focus to the first one left.
-    val buttons = listOfNotNull("trailer".takeIf { hasTrailer }, "download".takeIf { label != null }, "wlist")
-    LaunchedEffect(buttons) {
+    // Download went (no Seerr after all): its focus goes to the first button.
+    LaunchedEffect(label == null) {
         val screen = Screen.Detail(key).toString()
-        val last = mem.lastKey(screen) ?: return@LaunchedEffect
-        if (last in buttons) return@LaunchedEffect
-        mem.gone(screen, last, buttons.first())
-        if (vm.screen == Screen.Detail(key) && vm.menuFor == null) mem.pending = buttons.first()
+        if (label != null || mem.lastKey(screen) != "download") return@LaunchedEffect
+        mem.gone(screen, "download", "trailer")
+        if (vm.screen == Screen.Detail(key) && vm.menuFor == null) mem.pending = "trailer"
     }
 
     TitleHeader(vm, item, rise, width = 900.dp) {
         Row(modifier = rise(3), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (hasTrailer) {
-                ActionButton(
-                    if (youtube != null) "Trailer on YouTube" else "Trailer",
-                    Modifier.remembersFocus("trailer", mem, isDefault = true),
-                    primary = true,
-                    icon = Icons.Filled.PlayArrow,
-                ) { if (youtube != null) vm.openYoutube(youtube) else vm.openTrailer(item, fromPage = true) }
-            }
+            // Always here and always the one focus starts on: a second quick OK on a poster never reaches Download.
+            ActionButton(
+                vm.trailerWay(item).label,
+                Modifier.remembersFocus("trailer", mem, isDefault = true),
+                primary = true,
+                icon = Icons.Filled.PlayArrow,
+            ) { vm.playTrailer(item, fromPage = true) }
             if (label != null) {
-                ActionButton(label, Modifier.remembersFocus("download", mem, isDefault = !hasTrailer), primary = !hasTrailer) {
+                ActionButton(label, Modifier.remembersFocus("download", mem)) {
                     if (vm.justAfterTrailer(key)) return@ActionButton
                     if (state == DownloadState.InLibrary) held?.let { if (item.isShow) vm.details(it) else vm.play(it) }
                     else if (downloadPressable(state)) vm.download(item)
@@ -85,7 +79,7 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
             }
             ActionButton(
                 if (onList) "Remove from Watchlist" else "Add to Watchlist",
-                Modifier.remembersFocus("wlist", mem, isDefault = !hasTrailer && label == null),
+                Modifier.remembersFocus("wlist", mem),
             ) { list.setListed(item, !onList) }
         }
         Spacer(Modifier.height(14.dp))

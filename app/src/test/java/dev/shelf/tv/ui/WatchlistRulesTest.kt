@@ -206,6 +206,18 @@ class WatchlistRulesTest {
         assertNull(youtubeTrailerOf(videos.take(2)))
     }
 
+    @Test fun aTitleAlwaysOffersATrailer() {
+        val link = "https://www.youtube.com/watch?v=3"
+        assertEquals(TrailerWay("Trailer", null), trailerWay("http://plex/trailer.mp4", link, "Tampopo", 1985))
+        assertEquals("not looked up yet", TrailerWay("Trailer", null), trailerWay(null, null, "Tampopo", 1985))
+        assertEquals(TrailerWay("Trailer on YouTube", link), trailerWay("", link, "Tampopo", 1985))
+        assertEquals(
+            TrailerWay("Find Trailer on YouTube", "https://www.youtube.com/results?search_query=Am%C3%A9lie+%26+co+2001+trailer"),
+            trailerWay("", null, "Amélie & co", 2001),
+        )
+        assertEquals("https://www.youtube.com/results?search_query=Drive+trailer", trailerWay("", null, "Drive", null).url)
+    }
+
     @Test fun focusAfterATileLeaves() {
         val before = listOf("a", "b", "c")
         assertEquals("c", focusAfterRemoval(before, "b", setOf("a", "c")))
