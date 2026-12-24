@@ -185,7 +185,7 @@ fun FocusFallback(memory: FocusMemory) {
  * list that can change under the focus has one, at a place that stays composed when a whole row goes.
  */
 @Composable
-fun KeepFocus(vm: ShelfViewModel, rows: List<FocusRow>) {
+fun KeepFocus(vm: ShelfViewModel, rows: List<FocusRow>, finished: () -> String? = { null }) {
     val mem = vm.focus
     val screen = LocalFocusScope.current
     val before = remember { arrayOf(rows) }
@@ -195,7 +195,7 @@ fun KeepFocus(vm: ShelfViewModel, rows: List<FocusRow>) {
     if (was != rows) {
         before[0] = rows
         val place = mem.place(screen)
-        val next = place?.let { focusAfterChange(was, it, rows) }
+        val next = place?.let { focusAfterChange(was, it, rows, finished()) }
         if (place != null && next != null) {
             mem.gone(screen, place, next)
             moveTo[0] = next

@@ -1570,7 +1570,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         val toHome = homeAfterExit || (vm.stack.size >= 2 && vm.stack[vm.stack.lastIndex - 1] == Screen.Home)
         if (toHome) {
             // A finished title is about to leave Up Next: brought to the front, it would vanish from there a second later.
-            if (!finished(position(), duration(), it.markers)) vm.promoteInUpNext(it, position())
+            if (finished(position(), duration(), it.markers)) vm.finishedInUpNext(it) else vm.promoteInUpNext(it, position())
             if (homeAfterExit) { vm.menuFor = null; vm.tab = 0 } // what Home shows underneath is the Home tab
             vm.playerExiting = true // Home draws underneath from now on (hidden by the black)
         }

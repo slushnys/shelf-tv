@@ -30,11 +30,14 @@ fun focusAfterRemoval(before: List<String>, gone: String, now: List<String>): St
  * The one answer to "the list under the focus changed": null = nothing to do ([place] is still there, or was never in these
  * rows: the person is somewhere else). Else the tile that takes over: a neighbour in the row, the row's entry when all of it is
  * new, the entry of the row below it, then of the one above, then the screen's default tile.
+ * [finished]: the tile of a title just watched to its end. When it leaves, the first tile of its row takes over: the show's
+ * next episode comes to the front of Up Next, and that is where the person goes on from.
  */
-fun focusAfterChange(before: List<FocusRow>, place: String, now: List<FocusRow>): String? {
+fun focusAfterChange(before: List<FocusRow>, place: String, now: List<FocusRow>, finished: String? = null): String? {
     val at = before.indexOfFirst { place in it.keys }
     if (at < 0 || now.any { place in it.keys }) return null
     val byId = now.associateBy { it.id }
+    if (place == finished) byId[before[at].id]?.keys?.firstOrNull()?.let { return it }
     byId[before[at].id]?.let { row -> (focusAfterRemoval(before[at].keys, place, row.keys) ?: row.entry)?.let { return it } }
     for (i in (at + 1 until before.size) + (at - 1 downTo 0)) byId[before[i].id]?.entry?.let { return it }
     return FocusMemory.DEFAULT

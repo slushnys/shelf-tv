@@ -22,6 +22,16 @@ class FocusRulesTest {
         assertEquals("b", focusAfterChange(before, "c", home(listOf("a", "b"))))
     }
 
+    @Test fun `the card of a title watched to its end hands the focus to the first card, where the next episode comes`() {
+        val before = home(listOf("a", "e5", "b"))
+        val after = home(listOf("e6", "a", "b"))
+        assertEquals("e6", focusAfterChange(before, "e5", after, finished = "e5"))
+        assertEquals("b", focusAfterChange(before, "e5", after)) // marked from the menu: the person stays where they are
+        assertEquals("b", focusAfterChange(before, "e5", after, finished = "a")) // another title's end is not this card's
+        assertNull(focusAfterChange(before, "a", after, finished = "e5")) // the person moved on: nothing is pulled
+        assertEquals("app1", focusAfterChange(home(listOf("e5")), "e5", home(emptyList()), finished = "e5")) // a film, the only card
+    }
+
     @Test fun `the only card of a row hands it to the row below`() {
         assertEquals("app1", focusAfterChange(home(listOf("a")), "a", home(emptyList())))
     }

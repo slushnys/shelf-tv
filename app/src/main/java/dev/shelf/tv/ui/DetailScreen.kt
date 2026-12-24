@@ -91,7 +91,8 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     val seasonFocus = rememberRowFocus(season?.let { s -> "s" + s.ratingKey })
     val episodeFocus = rememberRowFocus()
     // Before the first layout: what the page was left like the last time is not for this one.
-    remember(ratingKey) { if (anew) { page.requestScrollToItem(0); episodeFocus.last.value = null }; ratingKey }
+    // The season row too: it is entered on the season shown (the one with the episode to watch next), not on the pill left last time.
+    remember(ratingKey) { if (anew) { page.requestScrollToItem(0); episodeFocus.last.value = null; seasonFocus.last.value = null }; ratingKey }
 
     LaunchedEffect(ratingKey, vm.dataVersion, vm.serverBack) {
         val version = vm.dataVersion

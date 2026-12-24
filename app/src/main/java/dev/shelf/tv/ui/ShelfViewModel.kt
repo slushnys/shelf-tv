@@ -237,6 +237,21 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         upNextToStart++
     }
 
+    /**
+     * The player was left at the end of [item] (PlayerRules.finished): it is not brought to the front of Up Next, it is about
+     * to leave it. When the refresh takes its card away, the focus goes to the row's first card ([finishedUpNextTile]).
+     */
+    fun finishedInUpNext(item: PlexItem) {
+        if (continueWatching.none { it.ratingKey == item.ratingKey }) return
+        finishedKey = item.ratingKey
+        finishedAt = android.os.SystemClock.uptimeMillis()
+    }
+
+    /** The Up Next title just watched to its end, for the refresh that follows the stop (it comes within seconds). */
+    fun finishedUpNextTile(): String? = finishedKey?.takeIf { android.os.SystemClock.uptimeMillis() - finishedAt < 20_000 }
+    private var finishedKey: String? = null
+    private var finishedAt = 0L
+
     /** Bumped when HOME is pressed with the player on top: it leaves through its own exit, then calls [goHomeFresh]. */
     var playerHomeRequests by androidx.compose.runtime.mutableIntStateOf(0); private set
 

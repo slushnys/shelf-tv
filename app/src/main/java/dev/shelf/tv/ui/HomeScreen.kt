@@ -452,7 +452,7 @@ private fun KeepHomeFocus(vm: ShelfViewModel) {
             vm.recent.forEach { shelf -> add(FocusRow("recent" + shelf.section.key, shelf.items.map { "r" + shelf.section.key + it.ratingKey })) }
         }
     }
-    KeepFocus(vm, rows)
+    KeepFocus(vm, rows) { vm.finishedUpNextTile()?.let { "cw" + it } }
 }
 
 @Composable
