@@ -1080,7 +1080,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 if (changed) dataVersion++
                 // The tile acted on may be gone now; land on the row's first tile, not the top bar.
                 // A Watchlist tile stays where it is (one that leaves hands its focus on by itself, see KeepWatchlistFocus).
-                if (refocusAfterRefresh && screen == Screen.Home && focus.lastKey()?.startsWith("wl:") != true) focus.pending = FocusMemory.DEFAULT
+                if (refocusAfterRefresh && screen == Screen.Home && focus.place()?.startsWith("wl:") != true) focus.pending = FocusMemory.DEFAULT
                 refocusAfterRefresh = false
                 val known = continueWatching + recent.flatMap { it.items } + watchlist.items + watchlist.heldItems
                 if (screen == Screen.Home && known.none { it.ratingKey == spotlight?.ratingKey }) spotlight = null
@@ -1549,6 +1549,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** The trailer on screen with sound; null = none. */
     var trailer by mutableStateOf<TrailerShow?>(null); private set
     private var trailerJob: Job? = null
+    /** The title [openTrailer] is looking up. */
+    private var trailerFor: String? = null
 
     /** The title whose trailer was just watched: its page does not start it muted again, and ignores a first quick OK. */
     var afterTrailer by mutableStateOf<String?>(null)
@@ -1568,13 +1570,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openTrailer(item: PlexItem, fromPage: Boolean) {
-        if (trailerJob?.isActive == true) return
+        if (trailerJob?.isActive == true && trailerFor == item.ratingKey) return
+        trailerJob?.cancel() // another title's, slow to answer: the last press counts
+        trailerFor = item.ratingKey
         val from = screen
-        val tile = focus.lastKey()
+        val tile = focus.place()
         trailerJob = viewModelScope.launch {
             val url = trailerUrl(item)
             // Moved on, or the TV went to sleep, while it was looked up: nothing starts playing by itself later.
-            if (!foreground || screen != from || menuFor != null || focus.lastKey() != tile) return@launch
+            if (!foreground || screen != from || menuFor != null || focus.place() != tile) return@launch
             if (url == null) {
                 // "" is an answer (none there); anything else is none yet.
                 say(if (knownTrailer(item) == "") "Plex has no trailer for ${item.title}" else "The trailer of ${item.title} did not load. Try again.")
@@ -1684,26 +1688,33 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- download ----------------
 
-    private var seasonsJob: Job? = null
+    /** The shows whose seasons are being read. */
+    private val asking = HashSet<String>()
 
     /** Download (or Undo) on a title's page: a movie counts down at once, a show asks which seasons first. */
-    fun download(item: PlexItem) {
+    fun download(item: PlexItem) = download(item, screen, focus.place())
+
+    /** [from] and [tile]: where Download was pressed. The question opens there only; a press that leads nowhere is said. */
+    private fun download(item: PlexItem, from: Screen, tile: String?) {
         val key = item.ratingKey
-        if (watchlist.justPressed(key) || menuFor != null) return
+        // The second half of a double press, also when the first has opened the question already.
+        if (watchlist.justPressed(key) || (menuChoices != null && menuFor?.ratingKey == key)) return
         if (watchlist.isCounting(key) || !item.isShow) return watchlist.press(key)
-        if (seasonsJob?.isActive == true) return
-        val from = screen
-        val tile = focus.lastKey()
-        seasonsJob = viewModelScope.launch {
-            val choices = watchlist.seasonsFor(key) ?: return@launch
-            when {
-                choices.isEmpty() -> say("Every season of ${item.title} is there or already requested")
-                choices.size == 1 -> watchlist.press(key, choices[0].seasons)
-                screen == from && menuFor == null && foreground && focus.lastKey() == tile -> openChoices(
-                    item, choices.map { c -> MenuAction(c.label) { menuFor = null; watchlist.press(key, c.seasons) } },
-                )
-                // Moved on while Seerr was asked: a question about another title would only get in the way.
-                else -> say("Nothing requested yet: choose the seasons of ${item.title} on its page")
+        if (!asking.add(key)) return
+        viewModelScope.launch {
+            try {
+                val choices = watchlist.seasonsFor(key) ?: return@launch
+                when {
+                    choices.isEmpty() -> say("Every season of ${item.title} is there or already requested")
+                    choices.size == 1 -> watchlist.press(key, choices[0].seasons)
+                    screen == from && menuFor == null && foreground && focus.place() == tile -> openChoices(
+                        item, choices.map { c -> MenuAction(c.label) { menuFor = null; watchlist.press(key, c.seasons) } },
+                    )
+                    // Moved on while Seerr was asked: a question about another title would only get in the way.
+                    else -> say("Nothing requested yet: choose the seasons of ${item.title} on its page")
+                }
+            } finally {
+                asking.remove(key)
             }
         }
     }
@@ -1712,6 +1723,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val key = item.ratingKey
         // Not signed in yet: the title's page names the host before anything is sent there.
         if (watchlist.link != SeerrLink.CONNECTED) return details(item)
+        val from = screen
+        val tile = focus.place()
         viewModelScope.launch {
             watchlist.prepare(key)
             val state = watchlist.downloadState(key)
@@ -1728,7 +1741,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 say("${item.title} $why")
                 return@launch
             }
-            download(item)
+            download(item, from, tile)
         }
     }
 

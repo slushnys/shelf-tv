@@ -129,7 +129,7 @@ fun KeepWatchlistFocus(vm: ShelfViewModel) {
     // Worked out while composing: the row drops the tile later, and whatever takes focus then would be remembered instead.
     val was = before[0]
     if (was != null && was != keys) {
-        val last = mem.lastKey(home)
+        val last = mem.place(home)
         if (last != null && last.startsWith("wl:") && last !in keys) {
             val next = focusAfterRemoval(was, last, keys.toHashSet())
             mem.gone(home, last, next)

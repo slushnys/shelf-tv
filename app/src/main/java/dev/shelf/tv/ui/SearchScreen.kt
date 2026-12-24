@@ -161,7 +161,7 @@ fun SearchScreen(vm: ShelfViewModel) {
         val first = found?.firstOrNull() ?: return
         if (!spoken) return
         spoken = false
-        if (mem.lastKey() == "search-mic") mem.pending = "q" + first.ratingKey
+        if (mem.place() == "search-mic") mem.pending = "q" + first.ratingKey
     }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {

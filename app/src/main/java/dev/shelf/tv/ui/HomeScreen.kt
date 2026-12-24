@@ -392,7 +392,7 @@ fun HomeTab(vm: ShelfViewModel) {
 
     // If the focused Up Next card vanished (watched / removed), land on the new first card.
     LaunchedEffect(vm.continueWatching) {
-        val last = mem.lastKey() ?: return@LaunchedEffect
+        val last = mem.place() ?: return@LaunchedEffect
         if (last.startsWith("cw") && vm.continueWatching.none { "cw" + it.ratingKey == last }) {
             mem.pending = FocusMemory.DEFAULT
         }

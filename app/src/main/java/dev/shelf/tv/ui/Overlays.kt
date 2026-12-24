@@ -124,7 +124,7 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
     val settled = rememberSettled(Unit)
     val asks = remember { vm.menuChoices != null }
     // Remember the tile the menu was opened from before focus moves into the menu.
-    val returnTo = remember { vm.focus.lastKey() }
+    val returnTo = remember { vm.focus.place() }
     val openedOn = remember { vm.screen }
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose {

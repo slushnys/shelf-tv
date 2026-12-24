@@ -53,6 +53,16 @@ class FocusMemory {
     fun lastKey(): String? = last[current]
     fun lastKey(screen: String): String? = last[screen]
 
+    /**
+     * The tile the user is on: the last that had focus, but not while focus is on its way back to one. A menu that closes lends
+     * it to the tab bar for a moment, and whatever asks then would take that for the user's place. Null: on its way to the
+     * screen's default tile.
+     */
+    fun place(screen: String = current): String? {
+        val p = pendingKey
+        return if (screen != current || p == null || userMoved()) last[screen] else p.takeIf { it != DEFAULT }
+    }
+
     fun focused(key: String) {
         last[current] = key
         moved.remove("$current|$key")
