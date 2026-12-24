@@ -51,6 +51,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -88,6 +90,9 @@ val TOP_BAR_HEIGHT = 80.dp
 /** Hero text starts this far below the content top; the detail page matches it exactly. */
 val HERO_TOP = 34.dp
 val LIBRARY_HERO_HEIGHT = 228.dp
+
+/** A title's logo in Home's header and on its page: the same on both, so the title does not move between them. */
+val HERO_LOGO_HEIGHT = 104.dp
 
 /** Minimal IMDb mark: the yellow wordmark chip followed by the score. */
 @Composable
@@ -147,25 +152,47 @@ fun HomeTopBar(vm: ShelfViewModel) {
 // ---------------------------------------------------------------- hero
 
 /**
+ * Where a title's logo lies decoded in Coil's memory cache, by URL and the height it was decoded for. A logo that was just on
+ * screen (in Home's header, before the player) is there from the first frame, without its text first.
+ */
+private object DecodedLogos {
+    private val keys = HashMap<String, coil.memory.MemoryCache.Key>()
+
+    fun note(url: String, height: Dp, key: coil.memory.MemoryCache.Key?) { if (key != null) keys["$height $url"] = key }
+
+    /** Null: never decoded at this size, or no longer in memory. */
+    fun find(context: android.content.Context, url: String, height: Dp): androidx.compose.ui.graphics.ImageBitmap? {
+        val key = keys["$height $url"] ?: return null
+        val bitmap = context.imageLoader.memoryCache?.get(key)?.bitmap
+        if (bitmap == null) keys.remove("$height $url")
+        return bitmap?.asImageBitmap()
+    }
+}
+
+/**
  * Title as the show/movie's own logo artwork, falling back to bold text. The text stays until the
- * logo is decoded, then the two cross-fade (never a blank frame). Once a logo URL is known the
- * logo's height is reserved, so nothing below moves when it fades in.
+ * logo is decoded, then the two cross-fade (never a blank frame); a logo already in memory is there at once. Once a logo
+ * URL is known the logo's height is reserved, so nothing below moves when it fades in.
  */
 @Composable
 fun TitleArt(text: String, logoUrl: String?, fontSize: androidx.compose.ui.unit.TextUnit, logoHeight: Dp, maxWidth: Dp = 480.dp) {
+    val context = LocalContext.current
+    val held = remember(logoUrl) { logoUrl?.let { DecodedLogos.find(context, it, logoHeight) } }
     var failed by remember(logoUrl) { mutableStateOf(false) }
-    var ready by remember(logoUrl) { mutableStateOf(false) }
+    var ready by remember(logoUrl) { mutableStateOf(held != null) }
     val hasLogo = logoUrl != null && !failed
-    val logoShown by animateFloatAsState(if (hasLogo && ready) 1f else 0f, tween(220, easing = Glide), label = "titleLogo")
+    // Read in the layers only: a fade recomposes nothing but the moment the text is no longer needed.
+    val logoShown = animateFloatAsState(if (hasLogo && ready) 1f else 0f, tween(220, easing = Glide), label = "titleLogo")
+    val textNeeded by remember { derivedStateOf { logoShown.value < 1f } }
     Box(
         if (hasLogo) Modifier.heightIn(min = logoHeight) else Modifier,
         contentAlignment = Alignment.BottomStart,
     ) {
-        if (logoShown < 1f) {
+        if (textNeeded) {
             Text(
                 text,
                 modifier = Modifier.graphicsLayer {
-                    alpha = 1f - logoShown
+                    alpha = 1f - logoShown.value
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 },
                 color = Tok.Text,
@@ -177,19 +204,27 @@ fun TitleArt(text: String, logoUrl: String?, fontSize: androidx.compose.ui.unit.
             )
         }
         if (hasLogo) {
-            coil.compose.AsyncImage(
+            val art = Modifier
+                .height(logoHeight)
+                .widthIn(max = maxWidth)
+                .graphicsLayer {
+                    alpha = logoShown.value
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                }
+            if (held != null) androidx.compose.foundation.Image(
+                bitmap = held,
+                contentDescription = text,
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                alignment = Alignment.BottomStart,
+                modifier = art,
+            )
+            else coil.compose.AsyncImage(
                 model = logoUrl,
                 contentDescription = text,
                 contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                 alignment = Alignment.BottomStart,
-                modifier = Modifier
-                    .height(logoHeight)
-                    .widthIn(max = maxWidth)
-                    .graphicsLayer {
-                        alpha = logoShown
-                        compositingStrategy = CompositingStrategy.ModulateAlpha
-                    },
-                onSuccess = { ready = true },
+                modifier = art,
+                onSuccess = { DecodedLogos.note(logoUrl, logoHeight, it.result.memoryCacheKey); ready = true },
                 onError = { failed = true },
             )
         }
@@ -277,7 +312,7 @@ fun Hero(
                     Text(kicker.uppercase(), color = Tok.Text3, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Spacer(Modifier.height(8.dp))
                 }
-                Box(stagger(0)) { TitleArt(it.headline, logo(it), 44.sp, logoHeight = 104.dp) }
+                Box(stagger(0)) { TitleArt(it.headline, logo(it), 44.sp, logoHeight = HERO_LOGO_HEIGHT) }
                 if (it.isEpisode) {
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -351,10 +386,12 @@ private fun LazyGridItemScope.motion(added: AddedKeys, key: Any): Modifier =
 private class ImagePrefetcher(private val context: android.content.Context) {
     private val done = HashSet<String>()
 
-    suspend fun warm(url: String?, w: Int, h: Int, scale: Scale = Scale.FILL) {
-        if (url == null || w <= 0 || h <= 0 || !done.add(url)) return
-        try {
-            context.imageLoader.execute(ImageRequest.Builder(context).data(url).size(w, h).scale(scale).build())
+    /** Where it lies decoded; null: nothing was loaded (done before, or it failed). */
+    suspend fun warm(url: String?, w: Int, h: Int, scale: Scale = Scale.FILL): coil.memory.MemoryCache.Key? {
+        if (url == null || w <= 0 || h <= 0 || !done.add(url)) return null
+        return try {
+            val result = context.imageLoader.execute(ImageRequest.Builder(context).data(url).size(w, h).scale(scale).build())
+            (result as? coil.request.SuccessResult)?.memoryCacheKey
         } catch (e: kotlinx.coroutines.CancellationException) {
             done.remove(url); throw e
         }
@@ -452,9 +489,9 @@ fun HomeTab(vm: ShelfViewModel) {
         vm.prefetchTitleMeta(titles)
         // Once a logo URL is known, fetch the image at the size the hero will lay it out at.
         val w = with(density) { 480.dp.roundToPx() }
-        val h = with(density) { 104.dp.roundToPx() }
+        val h = with(density) { HERO_LOGO_HEIGHT.roundToPx() }
         snapshotFlow { titles.mapNotNull { vm.logoIfKnown(it) }.distinct() }.collect { urls ->
-            for (url in urls) prefetch.warm(url, w, h, Scale.FIT)
+            for (url in urls) DecodedLogos.note(url, HERO_LOGO_HEIGHT, prefetch.warm(url, w, h, Scale.FIT))
         }
     }
 

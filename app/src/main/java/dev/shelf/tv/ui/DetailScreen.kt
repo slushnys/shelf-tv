@@ -355,7 +355,7 @@ internal fun TitleHeader(
 ) {
     Column(Modifier.padding(start = Tok.Edge, top = TOP_BAR_HEIGHT + HERO_TOP, end = Tok.Edge).width(width)) {
         Column(Modifier.width(640.dp)) {
-            TitleArt(item.title, vm.logo(item), 44.sp, logoHeight = 104.dp)
+            TitleArt(item.title, vm.logo(item), 44.sp, logoHeight = HERO_LOGO_HEIGHT)
             Spacer(Modifier.height(8.dp))
             Box(rise(0)) { MetaRow(vm.imdb(item), metaLine(item)) }
             if (badges.isNotEmpty()) {
