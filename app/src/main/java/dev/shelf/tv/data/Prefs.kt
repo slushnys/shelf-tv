@@ -133,6 +133,31 @@ class Prefs(private val sp: SharedPreferences) {
         get() = sp.getBoolean("jf_plex_surround_opt_in", false)
         set(v) = sp.edit().putBoolean("jf_plex_surround_opt_in", v).apply()
 
+    /** The Plex Watchlist as a row on Home (shown only with a Plex sign-in). */
+    var watchlistOnHome: Boolean
+        get() = sp.getBoolean("watchlist_on_home", true)
+        set(v) = sp.edit().putBoolean("watchlist_on_home", v).apply()
+
+    /**
+     * The sign-in at Seerr: its address and session cookie, written together and only here, so the cookie only ever goes to
+     * the address that gave it. Cleared with the Plex account it was made with.
+     */
+    var seerrSession: dev.shelf.tv.seerr.SeerrSession?
+        get() {
+            val base = sp.getString(KEY_SEERR_URL, null) ?: return null
+            val cookie = sp.getString(KEY_SEERR_COOKIE, null) ?: return null
+            return dev.shelf.tv.seerr.SeerrSession(base, cookie, sp.getInt(KEY_SEERR_USER, 0), sp.getString(KEY_SEERR_NAME, null).orEmpty())
+        }
+        set(v) = sp.edit().apply {
+            if (v == null) remove(KEY_SEERR_URL).remove(KEY_SEERR_COOKIE).remove(KEY_SEERR_USER).remove(KEY_SEERR_NAME)
+            else putString(KEY_SEERR_URL, v.base).putString(KEY_SEERR_COOKIE, v.cookie).putInt(KEY_SEERR_USER, v.userId).putString(KEY_SEERR_NAME, v.userName)
+        }.apply()
+
+    /** The Seerr address last typed, for its screen. */
+    var seerrAddress: String?
+        get() = sp.getString("seerr_address", null)
+        set(v) = sp.edit().putString("seerr_address", v).apply()
+
     /** Small network/buffer readout in the player. */
     var playbackStats: Boolean
         get() = sp.getBoolean("playback_stats", true)
@@ -181,6 +206,10 @@ class Prefs(private val sp: SharedPreferences) {
         const val KEY_SERVER = "plex_server"
         const val KEY_SKIPPED = "plex_skipped"
         const val KEY_PINNED = "pinned_apps"
+        const val KEY_SEERR_URL = "seerr_url"
+        const val KEY_SEERR_COOKIE = "seerr_cookie"
+        const val KEY_SEERR_USER = "seerr_user_id"
+        const val KEY_SEERR_NAME = "seerr_user_name"
     }
 }
 

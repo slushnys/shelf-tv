@@ -1,0 +1,286 @@
+package dev.shelf.tv.ui
+
+import android.content.SharedPreferences
+import dev.shelf.tv.BuildConfig
+import dev.shelf.tv.data.Prefs
+import dev.shelf.tv.data.WatchlistCache
+import dev.shelf.tv.plex.PlexClient
+import dev.shelf.tv.plex.PlexCloud
+import dev.shelf.tv.plex.PlexServer
+import dev.shelf.tv.seerr.SeerrClient
+import dev.shelf.tv.seerr.SeerrSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** SharedPreferences in memory: enough of it for Prefs. */
+private class StorePrefs : SharedPreferences {
+    val map = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    override fun getAll(): MutableMap<String, *> = map
+    override fun getString(key: String, defValue: String?): String? = map[key] as? String ?: defValue
+    override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+    override fun getInt(key: String, defValue: Int): Int = map[key] as? Int ?: defValue
+    override fun getLong(key: String, defValue: Long): Long = map[key] as? Long ?: defValue
+    override fun getFloat(key: String, defValue: Float): Float = map[key] as? Float ?: defValue
+    override fun getBoolean(key: String, defValue: Boolean): Boolean = map[key] as? Boolean ?: defValue
+    override fun contains(key: String): Boolean = map.containsKey(key)
+    override fun registerOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+    override fun unregisterOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+    override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+        val puts = HashMap<String, Any?>(); val removes = HashSet<String>()
+        override fun putString(key: String, value: String?) = apply { puts[key] = value }
+        override fun putStringSet(key: String, values: MutableSet<String>?) = apply { puts[key] = values }
+        override fun putInt(key: String, value: Int) = apply { puts[key] = value }
+        override fun putLong(key: String, value: Long) = apply { puts[key] = value }
+        override fun putFloat(key: String, value: Float) = apply { puts[key] = value }
+        override fun putBoolean(key: String, value: Boolean) = apply { puts[key] = value }
+        override fun remove(key: String) = apply { removes += key }
+        override fun clear() = apply { removes += map.keys }
+        override fun commit(): Boolean { apply(); return true }
+        override fun apply() { removes.forEach { k -> map.remove(k) }; puts.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v } }
+    }
+}
+
+private const val TOKEN = "ACCOUNT-TOKEN"
+
+/** The store against a pretend plex.tv, media server and Seerr: the promises on the whole of it, not only its rules. */
+class WatchlistStoreTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Volatile private var onList = listOf("a", "b")
+    @Volatile private var listFails = 0
+    @Volatile private var writeFails = false
+    @Volatile private var libraryFails = false
+    @Volatile private var inLibrary = setOf<String>()
+    @Volatile private var requestReply = Reply(201, """{"id":1,"status":2}""")
+
+    private lateinit var fake: FakeHttp
+    private val prefs = Prefs(StorePrefs())
+    private val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    private fun title(id: String) =
+        """{"ratingKey":"$id","guid":"plex://movie/$id","type":"movie","title":"Film $id","year":2024,"Guid":[{"id":"tmdb://${id.first().code}"}]}"""
+
+    private fun answer(r: Asked): Reply {
+        val path = r.path
+        return when {
+            path.startsWith("/library/sections/watchlist/all") ->
+                if (listFails != 0) Reply(listFails)
+                else Reply(body = """{"MediaContainer":{"totalSize":${onList.size},"Metadata":[${onList.joinToString(",") { title(it) }}]}}""")
+            path.startsWith("/actions/") -> if (writeFails) Reply(500) else {
+                val id = path.substringAfter("ratingKey=")
+                onList = if ("addToWatchlist" in path) listOf(id) + (onList - id) else onList - id
+                Reply()
+            }
+            path.startsWith("/library/metadata/") -> Reply(body = """{"MediaContainer":{"Metadata":[${title(path.substringAfter("metadata/").substringBefore('?'))}]}}""")
+            path.startsWith("/library/all") -> if (libraryFails) Reply(500) else Reply(
+                body = """{"MediaContainer":{"Metadata":[${inLibrary.joinToString(",") { """{"ratingKey":"9$it","guid":"plex://movie/$it","type":"movie","title":"Film $it"}""" }}]}}""",
+            )
+            path == "/api/v1/status" -> Reply(body = """{"version":"3.5.2"}""")
+            path == "/api/v1/settings/public" -> Reply(body = """{"mediaServerType":1}""")
+            path == "/api/v1/auth/plex" -> Reply(body = """{"id":1,"displayName":"me"}""", headers = listOf("Set-Cookie" to "connect.sid=fresh; Path=/"))
+            path == "/api/v1/request" -> requestReply
+            path.startsWith("/api/v1/media") -> Reply(body = """{"results":[]}""")
+            path.startsWith("/api/v1/movie/") -> Reply(body = "{}")
+            path.startsWith("/api/v1/user/") -> Reply(body = """{"watchlistSyncMovies":false,"watchlistSyncTv":false}""")
+            path.startsWith("/api/v1/service/") -> Reply(body = "[]")
+            else -> Reply(404)
+        }
+    }
+
+    @Before fun start() {
+        assumeTrue(BuildConfig.DEBUG) // the pretend plex.tv needs the debug hook
+        fake = FakeHttp(::answer)
+        PlexCloud.debugUse(fake.base)
+        prefs.plexToken = TOKEN
+    }
+
+    @After fun stop() {
+        PlexCloud.debugUse(null)
+        if (::fake.isInitialized) fake.close()
+    }
+
+    private class World(val store: WatchlistStore, val scope: CoroutineScope)
+
+    private fun kotlinx.coroutines.CoroutineScope.world(countdownMs: Long = 100, server: Boolean = true): World {
+        val scope = CoroutineScope(coroutineContext + Job())
+        val plex = PlexClient("test")
+        val store = WatchlistStore(
+            scope, prefs, plex, SeerrClient(), WatchlistCache(folder.root),
+            server = { if (server) PlexServer("srv", "Home", fake.base, "server-token") else null },
+            client = { plex },
+            onScreen = { false },
+            say = { said += it },
+            now = { System.nanoTime() / 1_000_000 },
+            countdownMs = countdownMs,
+        )
+        return World(store, scope)
+    }
+
+    private suspend fun until(what: String, condition: () -> Boolean) {
+        repeat(600) {
+            if (condition()) return
+            delay(10)
+        }
+        throw AssertionError("never: $what")
+    }
+
+    private fun requests() = fake.asked.filter { it.path == "/api/v1/request" }
+    private fun keys(store: WatchlistStore) = store.items.map { it.ratingKey }
+
+    private fun test(countdownMs: Long = 100, seerr: Boolean = true, block: suspend CoroutineScope.(World) -> Unit) = runBlocking {
+        if (seerr) prefs.seerrSession = SeerrSession(fake.base, "connect.sid=old", 1, "me")
+        val w = world(countdownMs)
+        try {
+            block(w)
+        } finally {
+            w.scope.cancel()
+        }
+    }
+
+    private suspend fun loaded(store: WatchlistStore) {
+        store.refresh(force = true)
+        until("list and library answer") {
+            keys(store) == onList.map { "pd:$it" } && onList.all { store.downloadState("pd:$it") != DownloadState.Checking || store.session != null }
+        }
+        until("library asked") { fake.asked.any { it.path.startsWith("/library/all") } }
+        delay(100)
+        // What a title's page does before Download can be pressed.
+        onList.forEach { store.readStatus("pd:$it") }
+    }
+
+    @Test fun aFailedReadNeverEmptiesTheList() = test { w ->
+        loaded(w.store)
+        listFails = 500
+        w.store.refresh(force = true)
+        until("failed") { w.store.unreachable }
+        assertEquals(listOf("pd:a", "pd:b"), keys(w.store))
+        listFails = 401
+        w.store.refresh(force = true)
+        until("refused") { w.store.signInAgain }
+        assertEquals(listOf("pd:a", "pd:b"), keys(w.store))
+        assertEquals(TOKEN, prefs.plexToken)
+    }
+
+    @Test fun aRefusedChangeIsTakenBackAndSaid() = test { w ->
+        loaded(w.store)
+        writeFails = true
+        w.store.setListed(w.store.title("pd:a")!!, false)
+        assertEquals(listOf("pd:b"), keys(w.store)) // shown at once
+        until("taken back") { keys(w.store) == listOf("pd:a", "pd:b") }
+        assertTrue(said.single(), said.single().startsWith("Plex did not remove Film a"))
+    }
+
+    @Test fun removingAndAddingAreWrittenToPlex() = test { w ->
+        loaded(w.store)
+        val a = w.store.title("pd:a")!!
+        w.store.setListed(a, false)
+        until("written") { onList == listOf("b") }
+        assertEquals(listOf("pd:b"), keys(w.store))
+        w.store.setListed(a, true)
+        until("written back") { onList == listOf("a", "b") }
+        assertEquals(listOf("pd:a", "pd:b"), keys(w.store))
+        assertTrue(said.isEmpty())
+        assertTrue("adding never downloads", requests().isEmpty())
+    }
+
+    @Test fun downloadSendsOneRequestEvenAfterTheUserLeft() = test { w ->
+        loaded(w.store)
+        w.store.press("pd:a")
+        assertEquals(DownloadState.Counting(1), w.store.downloadState("pd:a"))
+        w.store.press("pd:a") // the same press twice
+        until("sent") { w.store.downloadState("pd:a") == DownloadState.Requested }
+        w.store.press("pd:a")
+        delay(300)
+        assertEquals(1, requests().size)
+        assertTrue(requests().single().body.contains(""""mediaType":"movie""""))
+    }
+
+    @Test fun undoSendsNothing() = test(countdownMs = 1500) { w ->
+        loaded(w.store)
+        w.store.press("pd:a")
+        delay(100)
+        w.store.press("pd:a") // within 700 ms: ignored
+        assertTrue(w.store.isCounting("pd:a"))
+        delay(700)
+        w.store.press("pd:a")
+        assertFalse(w.store.isCounting("pd:a"))
+        delay(1200)
+        assertTrue(requests().isEmpty())
+    }
+
+    @Test fun aRefusedRequestIsSaidInWords() = test { w ->
+        loaded(w.store)
+        requestReply = Reply(403, """{"message":"Movie quota exceeded."}""")
+        w.store.press("pd:a")
+        until("failed") { w.store.downloadState("pd:a") is DownloadState.Failed }
+        assertTrue((w.store.downloadState("pd:a") as DownloadState.Failed).message.endsWith("Movie quota exceeded."))
+        assertTrue(said.single().startsWith("Film a: "))
+        // A 403 is also an expired sign-in: signed in once more and tried once more, then reported.
+        assertEquals(2, requests().size)
+        assertEquals("connect.sid=fresh", requests().last().headers["cookie"])
+    }
+
+    @Test fun aTitleInTheLibraryIsNeverOfferedAndNoAnswerIsNotNo() = test { w ->
+        libraryFails = true
+        w.store.refresh(force = true)
+        until("asked") { w.store.matchFailed }
+        assertEquals(DownloadState.Checking, w.store.downloadState("pd:a"))
+        libraryFails = false
+        inLibrary = setOf("a")
+        w.store.match()
+        until("held") { w.store.downloadState("pd:a") == DownloadState.InLibrary }
+        assertEquals("9a", w.store.heldItem("pd:a")?.ratingKey)
+        assertNull(w.store.heldItem("pd:b"))
+    }
+
+    @Test fun theHoldOkDownloadReadsWhatAPageWouldFirst() = test { w ->
+        w.store.refresh(force = true)
+        until("list") { keys(w.store) == listOf("pd:a", "pd:b") }
+        assertTrue(w.store.mayDownload("pd:a"))
+        w.store.prepare("pd:a")
+        assertEquals(DownloadState.CanAsk, w.store.downloadState("pd:a"))
+        inLibrary = setOf("b")
+        w.store.match()
+        until("held") { w.store.downloadState("pd:b") == DownloadState.InLibrary }
+        assertFalse(w.store.mayDownload("pd:b"))
+        w.store.press("pd:b")
+        assertFalse(w.store.isCounting("pd:b"))
+    }
+
+    @Test fun noTokenGoesToSeerrWithoutAPress() = test(seerr = false) { w ->
+        loaded(w.store)
+        w.store.lookUp("pd:a")
+        delay(300)
+        assertTrue(fake.asked.none { it.path == "/api/v1/auth/plex" })
+        assertEquals(SeerrLink.NONE, w.store.link) // a loopback host is not probed
+    }
+
+    @Test fun signingOutDropsTheListTheFileTheSeerrSignInAndWhatWasPending() = test(countdownMs = 800) { w ->
+        loaded(w.store)
+        until("saved") { java.io.File(folder.root, "watchlist.json").exists() }
+        w.store.press("pd:a")
+        prefs.signOut()
+        w.store.reset()
+        delay(1200)
+        assertTrue(requests().isEmpty())
+        assertTrue(w.store.items.isEmpty())
+        assertFalse(w.store.visible)
+        assertFalse(w.store.loaded)
+        assertNull(w.store.session)
+        assertNull(prefs.seerrSession)
+        assertFalse(java.io.File(folder.root, "watchlist.json").exists())
+    }
+}

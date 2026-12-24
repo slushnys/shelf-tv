@@ -1,0 +1,292 @@
+package dev.shelf.tv.ui
+
+import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.seerr.SeerrDownload
+import dev.shelf.tv.seerr.SeerrMediaInfo
+import dev.shelf.tv.seerr.SeerrQuality
+import dev.shelf.tv.seerr.SeerrSeason
+import dev.shelf.tv.seerr.SeerrVideo
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
+
+// The Watchlist's decisions, kept pure so they are unit tested; WatchlistStore holds the state they are made from.
+
+// ---------------------------------------------------------------- the list and what was just changed on it
+
+/**
+ * A change made on the TV that the last read may not show yet: [item] put on the list ([on]) or taken off. [seq] orders
+ * them; [landedAt] is when Plex took it (null: still on its way); [fallback] the change before it that had landed.
+ */
+data class ListIntent(val item: PlexItem, val on: Boolean, val seq: Long, val landedAt: Long? = null, val fallback: ListIntent? = null)
+
+/** A read that started this long after a write landed is the truth, whatever it says. */
+const val INTENT_SETTLE_MS = 3_000L
+
+/** The list shown: the last read one with the changes on top of it, added titles in front (newest first), removed ones gone. */
+fun applyIntents(read: List<PlexItem>, intents: Collection<ListIntent>): List<PlexItem> {
+    if (intents.isEmpty()) return read
+    val changed = intents.mapTo(HashSet()) { it.item.ratingKey }
+    val added = intents.filter { it.on }.sortedByDescending { it.seq }.map { it.item }
+    return added + read.filter { it.ratingKey !in changed }
+}
+
+/** The intents still needed after a read of [read] keys that started at [readStartedAt]; one not landed yet always is. */
+fun settleIntents(intents: Map<String, ListIntent>, read: Set<String>, readStartedAt: Long): Map<String, ListIntent> =
+    intents.filter { (key, intent) ->
+        val landed = intent.landedAt ?: return@filter true
+        (key in read) != intent.on && readStartedAt < landed + INTENT_SETTLE_MS
+    }
+
+// ---------------------------------------------------------------- download
+
+/** How Shelf stands with Seerr: none, found but not signed in, signed in. */
+enum class SeerrLink { NONE, FOUND, CONNECTED }
+
+/** Seerr was asked about a title; [info] null = it was never requested. */
+data class MediaAnswer(val info: SeerrMediaInfo?)
+
+/** What a title's page and tile say about having or getting it. */
+sealed interface DownloadState {
+    data object Checking : DownloadState
+    data object InLibrary : DownloadState
+    data object NoSeerr : DownloadState
+    data object CanAsk : DownloadState
+    data class Counting(val secondsLeft: Int) : DownloadState
+    data object Sending : DownloadState
+    data object WaitingForApproval : DownloadState
+    data object Requested : DownloadState
+    data class Downloading(val percent: Int, val minutesLeft: Int?) : DownloadState
+    /** Seerr has it, this server does not list it yet. */
+    data object Downloaded : DownloadState
+    data object Blocked : DownloadState
+    data object NotFindable : DownloadState
+    data class Failed(val message: String) : DownloadState
+}
+
+/**
+ * The one place that decides it. [held]: the library of the server in use has it (null: it could not say, which is never
+ * "no"). [detailed]: the title's full details were read (without them a missing tmdb id means nothing yet). A title in the
+ * library wins over everything; a countdown or a request on its way over what Seerr last said.
+ */
+fun downloadState(
+    held: Boolean?,
+    detailed: Boolean,
+    tmdb: Int?,
+    countdown: Int?,
+    sending: Boolean,
+    failed: String?,
+    link: SeerrLink,
+    media: MediaAnswer?,
+    moreSeasons: Boolean,
+): DownloadState {
+    if (held == true) return DownloadState.InLibrary
+    if (countdown != null) return DownloadState.Counting(countdown)
+    if (sending) return DownloadState.Sending
+    val told = media?.let { seerrState(it.info, moreSeasons) }
+    // On its way or there already: that stays true whatever else went wrong since.
+    val underWay = told?.takeIf { it != DownloadState.CanAsk && it !is DownloadState.Failed }
+    // What Seerr knows about such a title is still told; only the offer to ask for it waits for the library.
+    if (held == null) return underWay ?: DownloadState.Checking
+    if (tmdb == null) return if (detailed) DownloadState.NotFindable else DownloadState.Checking
+    if (link == SeerrLink.NONE) return DownloadState.NoSeerr
+    if (failed != null) return underWay ?: DownloadState.Failed(failed)
+    if (link == SeerrLink.FOUND) return DownloadState.CanAsk
+    return told ?: DownloadState.Checking
+}
+
+private const val REQUEST_PENDING = 1
+private const val REQUEST_APPROVED = 2
+private const val REQUEST_DECLINED = 3
+private const val REQUEST_FAILED = 4
+
+/** Seerr's view of a title ([info] null: never requested); [moreSeasons]: a show has seasons still to ask for. */
+fun seerrState(info: SeerrMediaInfo?, moreSeasons: Boolean): DownloadState {
+    if (info == null) return DownloadState.CanAsk
+    if (info.status == 6) return DownloadState.Blocked
+    if (info.status == 5) return DownloadState.Downloaded
+    if (info.downloadStatus.isNotEmpty()) return downloadProgress(info.downloadStatus)
+    val asked = info.requests.map { it.status }
+    return when (info.status) {
+        2 -> DownloadState.WaitingForApproval
+        3 -> when {
+            asked.isNotEmpty() && asked.all { it == REQUEST_FAILED } -> DownloadState.Failed("Seerr could not hand this over. Look at the request in Seerr.")
+            REQUEST_PENDING in asked && REQUEST_APPROVED !in asked -> DownloadState.WaitingForApproval
+            else -> DownloadState.Requested
+        }
+        // Some of a show is there: a request still open is told before more seasons are offered.
+        4 -> when {
+            REQUEST_PENDING in asked -> DownloadState.WaitingForApproval
+            REQUEST_APPROVED in asked -> DownloadState.Requested
+            moreSeasons -> DownloadState.CanAsk
+            else -> DownloadState.Downloaded
+        }
+        // Unknown or deleted: the last request says what happens.
+        else -> when (asked.lastOrNull()) {
+            REQUEST_PENDING -> DownloadState.WaitingForApproval
+            REQUEST_APPROVED -> DownloadState.Requested
+            REQUEST_DECLINED -> DownloadState.Failed("Seerr declined the last request for this.")
+            REQUEST_FAILED -> DownloadState.Failed("Seerr could not hand this over. Look at the request in Seerr.")
+            else -> DownloadState.CanAsk
+        }
+    }
+}
+
+/** On its way: something to keep asking Seerr about. */
+fun inFlight(info: SeerrMediaInfo?): Boolean = when (seerrState(info, moreSeasons = false)) {
+    DownloadState.WaitingForApproval, DownloadState.Requested -> true
+    is DownloadState.Downloading -> true
+    else -> false
+}
+
+/** Seconds in a "00:12:34" or "1.02:03:04" time left; null when it says nothing. */
+fun timeLeftSeconds(text: String?): Long? {
+    val parts = text?.split(':') ?: return null
+    if (parts.size != 3) return null
+    val days = if ('.' in parts[0]) parts[0].substringBefore('.').toLongOrNull() ?: return null else 0L
+    val hours = parts[0].substringAfter('.').toLongOrNull() ?: return null
+    val minutes = parts[1].toLongOrNull() ?: return null
+    val seconds = parts[2].substringBefore('.').toLongOrNull() ?: return null
+    return days * 86_400 + hours * 3_600 + minutes * 60 + seconds
+}
+
+/** All of a title's downloads as one: the share that has arrived, and the longest time left among them. */
+fun downloadProgress(downloads: List<SeerrDownload>): DownloadState.Downloading {
+    val size = downloads.sumOf { it.size ?: 0.0 }
+    val left = downloads.sumOf { it.sizeLeft ?: 0.0 }
+    val percent = if (size > 0) ((size - left) / size * 100).toInt().coerceIn(0, 100) else 0
+    val seconds = downloads.mapNotNull { timeLeftSeconds(it.timeLeft) }.maxOrNull()?.takeIf { it > 0 }
+    return DownloadState.Downloading(percent, seconds?.let { ((it + 59) / 60).toInt() })
+}
+
+/** The Download button's words; null: no button (the status line says why). */
+fun downloadLabel(state: DownloadState, show: Boolean): String? = when (state) {
+    DownloadState.InLibrary -> if (show) "Open Show" else "Play"
+    DownloadState.NoSeerr, DownloadState.NotFindable, DownloadState.Blocked -> null
+    DownloadState.Checking -> "Checking"
+    DownloadState.CanAsk, is DownloadState.Failed -> "Download"
+    is DownloadState.Counting -> "Undo"
+    DownloadState.Sending -> "Requesting"
+    DownloadState.WaitingForApproval, DownloadState.Requested -> "Requested"
+    is DownloadState.Downloading -> "Downloading ${state.percent}%"
+    DownloadState.Downloaded -> "Downloaded"
+}
+
+/** A press on the button does something in these states. */
+fun downloadPressable(state: DownloadState): Boolean =
+    state == DownloadState.InLibrary || state == DownloadState.CanAsk || state is DownloadState.Failed || state is DownloadState.Counting
+
+const val AUTO_REQUEST_LINE = "Seerr downloads everything on the Watchlist by itself. Change that in Settings."
+
+/** The one line under the buttons. */
+fun statusLine(
+    state: DownloadState,
+    link: SeerrLink,
+    host: String,
+    quality: SeerrQuality?,
+    autoRequest: Boolean,
+    onList: Boolean,
+    server: String,
+    libraryFailed: Boolean,
+): String = when (state) {
+    DownloadState.CanAsk -> when {
+        autoRequest && !onList -> AUTO_REQUEST_LINE
+        link == SeerrLink.FOUND -> "Downloads go through Seerr at $host. The first one signs in there with your Plex account."
+        quality != null -> "Quality: ${quality.profile}" + (quality.freeBytes?.let { " - ${it / (1L shl 30)} GB free" } ?: "")
+        else -> ""
+    }
+    is DownloadState.Counting -> "Downloading starts in ${state.secondsLeft} " + (if (state.secondsLeft == 1) "second." else "seconds.")
+    DownloadState.Sending -> "Asking Seerr."
+    DownloadState.WaitingForApproval -> "Waiting for someone to approve it in Seerr."
+    DownloadState.Requested -> "Seerr is looking for a copy. It shows up here when it has downloaded."
+    is DownloadState.Downloading -> state.minutesLeft?.let { "${formatMinutes(it)} left" } ?: ""
+    DownloadState.Downloaded -> "Downloaded. $server has not added it yet."
+    DownloadState.NoSeerr -> "To download from here, connect Seerr in Settings."
+    DownloadState.NotFindable -> "Seerr has no id for this title, so it cannot be requested from here."
+    DownloadState.Blocked -> "Seerr has this title on its blocklist."
+    is DownloadState.Failed -> state.message
+    DownloadState.Checking -> if (libraryFailed) "$server did not answer, so Download waits." else ""
+    DownloadState.InLibrary -> ""
+}
+
+/** The mark at a Watchlist tile's corner; null: none of its own (a held title shows the library's marks). */
+fun tileBadge(held: PlexItem?, state: DownloadState): String? = when {
+    held != null -> if (held.isMovie && !held.watched && (held.viewOffset ?: 0L) == 0L) "Ready" else null
+    state is DownloadState.Downloading -> "${state.percent}%"
+    state == DownloadState.Requested || state == DownloadState.WaitingForApproval || state == DownloadState.Sending -> "Requested"
+    else -> null
+}
+
+// ---------------------------------------------------------------- seasons
+
+data class SeasonChoice(val label: String, val seasons: List<Int>)
+
+/** A show's numbered seasons with episodes (specials never count). */
+private fun numbered(seasons: List<SeerrSeason>): List<Int> {
+    val all = seasons.filter { it.seasonNumber > 0 }
+    return all.filter { it.episodeCount > 0 }.ifEmpty { all }.map { it.seasonNumber }.distinct().sorted()
+}
+
+/** The seasons not there and not asked for yet. */
+fun openSeasons(seasons: List<SeerrSeason>, info: SeerrMediaInfo?): List<Int> {
+    val taken = HashSet<Int>()
+    info?.seasons?.filter { it.status in 2..5 }?.forEach { taken += it.seasonNumber }
+    info?.requests?.filter { it.status == REQUEST_PENDING || it.status == REQUEST_APPROVED }
+        ?.forEach { r -> r.seasons.forEach { taken += it.seasonNumber } }
+    return numbered(seasons).filter { it !in taken }
+}
+
+/** What Download asks about a show: empty = nothing left, one = no question. */
+fun seasonChoices(seasons: List<SeerrSeason>, info: SeerrMediaInfo?): List<SeasonChoice> {
+    val all = numbered(seasons)
+    val left = openSeasons(seasons, info)
+    if (left.isEmpty()) return emptyList()
+    if (left.size == 1) return listOf(SeasonChoice("Season ${left[0]}", left))
+    val latest = left.last()
+    return listOf(
+        SeasonChoice("Season ${left.first()}", listOf(left.first())),
+        SeasonChoice("Season $latest" + if (latest == all.last()) " (latest)" else "", listOf(latest)),
+        SeasonChoice(if (left.size == all.size) "All ${left.size} Seasons" else "All ${left.size} Remaining Seasons", left),
+    )
+}
+
+// ---------------------------------------------------------------- small ones
+
+/** "Out 18 December 2026" for a release date after [today]; null otherwise. */
+fun releaseLine(date: String?, today: LocalDate): String? {
+    val day = date?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() } ?: return null
+    return if (day.isAfter(today)) "Out " + day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.US)) else null
+}
+
+/** The first YouTube trailer among Seerr's related videos; only a YouTube address is ever opened. */
+fun youtubeTrailerOf(videos: List<SeerrVideo>): String? = videos.firstOrNull {
+    it.site.equals("YouTube", ignoreCase = true) && it.type.equals("Trailer", ignoreCase = true) &&
+        it.url?.matches(Regex("https://((www|m)\\.)?(youtube\\.com|youtu\\.be)/.+")) == true
+}?.url
+
+const val FIND_TILE = "wl-find"
+
+/** A Watchlist tile's focus key. */
+fun watchlistTile(key: String): String = "wl:$key"
+
+/** Where focus goes when the tile [gone] leaves the row: the next one still there, else the one before, else "Find a Movie". */
+fun focusAfterRemoval(before: List<String>, gone: String, now: Set<String>): String {
+    val at = before.indexOf(gone)
+    if (at >= 0) {
+        for (i in at + 1 until before.size) if (before[i] in now) return before[i]
+        for (i in at - 1 downTo 0) if (before[i] in now) return before[i]
+    }
+    return FIND_TILE
+}
+
+private fun plain(title: String): String =
+    java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFD).lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+/** The online results [library]'s own do not already have: not the same guid, nor type, title and year give or take one. */
+fun catalogNotInLibrary(library: List<PlexItem>, catalog: List<PlexItem>): List<PlexItem> = catalog.filterNot { c ->
+    library.any { l ->
+        (c.guid != null && l.guid == c.guid) ||
+            (l.type == c.type && plain(l.title) == plain(c.title) && l.year != null && c.year != null && abs(l.year - c.year) <= 1)
+    }
+}
