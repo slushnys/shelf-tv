@@ -39,7 +39,11 @@ private val overlayScrim = Brush.verticalGradient(listOf(Color.Transparent, Colo
 /** The keys and the few words over a trailer; the picture itself is the backdrop's player, brought to the front. */
 @Composable
 fun TrailerScreen(vm: ShelfViewModel) {
-    val show = vm.trailer ?: return
+    // The last one stays while the screen leaves: with it gone the focus would drop at once, land on a poster of the row above
+    // and scroll Home there, instead of going to the tile the trailer was opened from.
+    val last = remember { arrayOfNulls<TrailerShow>(1) }
+    vm.trailer?.let { last[0] = it }
+    val show = last[0] ?: return
     var pressed by remember { mutableIntStateOf(0) }
     var overlay by remember { mutableStateOf(true) }
     LaunchedEffect(pressed, show.key) {
@@ -70,7 +74,7 @@ fun TrailerScreen(vm: ShelfViewModel) {
             }
             .focusable(),
     ) {
-        FadeVisibility(overlay || show.paused, Modifier.align(Alignment.BottomStart)) {
+        FadeVisibility(vm.trailer != null && (overlay || show.paused), Modifier.align(Alignment.BottomStart)) {
             Column(Modifier.fillMaxWidth().background(overlayScrim).padding(start = Tok.Edge, end = Tok.Edge, top = 80.dp, bottom = 40.dp)) {
                 Text(show.item.title, color = Tok.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(6.dp))

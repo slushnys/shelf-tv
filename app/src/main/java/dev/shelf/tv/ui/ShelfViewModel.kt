@@ -1618,6 +1618,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 if (url != null) {
                     spotlight = item
                     show(TrailerShow(title.ratingKey, item, url, show.fromPage, hops = true))
+                    // Home's row goes along, so leaving lands on the title watched last (a tile of another row keeps its place).
+                    if (focus.lastKey(Screen.Home.toString())?.startsWith("wl:") == true) {
+                        focus.remember(Screen.Home.toString(), watchlistTile(title.ratingKey))
+                        revealInWatchlist = title.ratingKey
+                    }
                     // Back goes to the title playing now.
                     if (show.fromPage && stack.getOrNull(stack.lastIndex - 1) is Screen.Detail) {
                         seed(item)
@@ -1663,11 +1668,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             seed(show.item, overwrite = false)
             if (under == page) back() else replaceTop(page)
         } else {
-            // Only from the Watchlist's row: a tile of another row keeps its own place.
-            if (under == Screen.Home && focus.lastKey(Screen.Home.toString())?.startsWith("wl:") == true) {
-                focus.remember(Screen.Home.toString(), watchlistTile(show.key))
-                revealInWatchlist = show.key
-            }
             back()
         }
     }
