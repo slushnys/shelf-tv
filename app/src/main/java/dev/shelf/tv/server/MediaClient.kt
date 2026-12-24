@@ -42,6 +42,9 @@ class DirectStreamPlan(
     val subtitleStream: Long? = null,
 )
 
+/** Up Next as the server gave it; [complete] false: a part of it could not be read (Jellyfin's Next Up), so a title missing here is not gone. */
+class UpNext(val items: List<PlexItem>, val complete: Boolean = true)
+
 /** Scrub thumbnails of one part, whichever server made them (Plex's BIF, Jellyfin's trickplay tiles). */
 interface ScrubThumbs {
     val size: Int
@@ -68,7 +71,7 @@ interface MediaClient {
     /** True when the server also makes the HLS transcode (the last resort: the video converted too). Plex only. */
     val transcodes: Boolean
 
-    suspend fun continueWatching(server: PlexServer): List<PlexItem>
+    suspend fun continueWatching(server: PlexServer): UpNext
     suspend fun sections(server: PlexServer): List<PlexSection>
     suspend fun recentlyAdded(server: PlexServer, section: PlexSection, count: Int = 24): List<PlexItem>
     /** [sort] is a Plex sort key ("addedAt:desc", "titleSort", "originallyAvailableAt:desc"): the grid's and Prefs' own. */

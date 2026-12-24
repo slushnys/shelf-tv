@@ -15,6 +15,7 @@ import dev.shelf.tv.server.DirectStreamPlan
 import dev.shelf.tv.server.MediaClient
 import dev.shelf.tv.server.ScrubThumbs
 import dev.shelf.tv.server.ServerKind
+import dev.shelf.tv.server.UpNext
 import dev.shelf.tv.server.matchByExternalIds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -143,16 +144,23 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
 
     // ---------- library ----------
 
-    override suspend fun continueWatching(server: PlexServer): List<PlexItem> = coroutineScope {
+    /** The titles in progress are Up Next's core: failing, they fail it. Without Next Up it is a part ([UpNext.complete]). */
+    override suspend fun continueWatching(server: PlexServer): UpNext = coroutineScope {
         val resume = async {
             get(server, "/UserItems/Resume?" + user(server) + "&limit=30&mediaTypes=Video&enableUserData=true&fields=$ROW_FIELDS", JfItems.serializer()).items
         }
         val nextUp = async {
-            runCatching {
+            try {
                 get(server, "/Shows/NextUp?" + user(server) + "&limit=30&enableResumable=false&enableUserData=true&fields=$ROW_FIELDS", JfItems.serializer()).items
-            }.getOrDefault(emptyList())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("Shelf", "next up: ${dev.shelf.tv.server.safeError(e)}")
+                null
+            }
         }
-        mergeContinueWatching(resume.await(), nextUp.await()).map { it.toItem() }
+        val next = nextUp.await()
+        UpNext(mergeContinueWatching(resume.await(), next.orEmpty()).map { it.toItem() }, complete = next != null)
     }
 
     override suspend fun sections(server: PlexServer): List<PlexSection> =
