@@ -48,9 +48,11 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,7 +60,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -398,9 +399,11 @@ private class ImagePrefetcher(private val context: android.content.Context) {
     }
 }
 
-/** Glides a row just far enough that a tile that moved to a new slot is not left at (or past) the edge. */
-private suspend fun LazyListState.keepInView(key: Any) {
+/** Glides a row just far enough that a tile that moved to slot [at] is not left at (or past) the edge; -1: it is not in the row. */
+internal suspend fun LazyListState.keepInView(key: Any, at: Int) {
+    if (at < 0) return
     androidx.compose.runtime.withFrameNanos { } // after the layout that put the tile in its new slot
+    if (layoutInfo.visibleItemsInfo.none { it.key == key }) scrollToItem(at)
     val info = layoutInfo
     val tile = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return
     val lead = tile.size * 0.6f
@@ -414,8 +417,46 @@ private suspend fun LazyListState.keepInView(key: Any) {
     if (delta != 0f) animateScrollBy(delta, EdgeGlideSpring)
 }
 
+/** What the root asks of the tab on screen when Back is pressed: false = it is at its top already. */
+class BackToTop { var go: () -> Boolean = { false } }
+
+/**
+ * The tile the screen lands on by default can only take the focus once it is on screen. Whatever asks for it (HOME, Back from
+ * below, a remembered tile that is gone) brings the tab to its top with [toTop]: a glide, or a cut on a tab that was just built.
+ */
 @Composable
-fun HomeTab(vm: ShelfViewModel) {
+private fun DefaultTileInView(vm: ShelfViewModel, toTop: suspend (glide: Boolean) -> Unit) {
+    val mem = vm.focus
+    val here = LocalTilesFocusable.current // the tab that fades out keeps its place
+    val home = Screen.Home.toString()
+    LaunchedEffect(Unit) {
+        var fresh = true
+        // Collected, not restarted: the glide goes on when the tile has taken the focus.
+        snapshotFlow { (mem.current == home && mem.pending == FocusMemory.DEFAULT) to vm.homeReset }.collect { (asked, _) ->
+            val glide = !fresh
+            fresh = false
+            if (asked && here()) launch { toTop(glide) }
+        }
+    }
+}
+
+/** Every row of Home hands the focus on when the tile under it leaves. Its own scope: only a change of the lists runs it. */
+@Composable
+private fun KeepHomeFocus(vm: ShelfViewModel) {
+    val listed = if (vm.watchlist.visible) vm.watchlist.items else null
+    val rows = remember(vm.continueWatching, vm.pinned, listed, vm.recent) {
+        buildList {
+            add(FocusRow("cw", vm.continueWatching.map { "cw" + it.ratingKey }))
+            add(FocusRow("apps", vm.pinned.map { "app" + it.packageName }, entry = vm.pinned.firstOrNull()?.let { "app" + it.packageName } ?: "app-add"))
+            if (listed != null) add(FocusRow("watchlist", listed.map { watchlistTile(it.ratingKey) }, entry = FIND_TILE))
+            vm.recent.forEach { shelf -> add(FocusRow("recent" + shelf.section.key, shelf.items.map { "r" + shelf.section.key + it.ratingKey })) }
+        }
+    }
+    KeepFocus(vm, rows)
+}
+
+@Composable
+fun HomeTab(vm: ShelfViewModel, back: BackToTop) {
     val list = rememberLazyListState()
     val cwState = rememberRow(5)
     val appsState = rememberRow(6)
@@ -427,36 +468,31 @@ fun HomeTab(vm: ShelfViewModel) {
     val density = LocalDensity.current
     val prefetch = remember { ImagePrefetcher(context) }
 
-    // If the focused Up Next card vanished (watched / removed), land on the new first card.
-    LaunchedEffect(vm.continueWatching) {
-        val last = mem.place() ?: return@LaunchedEffect
-        if (last.startsWith("cw") && vm.continueWatching.none { "cw" + it.ratingKey == last }) {
-            mem.pending = FocusMemory.DEFAULT
-        }
-    }
+    KeepHomeFocus(vm)
 
-    // Home pressed while already home: glide back to the top (a fresh composition, e.g. coming
-    // from another tab, restores its old position first, so it just cuts).
-    val resetSeen = rememberSaveable { intArrayOf(vm.homeReset) }
-    val firstRun = remember { booleanArrayOf(true) }
-    LaunchedEffect(vm.homeReset) {
-        val fresh = firstRun[0]
-        firstRun[0] = false
-        if (resetSeen[0] == vm.homeReset) return@LaunchedEffect
-        resetSeen[0] = vm.homeReset
-        if (fresh) { list.scrollToItem(0); cwState.scrollToItem(0) }
-        else {
+    DefaultTileInView(vm) { glide ->
+        if (glide) coroutineScope {
             launch { cwState.animateScrollToItem(0) }
+            if (vm.continueWatching.isEmpty()) launch { appsState.animateScrollToItem(0) }
             list.animateScrollToItem(0)
+        } else {
+            cwState.scrollToItem(0)
+            if (vm.continueWatching.isEmpty()) appsState.scrollToItem(0)
+            list.scrollToItem(0)
         }
     }
-    // Back from the player: the title just watched is now first in Up Next. Applied on the very
-    // first layout so the card the movie folds into is already in place.
-    val upNextSeen = rememberSaveable { intArrayOf(vm.upNextToStart) }
-    if (upNextSeen[0] != vm.upNextToStart) {
-        upNextSeen[0] = vm.upNextToStart
-        cwState.requestScrollToItem(0)
+    // Back below Up Next does what HOME does: up to the first card. There, Back does nothing.
+    SideEffect {
+        back.go = {
+            val first = vm.continueWatching.firstOrNull()?.let { "cw" + it.ratingKey } ?: vm.pinned.firstOrNull()?.let { "app" + it.packageName }
+            val up = backGoesUp(mem.place(), first, below = list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0)
+            if (up) mem.pending = FocusMemory.DEFAULT
+            up
+        }
     }
+    // A tile is moved while the person is on it, here: HOME, another screen or standby ends it (losing the focus does too).
+    LaunchedEffect(vm.screen, vm.homeReset, vm.foreground) { moving = null }
+    // Back from the player the title just watched is first in Up Next (the row goes to its start for it, see ShelfRow).
     // That reorder happens while Home is still hidden under the player: it must not play as
     // motion once Home is revealed, so Up Next items hold still until the player is gone.
     var upNextSettled by remember { mutableIntStateOf(vm.upNextToStart) }
@@ -466,7 +502,6 @@ fun HomeTab(vm: ShelfViewModel) {
     val upNextQuiet = upNextSettled != vm.upNextToStart
     val cwAdded = rememberAddedKeys(vm.continueWatching) { "cw" + it.ratingKey }
     val appsAdded = rememberAddedKeys(vm.pinned) { "app" + it.packageName }
-    KeepWatchlistFocus(vm)
 
     // Rows below the fold: their first posters and the titles' logos load before they scroll in.
     LaunchedEffect(list, vm.server) {
@@ -505,7 +540,7 @@ fun HomeTab(vm: ShelfViewModel) {
             item("cw") {
                 // Restores its last card like the other rows. The row's memory pins nothing (unlike focusRestorer, whose
                 // pinned item broke focus once that title left Up Next): a card that is gone just falls back to the nearest.
-                ShelfRow("Up Next", cwState, Modifier.introRise(vm, 1)) {
+                ShelfRow("Up Next", cwState, mem, vm.continueWatching.map { "cw" + it.ratingKey }, Modifier.introRise(vm, 1)) {
                     items(vm.continueWatching, key = { "cw" + it.ratingKey }) { item ->
                         val thumb = if (item.isEpisode) item.thumb else item.art ?: item.thumb
                         ContinueCard(
@@ -528,11 +563,9 @@ fun HomeTab(vm: ShelfViewModel) {
         }
 
         item("apps") {
-            ShelfRow("Apps", appsState, Modifier.introRise(vm, 2)) {
+            ShelfRow("Apps", appsState, mem, vm.pinned.map { "app" + it.packageName }, Modifier.introRise(vm, 2)) {
+                // The tile being moved keeps focus (same key) and glides to its new slot; the row keeps it clear of its edge.
                 items(vm.pinned, key = { "app" + it.packageName }) { app ->
-                    // The tile being moved keeps focus (same key) and glides to its new slot; keep it clear of the row's edge.
-                    val slot = if (moving == app.packageName) vm.pinned.indexOf(app) else -1
-                    LaunchedEffect(slot) { if (slot >= 0) appsState.keepInView("app" + app.packageName) }
                     AppTile(
                         app = app,
                         itemModifier = motion(appsAdded, "app" + app.packageName),
@@ -547,7 +580,7 @@ fun HomeTab(vm: ShelfViewModel) {
                         onMoveDone = { moving = null },
                     )
                 }
-                item("app-add") { AddTile(Modifier.remembersFocus("app-add", mem), motion()) { vm.push(Screen.ManageApps) } }
+                item("app-add") { AddTile(Modifier.remembersFocus("app-add", mem, isDefault = vm.contentSettled && vm.continueWatching.isEmpty() && vm.pinned.isEmpty()), motion()) { vm.push(Screen.ManageApps) } }
             }
         }
 
@@ -557,7 +590,10 @@ fun HomeTab(vm: ShelfViewModel) {
         vm.recent.forEachIndexed { idx, shelf ->
             item("recent" + shelf.section.key) {
                 val rowState = rememberRow(8)
-                ShelfRow("Recently Added in ${shelf.section.title}", rowState, Modifier.introRise(vm, (if (watchlist) 4 else 3) + idx)) {
+                ShelfRow(
+                    "Recently Added in ${shelf.section.title}", rowState, mem, shelf.items.map { "r" + shelf.section.key + it.ratingKey },
+                    Modifier.introRise(vm, (if (watchlist) 4 else 3) + idx),
+                ) {
                     items(shelf.items, key = { "r" + shelf.section.key + it.ratingKey }) { item ->
                         PosterCard(
                             item = item,
@@ -626,8 +662,11 @@ private val SORTS = listOf("Recently Added" to "addedAt:desc", "A–Z" to "title
 /** Library items re-read together when watched marks may be stale: aligned blocks of this size (+ one more block). */
 private const val WINDOW = 35
 
+/** Posters in a row of the grid. */
+private const val COLUMNS = 7
+
 @Composable
-fun LibraryTab(vm: ShelfViewModel, type: String) {
+fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
     val grid = rememberLazyGridState()
     // The sort per type outlives the tab and the app; the grid's scroll position is the one saved for that sort (see below).
     var sort by remember(type) { mutableStateOf(SORTS.firstOrNull { it.second == vm.prefs.librarySort(type) }?.second ?: SORTS[0].second) }
@@ -699,6 +738,26 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
         }
     }
 
+    val tiles = remember(items) { items?.map { "g" + it.ratingKey }.orEmpty() }
+    KeepFocus(vm, remember(tiles, sort) { listOf(FocusRow("sorts", SORTS.map { "sort" + it.second }, "sort$sort"), FocusRow("grid", tiles)) })
+    // A refresh may bring the grid in another order: the poster the person is on stays in view. (Item 0 is the sorts.)
+    LaunchedEffect(tiles) {
+        val at = tiles.indexOf(mem.place() ?: return@LaunchedEffect)
+        if (at < 0) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        if (grid.layoutInfo.visibleItemsInfo.none { it.index == at + 1 }) grid.scrollToItem(at + 1)
+    }
+    DefaultTileInView(vm) { glide -> if (glide) grid.animateScrollToItem(0) else grid.scrollToItem(0) }
+    // Back deep in the grid goes to its first poster; from the top rows (or the bar) it leaves for Home as ever.
+    SideEffect {
+        back.go = {
+            val place = mem.place()
+            val up = backGoesUp(place, tiles.firstOrNull(), below = tiles.indexOf(place) >= COLUMNS)
+            if (up) mem.pending = FocusMemory.DEFAULT
+            up
+        }
+    }
+
     LaunchedEffect(items) {
         val first = items?.firstOrNull() ?: return@LaunchedEffect
         if (items.none { it.ratingKey == vm.spotlight?.ratingKey }) vm.spotlight = first
@@ -712,9 +771,9 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
                 if (last < 0) return@collectLatest
                 val cells = grid.layoutInfo.visibleItemsInfo.filter { it.key is String && (it.key as String).startsWith("g") }
                     .associateBy { it.column }
-                // Grid item g shows items[g - 1], in column (g - 1) % 7.
-                for (i in last until minOf(last + 2 * 7, all.size)) {
-                    val cell = cells[i % 7] ?: continue
+                // Grid item g shows items[g - 1], in column (g - 1) % COLUMNS.
+                for (i in last until minOf(last + 2 * COLUMNS, all.size)) {
+                    val cell = cells[i % COLUMNS] ?: continue
                     prefetch.warm(vm.image(all[i].poster, 300, 450), cell.size.width, cell.size.height)
                 }
             }
@@ -726,7 +785,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
     CompositionLocalProvider(LocalBringIntoViewSpec provides rememberRowSnap(18.dp)) {
     LazyVerticalGrid(
         state = grid,
-        columns = GridCells.Fixed(7),
+        columns = GridCells.Fixed(COLUMNS),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = Tok.Edge, end = Tok.Edge, top = 6.dp, bottom = 400.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -735,7 +794,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String) {
         item("sorts", span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)) {
                 SORTS.forEach { (label, key) ->
-                    Pill(label, selected = sort == key, modifier = Modifier.remembersFocus("sort$key", mem)) {
+                    Pill(label, selected = sort == key, modifier = Modifier.remembersFocus("sort$key", mem, isDefault = items.isNullOrEmpty() && sort == key)) {
                         if (sort != key) {
                             sort = key
                             vm.prefs.saveLibrarySort(type, key)

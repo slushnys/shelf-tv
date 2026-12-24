@@ -54,10 +54,10 @@ import kotlinx.coroutines.delay
 /**
  * Detail rises out of Home's header (and sinks back into it): both layers draw the same title at
  * the same spot, so the title must stay opaque and still while Detail's other text and Home's
- * header text never show together. [fromHome] is fixed when Detail is composed; [leaving] is
- * true while Detail is being handed back to Home.
+ * header text never show together. [fromHome] and [anew] (opened, not come back to: [Arrival]) are fixed when Detail is
+ * composed; [leaving] is true while Detail is being handed back to Home.
  */
-class HeroHandoff(val fromHome: Boolean, val leaving: () -> Boolean)
+class HeroHandoff(val fromHome: Boolean, val anew: Boolean, val leaving: () -> Boolean)
 
 val LocalHeroHandoff = staticCompositionLocalOf<HeroHandoff?> { null }
 

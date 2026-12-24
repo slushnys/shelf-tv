@@ -419,7 +419,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     private var socketUrl: String? = null
     private var liveRefreshJob: Job? = null
     private var refreshJob: Job? = null
-    private var refocusAfterRefresh = false
 
     /** The item whose art currently fills the background. */
     var spotlight by mutableStateOf<PlexItem?>(null)
@@ -1093,10 +1092,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 watchlist.match() // the library may have gained what Seerr downloaded, and marks have moved
                 // Open screens reload on this: only when Home actually changed.
                 if (changed) dataVersion++
-                // The tile acted on may be gone now; land on the row's first tile, not the top bar.
-                // A Watchlist tile stays where it is (one that leaves hands its focus on by itself, see KeepWatchlistFocus).
-                if (refocusAfterRefresh && screen == Screen.Home && focus.place()?.startsWith("wl:") != true) focus.pending = FocusMemory.DEFAULT
-                refocusAfterRefresh = false
                 val known = continueWatching + recent.flatMap { it.items } + watchlist.items + watchlist.heldItems
                 if (screen == Screen.Home && known.none { it.ratingKey == spotlight?.ratingKey }) spotlight = null
                 if (spotlight == null) spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
@@ -1802,7 +1797,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                         Log.w(TAG, "menu action: ${safeError(it)}")
                         say("${item.headline} was not changed. Try again.")
                     }
-                refocusAfterRefresh = true
                 refresh(force = true)
             }
         }

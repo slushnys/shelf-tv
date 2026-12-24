@@ -219,15 +219,6 @@ class WatchlistRulesTest {
         assertEquals("https://www.youtube.com/results?search_query=Drive+trailer", trailerWay("", null, "Drive", null).url)
     }
 
-    @Test fun focusAfterATileLeaves() {
-        val before = listOf("a", "b", "c")
-        assertEquals("c", focusAfterRemoval(before, "b", setOf("a", "c")))
-        assertEquals("b", focusAfterRemoval(before, "c", setOf("a", "b")))
-        assertEquals("c", focusAfterRemoval(before, "a", setOf("c", "new")))
-        assertEquals(FIND_TILE, focusAfterRemoval(before, "a", emptySet()))
-        assertEquals(FIND_TILE, focusAfterRemoval(emptyList(), "a", setOf("b")))
-    }
-
     @Test fun searchCountsWhatTheLibraryHasUnderAnotherSpelling() {
         val own = item("100", "Heat", year = 1995)
         val online = listOf(item("pd:1", "Heat", year = 1995), item("pd:2", "La Haine", year = 1995))

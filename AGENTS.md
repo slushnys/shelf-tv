@@ -28,9 +28,9 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `MainActivity.kt` | `Root`: layered screens; Home always composed underneath; per-tab content; key-repeat throttle; `SpotlightBackdrop` |
 | `ui/ShelfViewModel.kt` | navigation stack, Plex state, refresh, app pins, playable prefetch, logos/IMDb cache. New members go in the region they belong to. The `init {}` block must stay last. |
 | `ui/HomeScreen.kt` | hero, Home rows, library grids |
-| `ui/WatchlistRow.kt` | Home's Watchlist row, and where focus goes when a title leaves it |
+| `ui/WatchlistRow.kt` | Home's Watchlist row |
 | `ui/WatchlistStore.kt` | the Plex Watchlist's state, held by the ViewModel as `watchlist`: list and details, changes made on the TV, which titles the library has, the Seerr sign-in and requests |
-| `ui/WatchlistRules.kt` | the Watchlist's decisions as pure functions (what Download says and does, pending changes, seasons, focus); unit tested |
+| `ui/WatchlistRules.kt` | the Watchlist's decisions as pure functions (what Download says and does, pending changes, seasons); unit tested |
 | `ui/CatalogPage.kt` | the title page of a title that is not in the library (trailer, Download, Add/Remove) |
 | `ui/TrailerScreen.kt` | keys and overlay over a trailer watched with sound (the backdrop's own player plays it) |
 | `ui/DetailScreen.kt` | title page |
@@ -38,7 +38,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/DirectStream.kt` | pure helpers of the direct stream (embedded subtitle choice, stream offsets, decision key, multichannel-PCM test); unit tested |
 | `ui/PlayEngine.kt` | builds every player and preloads the stream a title page's Play would start (one `DefaultPreloadManager` shared with the player); direct-play MediaItem and track-choice helpers; the data source factories |
 | `ui/Components.kt` | Backdrop, TrailerVideo, cards, AppTile, TopBar, Clock |
-| `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile). Which tile the user is on: `place()`, not `lastKey()` (focus passes through the tab bar while a menu closes) |
+| `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile). Which tile the user is on: `place()`, not `lastKey()` (focus passes through the tab bar while a menu closes). `KeepFocus`: a list that can change under the focus hands it on |
+| `ui/FocusRules.kt` | the focus and key decisions as pure functions (who takes over from a tile that left, when a row goes to its start, when a pill opens its tab, what Back does first, which OK counts for nothing); unit tested |
 | `ui/Scrolling.kt` | BringIntoView springs, `Glide` easing |
 | `ui/Motion.kt` | sheen effect, `fadeWithoutBuffer`, `FadeVisibility`, list-item fade-in (`rememberAddedKeys`, `fadeInIfAdded`) |
 | `seerr/` | SeerrClient (Seerr's API, sign-in with the Plex account) and its models |
@@ -75,7 +76,14 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - The page and the hold-OK menu of a title that is not in the library always lead with its trailer (`trailerWay`), never with Download or Remove: a second quick OK must do no harm.
 - A quick double OK counts once (`DOUBLE_PRESS_MS`): `ActionButton(toggles = true)` for a button whose next press does the opposite, `rememberSettled` for a screen or question whose first button does something, `enterNew` (ShelfViewModel) for a screen that must not open on the button it was left on, `runFromMenu` for a menu's entry. Test it with presses 100 to 450 ms apart, as a thumb makes them.
 - What holds focus gives it back before it leaves the screen (`ContextMenu` as it starts to fade, `TrailerScreen` by keeping its last show): once it has gone, the framework picks a tile of its own first and Home scrolls there.
-- Focus enters the tab bar on the open tab (`TopBar`): a pill opens its tab by taking focus, so focus passing through (a tile that leaves the screen) must not land on another one.
+- Focus enters the tab bar on the open tab (`TopBar`): a pill opens its tab by keeping focus for `TAB_REST_MS` (or by OK or Down), so focus passing through (a tile that leaves the screen) must not land on another one. `vm.tab` is the open tab, never the one passed over.
+
+## Rules of the focus
+- Something on screen always has the focus. A list, row or line of buttons that can change under it gets a `KeepFocus` (one per screen or tab, outside the lazy item that may leave).
+- The focus moves only when the person moves it, or when its tile has left: then to a neighbour (`focusAfterChange`), never to the screen's first tile.
+- Asking for the default tile (`pending = DEFAULT`) also brings Home or a grid to its top (`DefaultTileInView`).
+- A title page opened anew starts on Play at its top; one come back to is as it was left (`HeroHandoff.anew`, from `Arrival`).
+- Marking a show or a season as a whole asks first (`markAllQuestion`). A question asked from an open menu changes the card's entries in place, so the focus never leaves the card.
 
 ## Releasing (version every delivered change)
 1. Bump `versionName` (SemVer) and `versionCode` (+1) in `app/build.gradle.kts`.

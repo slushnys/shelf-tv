@@ -44,4 +44,19 @@ class FocusMemoryTest {
         assertEquals("wl:a", m.place(Screen.Home.toString()))
         assertEquals("download", m.place())
     }
+
+    @Test fun `a tile's successor may have left in its turn`() {
+        val m = onTile("a")
+        m.gone(m.current, "a", "b"); assertEquals("b", m.place())
+        m.gone(m.current, "b", "c")
+        assertEquals("c", m.resolve("a")) // the menu that was opened on a closes only now
+        m.gone(m.current, "c", "a")
+        assertEquals("a", m.resolve("b")) // round in a circle: it ends
+    }
+
+    @Test fun `a screen whose tiles all went has no place`() {
+        val m = onTile("a")
+        m.gone(m.current, "a", FocusMemory.DEFAULT)
+        assertNull(m.place())
+    }
 }

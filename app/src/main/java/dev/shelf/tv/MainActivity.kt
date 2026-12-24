@@ -61,17 +61,25 @@ import dev.shelf.tv.ui.ContextMenuHost
 import dev.shelf.tv.ui.NoticeHost
 import dev.shelf.tv.ui.SeerrScreen
 import dev.shelf.tv.ui.TrailerScreen
+import dev.shelf.tv.ui.Arrival
+import dev.shelf.tv.ui.BackToTop
 import dev.shelf.tv.ui.HeroHandoff
+import dev.shelf.tv.ui.TABS
+import dev.shelf.tv.ui.strayOk
+import dev.shelf.tv.ui.tabOfTile
+import dev.shelf.tv.ui.tabOpened
+import dev.shelf.tv.ui.tabTile
 import dev.shelf.tv.ui.LocalHeroHandoff
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.focus.onFocusChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.snapshotFlow
 import android.os.SystemClock
@@ -257,46 +265,60 @@ private fun Root(vm: ShelfViewModel) {
         if (vm.introPlaying && vm.contentSettled) { delay(1600); vm.introPlaying = false }
     }
 
-    // The pills select a tab as soon as they take focus; the content follows once focus has rested
-    // there, so moving across tabs doesn't build each one on the way. Back and the HOME button
-    // (homeReset) land on Home at once.
-    var shownTab by androidx.compose.runtime.remember { mutableIntStateOf(vm.tab) }
-    LaunchedEffect(vm.tab) { if (shownTab != vm.tab) { delay(200); shownTab = vm.tab } }
-    LaunchedEffect(vm.homeReset) { shownTab = vm.tab }
+    // A pill opens its tab once focus has rested on it (TopBar), so moving across tabs opens none on the way. OK, Down, Back and
+    // the HOME button open one at once.
+    val backToTop = remember { List(TABS.size) { BackToTop() } }
+    val arrival = remember { Arrival(vm.stack.size, vm.screen) }
+    arrival.at(vm.stack.size, screen, SystemClock.uptimeMillis())
 
-    // A launcher never exits on Back: close overlays, pop screens, then fall back to the Home tab.
+    // A launcher never exits on Back: close overlays, pop screens, go to the top of the tab, then fall back to the Home tab.
     BackHandler {
         when {
             vm.menuFor != null -> vm.menuFor = null
             vm.screen == Screen.Trailer -> vm.closeTrailer()
-            !vm.back() && vm.tab != 0 -> { vm.tab = 0; shownTab = 0 }
+            vm.back() -> Unit
+            backToTop[vm.tab].go() -> Unit
+            // The tile under the focus goes with its tab (or the pill is not the open one's): the focus goes to the open tab.
+            vm.tab != 0 || tabOfTile(vm.focus.place()).let { it != null && it != 0 } -> { vm.tab = 0; vm.focus.pending = tabTile(0) }
         }
     }
 
-    // Back from a screensaver, standby or another app the window regains focus, and Compose's own pick can land
-    // nowhere (a layer refusing entry): every key is dead. Restore the remembered tile, once per regain, and only
-    // while nothing is focused. The player screen does the same for itself.
+    // Something on screen always has the focus. Back from a screensaver, standby or another app Compose's own pick can land
+    // nowhere (a layer refusing entry), and so can a tile that leaves with nobody to hand the focus on: every key is dead then.
+    // The remembered tile gets it back, and when neither it nor the default one is there, whatever comes first. The player
+    // screen does the same for itself, the menu holds the focus by itself.
     val windowInfo = LocalWindowInfo.current
-    val anyFocus = androidx.compose.runtime.remember { booleanArrayOf(false) }
+    val anyFocus = remember { mutableStateOf(false) }
+    val topLayer = remember { FocusRequester() }
     LaunchedEffect(windowInfo) {
-        snapshotFlow { windowInfo.isWindowFocused }.drop(1).collectLatest { focused ->
-            if (!focused) return@collectLatest
-            delay(150) // Compose's own pick first
-            if (!anyFocus[0] && windowInfo.isWindowFocused && vm.screen !is Screen.Player) vm.focus.restore()
+        snapshotFlow { windowInfo.isWindowFocused && !anyFocus.value && vm.screen !is Screen.Player && vm.menuFor == null }.collectLatest { lost ->
+            if (!lost) return@collectLatest
+            delay(150) // Compose's own pick, and whoever hands the focus on, first
+            if (vm.focus.pending == null) vm.focus.restore()
+            delay(1_200) // the remembered tile, then the default one (FocusFallback)
+            vm.focus.restore()
+            delay(1_200)
+            val _ = runCatching { topLayer.requestFocus() }
         }
     }
 
     val lastMove = androidx.compose.runtime.remember { longArrayOf(0L) }
-    /** An OK that counts for nothing ([ShelfViewModel.justAfterMenu]), until it turns out to be a hold: that opens a menu as ever. */
-    val stray = androidx.compose.runtime.remember { booleanArrayOf(false) }
+    /** The OK being pressed counts for nothing ([strayOk]). */
+    val stray = remember { booleanArrayOf(false) }
+    val homeFocused = remember { booleanArrayOf(false) }
     Box(
         Modifier
             .fillMaxSize()
-            .onFocusChanged { anyFocus[0] = it.hasFocus }
+            .onFocusChanged { anyFocus.value = it.hasFocus }
             // window background is already black; a second full-screen fill costs GPU time on TV
             .onPreviewKeyEvent { e ->
+                // Until a new screen has taken the focus it is still on Home's tile: the keys must not move or open what is covered.
+                val hidden = homeFocused[0] && vm.screen != Screen.Home
                 if (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter) {
-                    if (e.type == KeyEventType.KeyDown) stray[0] = e.nativeKeyEvent.repeatCount == 0 && vm.justAfterMenu()
+                    if (e.type == KeyEventType.KeyDown) stray[0] = strayOk(
+                        held = e.nativeKeyEvent.repeatCount > 0, hidden = hidden, afterMenu = vm.justAfterMenu(),
+                        sinceOpenedMs = if (vm.screen is Screen.Detail && vm.menuFor == null) arrival.openedAt?.let { SystemClock.uptimeMillis() - it } else null,
+                    )
                     val swallow = stray[0]
                     if (e.type == KeyEventType.KeyUp) stray[0] = false
                     if (swallow) return@onPreviewKeyEvent true
@@ -304,14 +326,22 @@ private fun Root(vm: ShelfViewModel) {
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val cur = vm.screen
                 when {
-                    e.key == Key.Search && cur !is Screen.Player && cur != Screen.Search && cur != Screen.Trailer -> { vm.push(Screen.Search); true }
+                    e.key == Key.Search && cur !is Screen.Player && cur != Screen.Search && cur != Screen.Trailer -> {
+                        // From a pill only passed over: Back comes in on the open tab.
+                        if (cur == Screen.Home && tabOfTile(vm.focus.place()) != null) vm.focus.remember(cur.toString(), tabTile(vm.tab))
+                        vm.push(Screen.Search); true
+                    }
+                    // Nor the page behind a menu that is about to take the focus.
+                    e.key in DPad && (hidden || (homeFocused[0] && vm.menuFor != null)) -> true
                     e.key in DPad -> {
                         val now = SystemClock.uptimeMillis()
+                        val pill = tabOfTile(vm.focus.place())
                         if (cur !is Screen.Player && e.nativeKeyEvent.repeatCount > 0 && now - lastMove[0] < REPEAT_GAP_MS) true
-                        else if (e.key == Key.DirectionDown && cur == Screen.Home && shownTab != vm.tab) {
-                            // Down from a pill that was just selected: swap the content in first,
+                        else if (e.key == Key.DirectionDown && cur == Screen.Home && vm.menuFor == null && pill != null && pill != vm.tab) {
+                            // Down from a pill whose tab is not open yet: swap the content in first,
                             // then move into it (the old content is about to go).
-                            shownTab = vm.tab
+                            val tab = tabOpened(vm.tab, pill, 0, entered = true)
+                            vm.tab = tab
                             scope.launch {
                                 androidx.compose.runtime.withFrameNanos { }
                                 androidx.compose.runtime.withFrameNanos { }
@@ -319,7 +349,7 @@ private fun Root(vm: ShelfViewModel) {
                                 // tiles aren't composed yet: retry for a few frames while the user hasn't moved on.
                                 var tries = 0
                                 while (!focusManager.moveFocus(FocusDirection.Down) && ++tries < 8 &&
-                                    vm.screen == Screen.Home && shownTab == vm.tab
+                                    vm.screen == Screen.Home && vm.tab == tab
                                 ) androidx.compose.runtime.withFrameNanos { }
                             }
                             true
@@ -351,6 +381,8 @@ private fun Root(vm: ShelfViewModel) {
                     }
                     // Evaluated when focus moves, so it always reflects the current top layer.
                     .focusProperties { onEnter = { if (vm.screen != Screen.Home) cancelFocusChange() } }
+                    .onFocusChanged { homeFocused[0] = it.hasFocus }
+                    .then(if (homeVisible) Modifier.focusRequester(topLayer) else Modifier)
                     .focusGroup()
             ) {
                 // Bar sits *above* the content area: if the content were full-screen behind it,
@@ -359,7 +391,7 @@ private fun Root(vm: ShelfViewModel) {
                     HomeTopBar(vm)
                     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                         AnimatedContent(
-                            targetState = shownTab,
+                            targetState = vm.tab,
                             modifier = Modifier.fillMaxSize(),
                             transitionSpec = { (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).using(null) },
                             label = "tabs",
@@ -381,9 +413,9 @@ private fun Root(vm: ShelfViewModel) {
                                 ) {
                                     holder.SaveableStateProvider("home$tab") {
                                         when (tab) {
-                                            1 -> LibraryTab(vm, "movie")
-                                            2 -> LibraryTab(vm, "show")
-                                            else -> HomeTab(vm)
+                                            1 -> LibraryTab(vm, "movie", backToTop[1])
+                                            2 -> LibraryTab(vm, "show", backToTop[2])
+                                            else -> HomeTab(vm, backToTop[0])
                                         }
                                     }
                                 }
@@ -433,6 +465,7 @@ private fun Root(vm: ShelfViewModel) {
             val handoff = androidx.compose.runtime.remember {
                 HeroHandoff(
                     fromHome = layers.segment.initialState == null,
+                    anew = arrival.openedAt != null,
                     leaving = { layers.targetState == null && transition.targetState == EnterExitState.PostExit },
                 )
             }
@@ -447,6 +480,7 @@ private fun Root(vm: ShelfViewModel) {
                     // Only the layer on top traps focus; a layer animating away must let it go home,
                     // and the hold-OK menu (drawn above every layer) must be able to take it.
                     .focusProperties { onExit = { if (vm.screen.toString() == s.toString() && vm.menuFor == null) cancelFocusChange() } }
+                    .then(if (s == screen) Modifier.focusRequester(topLayer) else Modifier)
                     .focusGroup()
             ) {
                 androidx.compose.runtime.CompositionLocalProvider(
