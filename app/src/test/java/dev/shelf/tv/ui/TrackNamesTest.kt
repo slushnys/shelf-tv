@@ -111,10 +111,12 @@ class TrackNamesTest {
     }
 
     @Test fun scrubSteps() {
-        assertEquals(-10_000L, scrubStep(0, -1))
-        assertEquals(30_000L, scrubStep(5, 1))
-        assertEquals(60_000L, scrubStep(10, 1))
-        assertEquals(-120_000L, scrubStep(30, -1))
+        val film = 2 * 3_600_000L
+        val from = 3_600_000L
+        fun step(repeat: Int, dir: Int, heldMs: Long) = scrubTo(from, dir, repeat, heldMs, gapMs = 50, durationMs = film) - from
+        assertEquals(-10_000L, step(0, -1, 0)) // a tap
+        assertEquals(5_500L, step(1, 1, 500)) // the first repeat of a held key
+        assertEquals(-18_000L, step(60, -1, 3_000)) // full speed: 360 s of film a second
     }
 
     @Test fun clockText() {

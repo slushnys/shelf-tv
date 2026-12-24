@@ -40,6 +40,7 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -69,10 +71,14 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -114,6 +120,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -133,6 +140,12 @@ private const val TAG = "ShelfPlayer"
  */
 private const val RESUME_REWIND_AFTER_MS = 60_000L
 private const val RESUME_REWIND_MS = 3_000L
+
+/** The volume keys are the TV's in every state of the player. */
+private val VOLUME_KEYS = setOf(Key.VolumeUp, Key.VolumeDown, Key.VolumeMute)
+private val OK_KEYS = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
+private val BACK_KEYS = setOf(Key.Back, Key.Escape)
+private val SEEK_KEYS = setOf(Key.DirectionLeft, Key.DirectionRight, Key.MediaRewind, Key.MediaFastForward)
 
 // Subtitle bottom padding, as a fraction of the screen height: clear of the controls' time row, and of the strip above it.
 private const val SUBTITLES_NORMAL = 0.075f
@@ -312,6 +325,16 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var switching by remember { mutableStateOf(false) }
     /** Back or HOME: the player is on its way out (see exit). */
     var exiting by remember { mutableStateOf(false) }
+    /** The next episode's metadata did not load: OK tries it again (see switchTo). */
+    var failedSwitch by remember { mutableStateOf<PlexItem?>(null) }
+    /**
+     * The title being loaded is to wait paused: standby or another app came before it could start, or Pause was pressed
+     * meanwhile. Read once, when it starts; a switch asked for clears it.
+     */
+    val startPaused = remember { booleanArrayOf(false) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    fun onScreen() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { startPaused[0] = true }
     /** Episode whose "stopped" is already reported (a manual/auto switch does it early). */
     var stoppedKey by remember { mutableStateOf<String?>(null) }
     val homeRequestsSeen = remember { vm.playerHomeRequests }
@@ -350,13 +373,20 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     fun position(): Long = streamTarget ?: (baseOffset + player.currentPosition.coerceAtLeast(0))
     fun duration(): Long = loaded?.duration ?: (baseOffset + player.duration.coerceAtLeast(0))
 
-    LaunchedEffect(Unit) {
-        if (server == null) { error = "Not connected to a server"; return@LaunchedEffect }
+    /** Counts the tries to load the title: OK on the error adds one. */
+    var loadTry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(loadTry) {
+        if (server == null) { error = "Not connected to a server. Press OK to try again."; return@LaunchedEffect }
         val prefetched = vm.hasPrefetched(ratingKey)
-        loaded = runCatching { vm.playable(ratingKey) }.getOrNull()
+        val answer = runCatching { vm.playable(ratingKey) }
+        ensureActive()
         timing.onMeta(prefetched)
-        if (cover.item == null) cover.item = loaded
-        if (loaded == null) error = "Couldn't load this title."
+        if (cover.item == null) cover.item = answer.getOrNull()
+        loaded = answer.getOrNull()
+        if (loaded == null) {
+            Log.w(TAG, "title not loaded key=$ratingKey: ${answer.exceptionOrNull()?.let(::safeError) ?: "no such item"}")
+            error = loadFailureText(answer.exceptionOrNull())
+        }
     }
 
     /** The preloaded source this player took (a Home tile's or a title page's), if any. */
@@ -382,9 +412,28 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     if (it == null || server == null) {
         // HOME before the title loaded: nothing to dissolve, go straight there.
         LaunchedEffect(vm.playerHomeRequests) { if (vm.playerHomeRequests != homeRequestsSeen) vm.goHomeFresh() }
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        // The spinner of the player below (after a moment), unless the artwork shows its own.
+        var loadSpinner by remember { mutableStateOf(false) }
+        LaunchedEffect(error, loadTry) { loadSpinner = false; if (error == null) { delay(500); loadSpinner = true } }
+        val retryFocus = remember { FocusRequester() }
+        // Keys only matter once it failed: focus comes here then, not on every start.
+        LaunchedEffect(error) { if (error != null) { delay(50); val _ = runCatching { retryFocus.requestFocus() } } }
+        Box(
+            Modifier.fillMaxSize().background(Color.Black)
+                .focusRequester(retryFocus)
+                .onPreviewKeyEvent { e ->
+                    if (e.key in BACK_KEYS || e.key in VOLUME_KEYS) return@onPreviewKeyEvent false // Back pops the screen, as ever
+                    if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0 && error != null &&
+                        (e.key in OK_KEYS || e.key == Key.MediaPlay || e.key == Key.MediaPlayPause)
+                    ) { startPaused[0] = false; error = null; loadTry++ }
+                    true
+                }
+                .focusable(),
+            contentAlignment = Alignment.Center,
+        ) {
             if (!cover.gone) coverLayer()
-            Text(error ?: "", color = Tok.Text2, fontSize = 18.sp)
+            FadeVisibility(loadSpinner && error == null && (cover.gone || cover.item == null)) { Spinner() }
+            ErrorText(error, overArt = !cover.gone)
         }
         return
     }
@@ -408,7 +457,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     /** A direct stream session on its way (decision, then start): replaced by the next one, cancelled on leaving. */
     var streamJob by remember(epKey) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     /** A new session is loading while the player holds the last frame (paused): playback goes on when it is on the player. */
-    val resumeAfterLoad = remember(epKey) { booleanArrayOf(false) }
+    var resumeAfterLoad by remember(epKey) { mutableStateOf(false) }
+    /** The player's own playWhenReady, as state: with [resumeAfterLoad], whether the film is meant to play (wantsPlay). */
+    var readyToPlay by remember { mutableStateOf(true) }
+    /** A fallback takes the title over: it plays on if it was meant to, and never starts a film paused meanwhile. */
+    fun carryOn() {
+        val on = wantsPlay(player.playWhenReady, resumeAfterLoad)
+        resumeAfterLoad = false
+        player.playWhenReady = on
+    }
     /**
      * The Plex audio streams the TV plays as they are, from direct play's own track list (null until it was seen), less
      * any it then refused. Empty once direct play failed for another reason: nothing goes back to it.
@@ -483,9 +540,16 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         keyframeStart[0] = if (part != null && start > 0L) start else -1L
         // The first start only: the view's surface comes with its first layout, tens of ms (a timeout, so it can never hold a start).
         if (!surfaceReady.isCompleted) kotlinx.coroutines.withTimeoutOrNull(1000) { surfaceReady.await() }
+        // Standby or another app came first: no decoder is taken there, and on the way back the title waits paused.
+        lifecycle.currentStateFlow.first { st -> st.isAtLeast(Lifecycle.State.STARTED) }
+        if (exiting) return@LaunchedEffect
+        val paused = startPaused[0]
+        startPaused[0] = false
+        if (paused) Log.i(TAG, "start paused key=$epKey: paused or left the screen while it loaded")
         player.prepare()
         timing.onPrepare()
-        player.playWhenReady = true
+        player.playWhenReady = !paused
+        readyToPlay = !paused // told here too: the player says so only when it changes
     }
 
     // Start timing marks (see StartTiming). Per episode only for what it logs: the line names this title.
@@ -519,7 +583,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // tunneled video then waits for its first in-time frame (~2 s to picture). Once the stream's tracks are known (its period is
     // prepared: a seek's keyframe adjustment only applies then) one seek to the same position with PREVIOUS_SYNC starts at that
     // keyframe, inside what is buffered (a preload's too: it began at the same cue point). EXACT is set again in the same breath,
-    // for any other seek; scrubbing and the +-keys seek to a keyframe themselves (seekBy). The picture starts up to a few seconds
+    // for any other seek; scrubbing and the +-keys seek to a keyframe themselves (seekTo). The picture starts up to a few seconds
     // before the saved position.
     DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
@@ -569,7 +633,10 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // error shows and OK tries again (below), never a transcode. The TV refusing the sound: the audio steps below first.
     // Anything else (decoder, format): fall back to a server transcode once if the TV can't play the file itself.
     var netRetries by remember(epKey) { mutableStateOf(0) }
-    var netFailed by remember(epKey) { mutableStateOf(false) }
+    /** Playback broke off for good and [error] says why: OK tries again (tryAgain). */
+    var failed by remember(epKey) { mutableStateOf(false) }
+    /** The player was stopped in the background, or a retry fell due there: the way back prepares it again (ON_START below). */
+    var stoppedInBackground by remember { mutableStateOf(false) }
     /** A direct stream session the server refused (4xx) was already started again with a fresh decision: the next refusal goes to direct play. */
     var freshTried by remember(epKey) { mutableStateOf(false) }
     // Direct play whose audio output the TV refuses (won't open the AudioTrack, or stops taking its data): the picture is
@@ -789,12 +856,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             Log.w(TAG, "no server conversion key=$epKey: direct play with audio stream=${best.id} codec=${best.codec} ch=${best.channels} instead of stream=${refused?.id ?: "-"}")
             audioStep = "track"
             backToDirectPlay(best)
-            player.playWhenReady = true
+            carryOn()
         } else {
             Log.w(TAG, "no server conversion key=$epKey audioStep=${audioStep ?: "-"}: not playable here")
             audioStep = null
             player.stop()
-            error = if (part == null) "Can't play this file." else "This title needs a conversion the server can't make for Shelf."
+            failed = true
+            error = if (part == null) "The server lists no file for this title. Press OK to try again."
+            else "This title needs a conversion the server can't make for Shelf. Press OK to try again."
         }
     }
 
@@ -806,10 +875,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             val best = bestPlayableAudio(part, playableAudio, convertedStream()) ?: bestPlayableAudio(part, playableAudio, null)
             if (best != null) {
                 Log.w(TAG, "no server conversion key=$epKey: the direct stream failed, direct play with audio stream=${best.id} codec=${best.codec} ch=${best.channels}")
-                resumeAfterLoad[0] = false
                 streamFailed = true
                 backToDirectPlay(best)
-                player.playWhenReady = true
+                carryOn()
             } else noConversion(null)
             return
         }
@@ -819,7 +887,6 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             noConversion(f?.let { x -> it.media.firstOrNull()?.parts?.firstOrNull()?.let { p -> plexStreamFor(p, 2, x) } })
             return
         }
-        resumeAfterLoad[0] = false
         // From the direct stream: the HLS transcode is a session of its own, and the direct stream's ends.
         if (streaming) { vm.stopTranscode(session, sessionOn); session = UUID.randomUUID().toString(); sessionOn = null }
         streaming = false
@@ -828,7 +895,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (untunneled) player.trackSelectionParameters = player.trackSelectionParameters.withTunneling(engine.tunneling)
         player.setMediaItem(mediaItemFor(direct = false, startMs = position()), 0L)
         player.prepare()
-        player.playWhenReady = true
+        carryOn()
     }
 
     /**
@@ -839,12 +906,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     fun downmixFallback(): Boolean {
         if (!surroundMode || engine.downmix) return false
         val id = surroundId
-        val resume = resumeAfterLoad[0]
+        val resume = resumeAfterLoad
         engine.downmix = true
         if (id != null) playableAudio = playableAudio?.plus(id) // it plays as it is again (downmixed): no "converted" row
         audioStep = "downmix"
         Log.w(TAG, "audio fallback step=downmix: direct stream unavailable key=$epKey stream=${id ?: "-"}")
-        resumeAfterLoad[0] = false
+        resumeAfterLoad = false
         backToDirectPlay(convertedStreams.firstOrNull { x -> x.id == id })
         if (resume) player.playWhenReady = true
         return true
@@ -876,7 +943,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         streamTarget = atMs
         // The stream on the player stops where it is while the new session loads: the last frame stays (PlayerView keeps it
         // while streaming), with the buffering spinner, instead of picture and sound running on and then jumping.
-        if (streaming && player.playWhenReady) { resumeAfterLoad[0] = true; player.playWhenReady = false }
+        if (streaming && player.playWhenReady) { resumeAfterLoad = true; player.playWhenReady = false }
         var next = UUID.randomUUID().toString()
         streamJob = scope.launch {
             var started = false
@@ -1018,7 +1085,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 started = true
                 streamTarget = null
                 streamAudio = null // the badges name it again once the session's audio is known
-                if (resumeAfterLoad[0]) { resumeAfterLoad[0] = false; player.playWhenReady = true }
+                if (resumeAfterLoad) { resumeAfterLoad = false; player.playWhenReady = true }
                 Log.i(
                     TAG,
                     "direct stream start key=$epKey at=${atMs}ms session=$next on=${serverName(on.kind)} audio stream=${s?.id ?: "-"}" +
@@ -1110,8 +1177,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         }
                         StartFailureStep.DIRECT_PLAY -> {
                             Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: refused twice, direct play with audio stream=${bestAudio?.id} codec=${bestAudio?.codec} ch=${bestAudio?.channels}")
-                            val resume = resumeAfterLoad[0]
-                            resumeAfterLoad[0] = false
+                            val resume = resumeAfterLoad
+                            resumeAfterLoad = false
                             streamFailed = true // seeks stay in direct play from here: no flapping between the modes
                             backToDirectPlay(bestAudio)
                             if (resume) player.playWhenReady = true
@@ -1126,17 +1193,18 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         netRetries++
                         scope.launch {
                             delay(1500L * netRetries)
-                            // The direct stream cannot carry on where it broke off: a new session from there.
+                            // Left, another episode, or something else started it again meanwhile (a seek's new session, OK).
+                            if (exiting || switching || loaded?.ratingKey != epKey || streamTarget != null || player.playbackState != Player.STATE_IDLE) return@launch
+                            if (!onScreen()) { stoppedInBackground = true; return@launch } // goes on from here on the way back
+                            // The direct stream cannot carry on where it broke off: a new session from there. Either plays on
+                            // only if the film was not paused meanwhile: the player keeps that through the error.
                             if (streaming) startDirectStream(convertedStream(), position()) else player.prepare()
-                            player.playWhenReady = true
                         }
                     } else {
-                        netFailed = true
+                        failed = true
                         // A refusal (4xx) is the server's answer, not a lost connection: retrying it only buffers for ever.
-                        error = if (isRefusalStatus(status)) {
-                            Log.w(TAG, "playback refused http=$status code=${e.errorCodeName} key=$epKey mode=${playMode()}: not retried")
-                            "The server refused the request (HTTP $status). Press OK to try again."
-                        } else "Can't reach the server (${e.errorCodeName}). Press OK to try again."
+                        if (isRefusalStatus(status)) Log.w(TAG, "playback refused http=$status code=${e.errorCodeName} key=$epKey mode=${playMode()}: not retried")
+                        error = playbackFailureText(e.errorCode, status)
                     }
                 } else if (!transcoding) {
                     val audioOut = e.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
@@ -1149,9 +1217,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     audioStep = if (audioOut) step ?: serverStep else null
                     when {
                         step != null -> {
-                            // Same stream, same position: the player kept both through the error.
+                            // Same stream, same position, playing or paused: the player kept all three through the error.
                             player.prepare()
-                            player.playWhenReady = true
                         }
                         toStream -> {
                             // The refused track's stream no longer counts as one the TV plays as it is.
@@ -1180,7 +1247,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         streamUnavailable()
                     }
                 } else {
-                    error = "Can't play this file (${e.errorCodeName})."
+                    failed = true
+                    error = playbackFailureText(e.errorCode, status)
                 }
             }
             override fun onTracksChanged(tracks: Tracks) {
@@ -1326,6 +1394,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 if (state == Player.STATE_READY && vm.hasPlexStreamsToRestore && streamJob?.isActive != true) vm.restorePlexStreams()
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                readyToPlay = playWhenReady
                 pausedAt[0] = if (playWhenReady) 0L else android.os.SystemClock.elapsedRealtime()
             }
         }
@@ -1360,6 +1429,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (awaitingSound && isPlaying) { delay(3000); letPictureThrough("timeout") }
     }
 
+    // Paused before the sound came (Pause while it loads, standby): no sound will lift the black or the artwork, so the frame does,
+    // or a moment later for a tunneled decoder that reports none while paused.
+    LaunchedEffect(awaitingSound, readyToPlay, resumeAfterLoad, frameSeen, buffering, switching, error) {
+        if (!awaitingSound || switching || buffering || error != null || wantsPlay(readyToPlay, resumeAfterLoad)) return@LaunchedEffect
+        if (!frameSeen) delay(1000)
+        letPictureThrough("paused")
+        frameSeen = true
+    }
+
     LaunchedEffect(player, epKey) {
         var tick = 0
         while (isActive) {
@@ -1378,18 +1456,10 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     // ---------- markers / next episode ----------
     val intro = it.markers.firstOrNull { m -> m.type == "intro" }
-    val credits = it.markers.firstOrNull { m -> m.type == "credits" }
+    /** Skip Intro was used in this episode: its pill does not come back (a rewind into it is on purpose). */
+    var introSkipped by remember(epKey) { mutableStateOf(false) }
     // Derived: the screen only recomposes when a boundary is crossed, not on every position tick.
-    val inIntro by remember(epKey) {
-        derivedStateOf { val p = pos.longValue; intro != null && p in intro.startTimeOffset until intro.endTimeOffset - 1000 }
-    }
-    val inCredits by remember(epKey) {
-        derivedStateOf {
-            val p = pos.longValue
-            (credits != null && p >= credits.startTimeOffset) ||
-                (credits == null && duration() > 0 && p > duration() - 30_000 && it.isEpisode)
-        }
-    }
+    val inIntro by remember(epKey) { derivedStateOf { showsSkipIntro(pos.longValue, intro, introSkipped) } }
     var nextEpisode by remember(epKey) { mutableStateOf<PlexItem?>(null) }
     LaunchedEffect(epKey) { if (it.isEpisode) nextEpisode = vm.nextEpisode(it) }
     var previousEpisode by remember(epKey) { mutableStateOf<PlexItem?>(null) }
@@ -1405,18 +1475,28 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     }
     var countdown by remember(epKey) { mutableStateOf<Int?>(null) }
     var dismissedNext by remember(epKey) { mutableStateOf(false) }
-    val showNext by remember(epKey) { derivedStateOf { inCredits && nextEpisode != null && !dismissedNext } }
+    /** What the end of the title (or credits in its middle) offers now. */
+    val offer by remember(epKey) {
+        derivedStateOf { endOffer(pos.longValue, duration(), it.markers, it.isEpisode, nextEpisode != null) }
+    }
+    val showNext by remember(epKey) { derivedStateOf { offer is EndOffer.NextEpisode && !dismissedNext } }
+    /** Episodes in a row that started by themselves; any key in the player starts the count again. */
+    var autoSwitches by remember { mutableIntStateOf(0) }
+    val counting by remember(epKey) {
+        derivedStateOf { showNext && (offer as? EndOffer.NextEpisode)?.counts == true && !asksStillWatching(autoSwitches) }
+    }
+    /** The episode ended and nobody seems to be watching: its last frame stays, with the question, until OK or Back. */
+    var stillWatching by remember(epKey) { mutableStateOf(false) }
 
     // Standby / another app on top: pause (reports "paused" to Plex) instead of playing on unseen.
     // Also stop(): frees the 4K decoder (other apps may need it) and the large video buffer.
     // Coming back re-prepares at the same position, paused.
-    var stoppedInBackground by remember { mutableStateOf(false) }
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         player.pause()
         // A direct stream on its way (its decision) starts on the way back instead, where it was going.
         val streamPending = streamJob?.isActive == true
         streamJob?.cancel()
-        resumeAfterLoad[0] = false // coming back starts paused, as it always did
+        resumeAfterLoad = false // coming back starts paused, as it always did
         if ((player.playbackState != Player.STATE_IDLE || streamPending) && !exiting) { player.stop(); stoppedInBackground = true }
         // Nothing reads the direct stream meanwhile: its session ends now, a new one starts on the way back.
         if (streaming && !exiting) {
@@ -1425,7 +1505,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
         vm.restorePlexStreams()
     }
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_START) {
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
         if (stoppedInBackground) {
             stoppedInBackground = false
             when {
@@ -1489,7 +1569,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         scrubTarget = null
         val toHome = homeAfterExit || (vm.stack.size >= 2 && vm.stack[vm.stack.lastIndex - 1] == Screen.Home)
         if (toHome) {
-            vm.promoteInUpNext(it, position())
+            // A finished title is about to leave Up Next: brought to the front, it would vanish from there a second later.
+            if (!finished(position(), duration(), it.markers)) vm.promoteInUpNext(it, position())
             if (homeAfterExit) { vm.menuFor = null; vm.tab = 0 } // what Home shows underneath is the Home tab
             vm.playerExiting = true // Home draws underneath from now on (hidden by the black)
         }
@@ -1522,14 +1603,21 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     fun switchTo(next: PlexItem) {
         if (switching || exiting) return
         switching = true
+        startPaused[0] = false
+        failedSwitch = null
+        stillWatching = false
+        failed = false
+        error = null // of a load that failed before: not the next episode's
         controls = false
         panel = false
         stripOpen = false
         scrubTarget = null
         val at = position(); val d = duration()
         player.pause()
-        stoppedKey = it.ratingKey
-        vm.reportStopped(it, at, d)
+        if (stoppedKey != it.ratingKey) { // not again for another try
+            stoppedKey = it.ratingKey
+            vm.reportStopped(it, at, d)
+        }
         timing.reset("switch")
         // Cut to Black cuts at once; the artwork fades in below. Either lifts with the new episode's sound.
         awaitingSound = true
@@ -1545,15 +1633,30 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
         scope.launch {
             val prefetched = vm.hasPrefetched(next.ratingKey)
-            val n = runCatching { vm.playable(next.ratingKey) }.getOrNull()
+            val answer = runCatching { vm.playable(next.ratingKey) }
+            ensureActive()
+            val n = answer.getOrNull()
             timing.onMeta(prefetched)
             if (exiting) return@launch // Back/HOME came first: the player is on its way out
             switching = false
-            if (n == null) { error = "Couldn't load this title."; return@launch }
+            if (n == null) {
+                Log.w(TAG, "title not loaded key=${next.ratingKey}: ${answer.exceptionOrNull()?.let(::safeError) ?: "no such item"}")
+                failedSwitch = next
+                error = loadFailureText(answer.exceptionOrNull())
+                return@launch
+            }
             loaded = n // per-episode state and effects restart from here
             controls = true
             lastInput = System.currentTimeMillis()
         }
+    }
+
+    /** The next episode by itself: the countdown ran out, or the file did. */
+    fun autoSwitch(next: PlexItem) {
+        if (switching || exiting) return
+        autoSwitches++
+        Log.i(TAG, "next episode by itself key=${next.ratingKey} inARow=$autoSwitches")
+        switchTo(next)
     }
 
     // First frame under the artwork and the sound playing: dissolve it away once frames are steady.
@@ -1598,7 +1701,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // Home pressed during playback: leave like Back does.
     LaunchedEffect(vm.playerHomeRequests) { if (vm.playerHomeRequests != homeRequestsSeen) exit(home = true) }
 
-    // End of the title: the next episode, or out the way Back goes.
+    // End of the title: the next episode, or out the way Back goes; nothing from a paused player (see endStep).
     DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -1614,19 +1717,23 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         return
                     }
                     val n = nextEpisode
-                    if (n != null && !dismissedNext) switchTo(n) else exit()
+                    when (endStep(wantsPlay(player.playWhenReady, resumeAfterLoad), n != null, autoSwitches)) {
+                        EndStep.STAY -> Log.i(TAG, "end reached while paused key=$epKey: stays")
+                        EndStep.LEAVE -> exit()
+                        EndStep.ASK -> {
+                            Log.i(TAG, "still watching? key=$epKey after $autoSwitches episodes by themselves")
+                            player.pause()
+                            stillWatching = true
+                        }
+                        EndStep.NEXT -> n?.let(::autoSwitch)
+                    }
                 }
             }
         }
         player.addListener(l)
         onDispose { player.removeListener(l) }
     }
-    LaunchedEffect(epKey, showNext) {
-        if (!showNext) { countdown = null; return@LaunchedEffect }
-        nextEpisode?.let { n -> vm.prefetchPlayable(n); vm.prefetchPlexTwin(n) }
-        for (s in 10 downTo 1) { countdown = s; delay(1000) }
-        nextEpisode?.let { n -> switchTo(n) }
-    }
+    LaunchedEffect(epKey, showNext) { if (showNext) nextEpisode?.let { n -> vm.prefetchPlayable(n); vm.prefetchPlexTwin(n) } }
 
     // Controls up: warm both neighbours' metadata, so picking one starts as fast as the credits' Next does.
     LaunchedEffect(controlsVisible, previousEpisode, nextEpisode) {
@@ -1652,6 +1759,19 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     LaunchedEffect(stripOpen) {
         if (stripOpen) { stripComposed = true; stripP.animateTo(1f, EdgeGlideSpring) }
         else { stripP.animateTo(0f, EdgeGlideSpring); stripComposed = false }
+    }
+
+    // The countdown to the next episode: runs only while the film plays on screen with the pill in sight, holds its number otherwise.
+    LaunchedEffect(epKey, counting) {
+        countdown = null
+        if (!counting) return@LaunchedEffect
+        var left = COUNTDOWN_MS
+        while (left > 0) {
+            countdown = countdownNumber(left)
+            delay(COUNTDOWN_TICK_MS)
+            left = countdownLeft(left, COUNTDOWN_TICK_MS, runs = player.isPlaying && onScreen() && !scrubbing && !panel && !stripOpen)
+        }
+        nextEpisode?.let(::autoSwitch)
     }
 
     // Restarts on any input, and when the track panel or the strip closes, so the bar never sticks.
@@ -1850,12 +1970,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
 
-    fun scrub(deltaMs: Long) {
-        scrubTarget = ((scrubTarget ?: position()) + deltaMs).coerceIn(0L, duration().coerceAtLeast(0L))
-    }
+    /** The last OK that did something (uptimeMillis), the Play press at first: the second half of a quick double one does nothing (quickSecondOk). */
+    val actedAt = remember { longArrayOf(android.os.SystemClock.uptimeMillis()) }
+    fun acted() { actedAt[0] = android.os.SystemClock.uptimeMillis() }
 
-    fun seekBy(ms: Long) {
-        val target = (position() + ms).coerceIn(0L, duration().coerceAtLeast(0L))
+    fun seekTo(targetMs: Long, mode: SeekMode = SeekMode.NEAREST) {
+        val target = targetMs.coerceIn(0L, duration().coerceAtLeast(0L))
+        stillWatching = false
         if (streaming || streamJob?.isActive == true) {
             // The direct stream cannot seek (one on its way would start where it was going): a new session from the target.
             startDirectStream(convertedStream(), target)
@@ -1865,38 +1986,96 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 player.setMediaItem(mediaItemFor(direct = false, startMs = target), 0L); player.prepare()
             } else player.seekTo(target - baseOffset)
         } else {
-            // To the keyframe nearest the target, not the exact frame: tunneled video plays from the keyframe before an exact
+            // To a keyframe near the target, not the exact frame: tunneled video plays from the keyframe before an exact
             // target while the sound waits for the picture to reach it, so the sound came 0.4-2 s after the picture (up to
-            // 4.3 s after the seek, TV log 2026-12-13). From the keyframe both start together, ~1 s after the seek.
-            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            // 4.3 s after the seek, TV log 2026-12-13). From the keyframe both start together, ~1 s after the seek. Which
+            // keyframes will do depends on what the seek is for (SeekMode): exact only where none is near enough for a skip.
+            player.setSeekParameters(mode.params)
             player.seekTo(target)
             player.setSeekParameters(SeekParameters.EXACT)
+            if (mode != SeekMode.NEAREST) Log.i(TAG, "seek ${mode.name.lowercase()} key=$epKey to=${target}ms")
         }
         pos.longValue = target
     }
-
-    fun seekTo(targetMs: Long) { seekBy(targetMs - position()) }
 
     /** Play from a key. After a long pause it starts a little earlier: the sound system needs a moment (RESUME_REWIND_AFTER_MS). */
     fun resume() {
         val paused = if (pausedAt[0] > 0L) android.os.SystemClock.elapsedRealtime() - pausedAt[0] else 0L
         if (paused >= RESUME_REWIND_AFTER_MS && !player.playWhenReady && scrubTarget == null && position() > RESUME_REWIND_MS) {
             Log.i(TAG, "resume after pause=${paused / 1000}s: ${RESUME_REWIND_MS / 1000}s earlier key=$epKey")
-            seekBy(-RESUME_REWIND_MS)
+            seekTo(position() - RESUME_REWIND_MS, SeekMode.BACK)
             // A new direct stream session is loading: playback goes on when it is on the player, not on the old stream meanwhile.
-            if (streamTarget != null) { resumeAfterLoad[0] = true; return }
+            if (streamTarget != null) { resumeAfterLoad = true; return }
         }
         player.play()
     }
 
-    // Commit once the remote goes quiet. (A flow, not a keyed effect: no recomposition per scrub step.)
+    /** OK (or Play) on an error: the same stream at the same position, which the player kept through it; a server's stream starts anew there. */
+    fun tryAgain() {
+        failed = false; netRetries = 0; error = null
+        player.playWhenReady = true // before a new session, which takes the wish over (startDirectStream)
+        if (streaming) { startDirectStream(convertedStream(), position()); return }
+        if (transcoding) player.setMediaItem(mediaItemFor(direct = false, startMs = position()), 0L)
+        player.prepare()
+    }
+
+    /** Play or pause, as asked for by a key: what is meant, whether or not the player is moving at this moment. */
+    fun setPlay(on: Boolean) {
+        when {
+            !on -> { resumeAfterLoad = false; player.pause() }
+            failed -> tryAgain()
+            // The player holds the last frame for the session on its way: only the wish changes.
+            streaming && streamTarget != null -> resumeAfterLoad = true
+            // The end was reached while paused, or the question is up: Play goes on.
+            player.playbackState == Player.STATE_ENDED -> { val n = nextEpisode; if (n != null) switchTo(n) else exit() }
+            else -> resume()
+        }
+    }
+
+    fun togglePlay() = setPlay(failed || !wantsPlay(player.playWhenReady, resumeAfterLoad))
+
+    /** When a seek key was last pressed or repeated (its event's own time), and whether one is down. */
+    var scrubKeyAt by remember { mutableLongStateOf(0L) }
+    val seekKeyDown = remember { booleanArrayOf(false) }
+    fun scrub(e: KeyEvent, dir: Int) {
+        val k = e.nativeKeyEvent
+        seekKeyDown[0] = true
+        scrubTarget = scrubTo(scrubTarget ?: position(), dir, k.repeatCount, k.eventTime - k.downTime, k.eventTime - scrubKeyAt, duration())
+        scrubKeyAt = k.eventTime
+        controls = true
+    }
+    fun commitScrub() {
+        val t = scrubTarget ?: return
+        seekTo(t)
+        scrubTarget = null
+        acted() // an OK meant for this scrub may come just after it was committed: it must not pause
+    }
+
+    // Commit once the remote goes quiet. (A flow, not a keyed effect: no recomposition per scrub step.) A held key's first
+    // repeat comes about as late as the commit would: while a key is down it waits for it, but not for ever (a lost key up).
     LaunchedEffect(player, epKey) {
-        snapshotFlow { scrubTarget }.collectLatest { t ->
+        snapshotFlow { scrubTarget to scrubKeyAt }.collectLatest { (t, _) ->
             if (t == null) return@collectLatest
             delay(400)
-            seekTo(t)
-            scrubTarget = null
+            var waited = 0
+            while (seekKeyDown[0] && waited++ < 12) delay(50)
+            commitScrub()
         }
+    }
+
+    /** The OK key on the picture: what its pill says, else play or pause. */
+    fun pressOk() {
+        val o = offer
+        val n = nextEpisode
+        when {
+            scrubTarget != null -> commitScrub()
+            quickSecondOk(android.os.SystemClock.uptimeMillis(), actedAt[0]) -> Unit
+            (stillWatching || showNext) && n != null -> { acted(); switchTo(n) }
+            inIntro && intro != null -> { acted(); introSkipped = true; seekTo(intro.endTimeOffset, SeekMode.SKIP) }
+            o is EndOffer.SkipCredits -> { acted(); seekTo(o.toMs, SeekMode.SKIP) }
+            else -> togglePlay()
+        }
+        controls = true
     }
 
     Box(
@@ -1908,6 +2087,27 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             .onFocusChanged { rootHasFocus[0] = it.hasFocus; rootFocused[0] = it.isFocused }
             .focusable()
             .onPreviewKeyEvent { e ->
+                val press = e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0
+                if (e.type == KeyEventType.KeyDown) autoSwitches = 0 // somebody is there
+                if (e.type == KeyEventType.KeyUp && e.key in SEEK_KEYS) seekKeyDown[0] = false
+                // On its way out: every key is the player's, and none does anything (HOME never comes as a key).
+                if (exiting) return@onPreviewKeyEvent e.key !in VOLUME_KEYS
+                if (e.key !in BACK_KEYS) {
+                    if (switching) {
+                        // The next episode is loading: a media key only decides whether it will play or wait paused.
+                        if (press) when (e.key) {
+                            Key.MediaPause -> startPaused[0] = true
+                            Key.MediaPlay -> startPaused[0] = false
+                            Key.MediaPlayPause -> startPaused[0] = !startPaused[0]
+                        }
+                        return@onPreviewKeyEvent e.key !in VOLUME_KEYS
+                    }
+                    failedSwitch?.let { n ->
+                        // It did not load: OK asks again. The episode before is over and reported: nothing starts it again.
+                        if (press && (e.key in OK_KEYS || e.key == Key.MediaPlay || e.key == Key.MediaPlayPause)) { acted(); switchTo(n) }
+                        return@onPreviewKeyEvent e.key !in VOLUME_KEYS
+                    }
+                }
                 if (panel) {
                     // The panel only owns Up/Down/OK (choosing a track). Everything else keeps
                     // controlling the movie, so you can scrub or pause with the panel open.
@@ -1917,16 +2117,17 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         e.key == Key.Enter || e.key == Key.NumPadEnter
                     ) {
                         if (e.type == KeyEventType.KeyDown) panelInput = System.currentTimeMillis()
+                        if (press && e.key in OK_KEYS) acted() // the row's click closes the panel: a second OK then must not pause
                         return@onPreviewKeyEvent false
                     }
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
                     panelInput = System.currentTimeMillis()
                     when (e.key) {
-                        Key.DirectionLeft, Key.MediaRewind -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, -1)); controls = true }
-                        Key.DirectionRight, Key.MediaFastForward -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, 1)); controls = true }
-                        Key.MediaPlayPause -> { if (player.isPlaying) player.pause() else resume(); controls = true }
-                        Key.MediaPlay -> resume()
-                        Key.MediaPause -> { player.pause(); controls = true }
+                        Key.DirectionLeft, Key.MediaRewind -> scrub(e, -1)
+                        Key.DirectionRight, Key.MediaFastForward -> scrub(e, 1)
+                        Key.MediaPlayPause -> if (press) { togglePlay(); controls = true }
+                        Key.MediaPlay -> if (press) setPlay(true)
+                        Key.MediaPause -> { setPlay(false); controls = true }
                         else -> return@onPreviewKeyEvent false
                     }
                     return@onPreviewKeyEvent true
@@ -1935,11 +2136,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     return@onPreviewKeyEvent e.key == Key.Back // handled on KeyDown
                 }
                 lastInput = System.currentTimeMillis()
-                if (netFailed && (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter)) {
-                    // Same stream, same position: the player kept both through the error (the direct stream: a new session there).
-                    netFailed = false; netRetries = 0; error = null
-                    if (streaming) startDirectStream(convertedStream(), position()) else player.prepare()
-                    player.playWhenReady = true
+                if (failed && e.key in OK_KEYS) {
+                    if (press && !quickSecondOk(android.os.SystemClock.uptimeMillis(), actedAt[0])) { acted(); tryAgain() }
                     return@onPreviewKeyEvent true
                 }
                 // What was on screen before this key; any key brings a paused picture's controls back, unless it hides them again below.
@@ -1960,27 +2158,22 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                             return@onPreviewKeyEvent true
                         }
                         Key.Back, Key.Escape -> { stripOpen = false; return@onPreviewKeyEvent true } // the controls stay
-                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> return@onPreviewKeyEvent !stripFocused[0] // the card's own click
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { // the card's own click
+                            if (press) acted()
+                            return@onPreviewKeyEvent !stripFocused[0]
+                        }
                     }
                 }
                 when (e.key) {
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        when {
-                            scrubTarget != null -> { val t: Long = scrubTarget ?: 0L; seekTo(t); scrubTarget = null }
-                            showNext -> nextEpisode?.let { n -> switchTo(n) }
-                            inIntro -> intro?.let { m -> seekBy(m.endTimeOffset - position()) }
-                            inCredits && credits != null && nextEpisode == null -> seekBy(duration() - position())
-                            else -> { if (player.isPlaying) player.pause() else resume() }
-                        }
-                        controls = true
-                    }
-                    Key.MediaPlayPause -> { if (player.isPlaying) player.pause() else resume(); controls = true }
-                    Key.MediaPlay -> resume()
-                    Key.MediaPause -> { player.pause(); controls = true }
-                    Key.DirectionLeft, Key.MediaRewind -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, -1)); controls = true }
-                    Key.DirectionRight, Key.MediaFastForward -> { scrub(scrubStep(e.nativeKeyEvent.repeatCount, 1)); controls = true }
-                    Key.MediaNext -> nextEpisode?.let { n -> switchTo(n) }
-                    Key.MediaPrevious -> previousEpisode?.let { p -> switchTo(p) }
+                    // A held key counts once: repeated it paused and played by turns, or ran through the episodes.
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> if (press) pressOk()
+                    Key.MediaPlayPause -> if (press) { togglePlay(); controls = true }
+                    Key.MediaPlay -> if (press) setPlay(true)
+                    Key.MediaPause -> { setPlay(false); controls = true }
+                    Key.DirectionLeft, Key.MediaRewind -> scrub(e, -1)
+                    Key.DirectionRight, Key.MediaFastForward -> scrub(e, 1)
+                    Key.MediaNext -> if (press) nextEpisode?.let { n -> switchTo(n) }
+                    Key.MediaPrevious -> if (press) previousEpisode?.let { p -> switchTo(p) }
                     // Three layers: the panel above, the clean picture, the controls (and episodes) below.
                     // A held key moves one layer, not several.
                     Key.DirectionUp -> if (e.nativeKeyEvent.repeatCount == 0) {
@@ -2006,6 +2199,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.Back, Key.Escape -> {
                         when {
                             scrubTarget != null -> scrubTarget = null
+                            stillWatching || failedSwitch != null -> exit()
                             showNext -> dismissedNext = true
                             // Controls up (paused too): Back hides them; Back on the clean picture leaves.
                             shown -> { controls = false; if (!isPlaying) pausedHidden = true }
@@ -2100,9 +2294,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         FadeVisibility(showSpinner && cover.gone, modifier = Modifier.align(Alignment.Center)) {
             Spinner()
         }
-        error?.let { msg ->
-            Text(msg, color = Tok.Text, fontSize = 18.sp, modifier = Modifier.align(Alignment.Center))
-        }
+        ErrorText(error, overArt = !cover.gone, Modifier.align(Alignment.Center))
 
         // Controls: title top-left, scrubber at the bottom. Faded by hand (ModulateAlpha) instead of
         // AnimatedVisibility: a full-screen fade would otherwise render into an offscreen buffer over
@@ -2122,7 +2314,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 { convertedBadges }, pos, { scrubTarget }, { duration() }, bif,
                 status = {
                     buildString {
-                        if (!isPlaying && !buffering && streamTarget == null) append("Paused  ·  ")
+                        if (!wantsPlay(readyToPlay, resumeAfterLoad)) append("Paused  ·  ") // also while it loads
                         append("↑ Audio & Subtitles")
                         if (it.isEpisode && (stripEntries?.size ?: 0) > 1) append("  ·  ↓ Episodes")
                         if (vm.prefs.playbackStats) {
@@ -2147,12 +2339,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             )
         }
 
-        // Skip Intro / Skip Credits / Next Episode — OK activates whichever is showing.
+        // Skip Intro / Skip Credits / Next Episode: OK activates whichever is showing (pressOk).
         val pill = when {
-            scrubbing || switching || stripOpen -> null
+            scrubbing || switching || stripOpen || exiting || error != null -> null
+            stillWatching -> "Still watching?  OK continues"
             showNext -> "Next Episode" + (countdown?.let { s -> "  ·  $s" } ?: "")
             inIntro -> "Skip Intro"
-            inCredits && credits != null && nextEpisode == null -> "Skip Credits"
+            offer is EndOffer.SkipCredits -> "Skip Credits"
             else -> null
         }
         FadeVisibility(pill != null, modifier = Modifier.align(Alignment.BottomEnd)) {
@@ -2198,6 +2391,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             }
         }
     }
+}
+
+/** What went wrong and what OK does; below the title's logo while the artwork covers the picture ([overArt]). */
+@Composable
+private fun ErrorText(text: String?, overArt: Boolean, modifier: Modifier = Modifier) {
+    if (text != null) Text(text, color = Tok.Text, fontSize = 18.sp, modifier = modifier.padding(top = if (overArt) 260.dp else 0.dp))
 }
 
 /** The artwork cover: the title's backdrop and scrim (as Backdrop draws them), its logo or name, and a calm spinner. */
@@ -2422,13 +2621,6 @@ internal fun clock(ms: Long): String {
     return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%d:%02d", m, s)
 }
 
-internal fun scrubStep(repeat: Int, dir: Int): Long = dir * when {
-    repeat > 20 -> 120_000L
-    repeat > 8 -> 60_000L
-    repeat > 2 -> 30_000L
-    else -> 10_000L
-}
-
 /** Title top-left, scrubber at the bottom. Reads of the fast-changing state happen in here, not in the screen. */
 @Composable
 private fun ControlsOverlay(
@@ -2510,7 +2702,7 @@ private fun Scrubber(
     val d = duration().coerceAtLeast(1L)
     val shown = target ?: pos.longValue
     val fraction = (shown.toFloat() / d).coerceIn(0f, 1f)
-    // Bar and thumbnail follow this, read in the layout/draw phase only: steps of 10-120 s glide
+    // Bar and thumbnail follow this, read in the layout/draw phase only: the steps (scrubTo) glide
     // (a spring keeps its velocity across the next key repeat, so it never lags a held key), and
     // normal playback just tracks the position.
     val frac = remember { Animatable(fraction) }
@@ -2518,15 +2710,26 @@ private fun Scrubber(
     LaunchedEffect(fraction, scrubbing) {
         if (scrubbing) frac.animateTo(fraction, spring(stiffness = 800f)) else frac.snapTo(fraction)
     }
+    // "Ends at": worked out with the position ticks that recompose this anyway, and each minute (paused, the position stands
+    // still and the end moves on); formatted only when it changed (steadyEnd).
+    val ctx = LocalContext.current
+    var minute by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(60_000L - System.currentTimeMillis() % 60_000L); minute++ } }
+    val ends = remember { longArrayOf(0L) }
+    ends[0] = remember(shown, d, minute) { steadyEnd(ends[0], System.currentTimeMillis() + d - shown) }
+    val endsAt = remember(ends[0]) { android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(ends[0])) }
     Column(modifier.fillMaxWidth().padding(horizontal = Tok.Edge, vertical = 40.dp)) {
         if (target != null && bif != null) ScrubPreview(bif, target, frac)
         ScrubBar(frac, Modifier.height(6.dp))
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth()) {
             Text(clock(shown), color = Tok.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.weight(1f))
-            Text(status(), color = Tok.Text3, fontSize = 13.sp)
-            Spacer(Modifier.weight(1f))
+            // Takes what the times leave (its longest text wraps, instead of pushing them out).
+            Text(status(), color = Tok.Text3, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+            if (d > 1L) {
+                Text("Ends at $endsAt", color = Tok.Text3, fontSize = 13.sp, maxLines = 1)
+                Spacer(Modifier.width(12.dp))
+            }
             Text("-" + clock(d - shown), color = Tok.Text2, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
     }
