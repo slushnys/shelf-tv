@@ -11,13 +11,13 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
-- **1.8.0, first on the TV** (`adb logcat -s Shelf`; `debug.shelf.noaudio=1` for a silent run):
-  - the real list: `watchlist: <n> titles in <ms>ms`, a minute later `watchlist: unchanged` (else plex.tv answers no 304 and every read is a full one), `watchlist match on plex: <held> of <asked>`; a film added in the Plex app on the phone is there within a minute; Add and Remove on the TV show in the Plex app.
-  - `seerr: found <version> at <host>` before any sign-in; the first Download: `seerr: signed in, auto-request movies=off shows=off` (on: turn it off in Settings first, or every title added downloads). Undo within 5 s sends nothing; a real one: `seerr request movie tmdb=<id>: 201`, then the percent and Play by themselves. Seerr keeps the Plex token Shelf signs in with. A show with seasons already there or requested: the shape of `requests[].seasons[]` is assumed.
-  - a trailer's sound through the sound system, Left and Right, standby during one; its picture coming to the front from the muted one without a black frame; "Find Trailer on YouTube" (Tampopo) opens the search in the YouTube app.
-  - Speak opens Google's voice input at once, no chooser; the first result has the focus.
+- **1.8.0, still to check on the TV** (installed and walked there in silent mode, see its Verification; `adb logcat -s Shelf`):
+  - the first Download: `seerr: signed in, auto-request movies=off shows=off` (on: turn it off in Settings first, or every title added downloads). Undo within 5 s sends nothing; a real one: `seerr request movie tmdb=<id>: 201`, then the percent and Play by themselves. Seerr keeps the Plex token Shelf signs in with. A show with seasons already there or requested: the shape of `requests[].seasons[]` is assumed.
+  - a trailer's sound through the sound system, standby during one; its picture coming to the front from the muted one without a black frame; "Find Trailer on YouTube" opens the search in the YouTube app.
+  - a film added in the Plex app on the phone is on Home within a minute; Add and Remove on the TV show in the Plex app; a title of the list that the library has (`watchlist match on plex: <held> of <asked>`, mark "Ready").
+  - after Speak the first result has the focus.
   - Sign In to Plex Again (Settings, Watchlist; there only while plex.tv refuses the sign-in): read, never walked, it needs a real account.
-  - fluency: the Watchlist row with 20-30 titles while a poster's hero changes, and a trailer page's opening.
+  - fluency of the Watchlist row with 20-30 titles.
 - **Watchlist, known limits:** a Plex library matched by legacy agents (no `plex://` guids) is not recognised as holding a title, so Download is offered (Seerr then answers that it is there); a requested show asks for no further season until Seerr has finished the first; a Jellyfin library's titles cannot be added from their menu (no Plex id), only through Search or the phone.
 - **Home with the server away and nothing saved:** the line that says so is scrolled out of view by the first focus on Apps (1.7.0 too).
 - **1.7.0, first on the TV:** install the released build and check the crash log; a real Jellyfin sign-in (Media Server → "Jellyfin: Enter the server's address"; picking the server found uses the saved sign-in while it works); a Plex film and its TrueHD track (E-AC3 7.1, badge "Audio converted by Plex, E-AC3 7.1"); hold a seek through a long Jellyfin title (thumbnails, no crash).
@@ -141,7 +141,8 @@ The Plex Watchlist on Home: see on the TV what was saved on the phone, watch the
 ### Verification
 - Built (R8), lint without errors, 184 unit tests (the list and its pending changes, every download state, seasons, sign-in and sign-out, search headings, addresses, the requests' bodies), some against a pretended plex.tv, Plex server and Seerr.
 - Walked on an Android TV emulator against pretended servers, on Plex and on Jellyfin, by the builder and by an independent review; what both found is fixed and each case was repeated there, where it matters with the network's answers up to 1.5 s late. The main path and the last corrected cases also with an R8 build.
-- **Nothing of it has run on the TV, or against the real Watchlist and Seerr, yet** (the TV was not reachable): see Open items. Commits 44507d4 to a1c7da7.
+- Installed on the TV over 1.7.0 and walked over adb in silent mode (`debug.shelf.noaudio=1`), no crash: the real Watchlist in 0.8 s, then `unchanged`; Seerr found with no sign-in; a title's page; two trailers full screen, Left, Back to the page and to the right poster; the hold-OK menu, the page still while it closes; Speak opens Google's voice input with no chooser; a typed search; 1 janky frame of 267 along the Watchlist row, as in the other rows.
+- **Not yet on the TV: sound, Download with the real Seerr, Add and Remove on the real list**: see Open items. Commits 44507d4 to a1c7da7.
 
 ## [1.7.0] - 2026-12-22
 
