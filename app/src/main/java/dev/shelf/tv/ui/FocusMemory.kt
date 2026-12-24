@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -33,6 +34,10 @@ class FocusMemory {
 
     private var pendingKey by mutableStateOf<String?>(DEFAULT)
 
+    /** Counts the requests: the same tile asked for again (it could not take the focus the first time) is a new one. */
+    internal var asks by mutableIntStateOf(0)
+        private set
+
     /** Key presses seen on tiles of the current screen; a press after [pending] was set means the user took over. */
     private var presses = 0
     private var pendingAtPress = 0
@@ -40,7 +45,7 @@ class FocusMemory {
     /** Key that should take focus next; [DEFAULT] means "the screen's default tile". */
     var pending: String?
         get() = pendingKey
-        set(v) { pendingKey = v; pendingAtPress = presses }
+        set(v) { pendingKey = v; pendingAtPress = presses; asks++ }
 
     fun enter(screen: Screen) {
         current = screen.toString()
@@ -60,7 +65,7 @@ class FocusMemory {
      */
     fun place(screen: String = current): String? {
         val p = pendingKey
-        return if (screen != current || p == null || userMoved()) last[screen] else p.takeIf { it != DEFAULT }
+        return (if (screen != current || p == null || userMoved()) last[screen] else p).takeIf { it != DEFAULT }
     }
 
     fun focused(key: String) {
@@ -82,8 +87,12 @@ class FocusMemory {
         if (last[screen] == key) last[screen] = successor
     }
 
-    /** [key] of the current screen, or what took its place. */
-    fun resolve(key: String): String = moved["$current|$key"] ?: key
+    /** [key] of the current screen, or what took its place (which may have left in its turn). */
+    fun resolve(key: String): String {
+        val seen = hashSetOf(key)
+        var at = key
+        while (true) at = moved["$current|$at"]?.takeIf { seen.add(it) } ?: return at
+    }
 
     fun consumed() { pendingKey = null }
 
@@ -127,7 +136,7 @@ fun Modifier.remembersFocus(key: String, memory: FocusMemory, isDefault: Boolean
     val request by remember(key, owner) {
         derivedStateOf {
             val p = memory.pending
-            if (owner == memory.current && (p == key || (p == FocusMemory.DEFAULT && default))) p else null
+            if (owner == memory.current && (p == key || (p == FocusMemory.DEFAULT && default))) memory.asks else null
         }
     }
     val asked = request
@@ -171,16 +180,53 @@ fun FocusFallback(memory: FocusMemory) {
     }
 }
 
+/**
+ * The tiles of [rows] hand the focus on: when the one the person is on leaves, [focusAfterChange] says which takes it. Every
+ * list that can change under the focus has one, at a place that stays composed when a whole row goes.
+ */
+@Composable
+fun KeepFocus(vm: ShelfViewModel, rows: List<FocusRow>) {
+    val mem = vm.focus
+    val screen = LocalFocusScope.current
+    val before = remember { arrayOf(rows) }
+    val moveTo = remember { arrayOfNulls<String>(1) }
+    // Worked out while composing: the list drops the tile later, and whatever takes focus then would be remembered instead.
+    val was = before[0]
+    if (was != rows) {
+        before[0] = rows
+        val place = mem.place(screen)
+        val next = place?.let { focusAfterChange(was, it, rows) }
+        if (place != null && next != null) {
+            mem.gone(screen, place, next)
+            moveTo[0] = next
+        }
+    }
+    LaunchedEffect(rows) {
+        val next = moveTo[0] ?: return@LaunchedEffect
+        moveTo[0] = null
+        // Under a menu or another screen the successor is remembered: it takes the focus when they give it back.
+        if (mem.current == screen && vm.menuFor == null) mem.pending = next
+    }
+}
+
 /** One row's last focused tile: its key (saveable, owned by the row) and the live tiles' requesters. */
 class RowFocus(val last: androidx.compose.runtime.MutableState<String?>) {
     val requesters = HashMap<String, FocusRequester>()
+    /** Where focus lands when none of the row's tiles had it before (or that one is gone); null: the nearest tile. */
+    var entry: String? = null
+}
+
+@Composable
+fun rememberRowFocus(entry: String? = null): RowFocus {
+    val last = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    return remember { RowFocus(last) }.also { it.entry = entry }
 }
 
 /** The row the tiles below sit in, if it restores focus ([remembersFocus] reports to it). */
 val LocalRowFocus = androidx.compose.runtime.staticCompositionLocalOf<RowFocus?> { null }
 
 /**
- * Up/Down into the row lands on its last focused tile; if that tile is gone, the default search goes on. Left and Right stay
+ * Up/Down into the row lands on its last focused tile, else on its [RowFocus.entry], else the default search goes on. Left and Right stay
  * in the row: past the end of a short one the search found the top bar's icons.
  */
 fun Modifier.restoresRowFocus(row: RowFocus): Modifier = this
@@ -194,7 +240,8 @@ fun Modifier.restoresRowFocus(row: RowFocus): Modifier = this
             if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up ||
                 requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Down
             ) {
-                row.last.value?.let { row.requesters[it] }?.let { r -> val _ = runCatching { r.requestFocus() } }
+                val tile = row.last.value?.let { row.requesters[it] } ?: row.entry?.let { row.requesters[it] }
+                tile?.let { r -> val _ = runCatching { r.requestFocus() } }
             }
         }
     }

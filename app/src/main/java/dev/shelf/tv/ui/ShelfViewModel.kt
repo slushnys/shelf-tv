@@ -374,6 +374,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Choices the menu's card shows instead of the item's actions (a show's seasons); and a count of its openings. */
     var menuChoices: List<MenuAction>? = null
         private set
+    /** What those choices answer, said over them; null: they speak for themselves. */
+    var menuQuestion: String? = null
+        private set
     var menuSeq by androidx.compose.runtime.mutableIntStateOf(0)
         private set
     /** What a plain OK does on the tile the menu came from: plays it (true) or opens its page. The menu never repeats it. */
@@ -382,6 +385,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun openMenu(item: PlexItem, okPlays: Boolean) {
         menuOkPlays = okPlays
         menuChoices = null
+        menuQuestion = null
         if (item.isCatalog) watchlist.seed(item)
         // A card with nothing in it could take no focus: it is not opened.
         if (menuActions(item).isEmpty()) return
@@ -399,8 +403,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** An OK this soon after a menu entry's is the second half of a double one: it must not press what has the focus now. */
     fun justAfterMenu(): Boolean = menuFor == null && android.os.SystemClock.uptimeMillis() - menuRunAt < DOUBLE_PRESS_MS
 
-    private fun openChoices(item: PlexItem, choices: List<MenuAction>) {
+    private fun openChoices(item: PlexItem, choices: List<MenuAction>, question: String? = null) {
         menuChoices = choices
+        menuQuestion = question
         menuSeq++
         menuFor = item
     }
@@ -429,7 +434,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     private var changedWhileAway = false
     private var liveRefreshJob: Job? = null
     private var refreshJob: Job? = null
-    private var refocusAfterRefresh = false
 
     /** The item whose art currently fills the background. */
     var spotlight by mutableStateOf<PlexItem?>(null)
@@ -1216,10 +1220,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 watchlist.match() // the library may have gained what Seerr downloaded, and marks have moved
                 // Open screens reload on this: only when Home actually changed.
                 if (changed) dataVersion++
-                // The tile acted on may be gone now; land on the row's first tile, not the top bar.
-                // A Watchlist tile stays where it is (one that leaves hands its focus on by itself, see KeepWatchlistFocus).
-                if (refocusAfterRefresh && screen == Screen.Home && focus.place()?.startsWith("wl:") != true) focus.pending = FocusMemory.DEFAULT
-                refocusAfterRefresh = false
                 val known = continueWatching + recent.flatMap { it.items } + watchlist.items + watchlist.heldItems
                 if (spotlightGone(screen == Screen.Home && tab == 0, known, spotlight?.ratingKey)) spotlight = null
                 if (spotlight == null) spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
@@ -1965,7 +1965,6 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                         Log.w(TAG, "menu action: ${safeError(it)}")
                         say("${item.headline} was not changed. Try again.")
                     }
-                refocusAfterRefresh = true
                 refresh(force = true)
             }
         }
@@ -1985,8 +1984,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (resume) list += MenuAction("Play from Beginning") { menuFor = null; play(item, fromStart = true) }
         val c = clientFor(s)
-        list += if (item.watched) MenuAction("Mark as Unwatched") { act { c.markUnwatched(s, item.ratingKey) } }
+        val mark = if (item.watched) MenuAction("Mark as Unwatched") { act { c.markUnwatched(s, item.ratingKey) } }
         else MenuAction("Mark as Watched") { act { c.markWatched(s, item.ratingKey) } }
+        // A show or a season is many episodes, and the place in the series goes with them: asked first, the harmless answer first.
+        list += if (playable) mark else MenuAction(mark.label) {
+            openChoices(item, listOf(MenuAction("Cancel") { menuFor = null }, mark), markAllQuestion(item, watched = !item.watched))
+        }
         if (continueWatching.any { it.ratingKey == item.ratingKey } && c.canRemoveFromContinueWatching(item)) {
             list += MenuAction("Remove from Up Next") { act { c.removeFromContinueWatching(s, item.ratingKey) } }
         }

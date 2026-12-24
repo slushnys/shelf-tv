@@ -51,6 +51,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -155,24 +156,30 @@ fun SearchScreen(vm: ShelfViewModel) {
         }.also { speechHandlers = it }
     }
     val canSpeak = handlers?.isNotEmpty()
-    /** The query was just spoken: its first result takes the focus, which is still on Speak. */
-    var spoken by remember { mutableStateOf(false) }
+    /** The query was just finished on this tile (spoken on Speak, or the keyboard's Search in the field): its first result takes the focus from there. */
+    var finishedOn by remember { mutableStateOf<String?>(null) }
+    /** The query the results on screen are the whole answer to. */
+    var answered by remember { mutableStateOf(kept?.query) }
     fun landOnFirst(found: List<PlexItem>?) {
         val first = found?.firstOrNull() ?: return
-        if (!spoken) return
-        spoken = false
-        if (mem.place() == "search-mic") mem.pending = "q" + first.ratingKey
+        val from = finishedOn ?: return
+        finishedOn = null
+        if (mem.place() == from) mem.pending = "q" + first.ratingKey
+    }
+    /** Lands at once when the answer is there (the same words again: nothing is searched anew), else as soon as it comes. */
+    fun finish(from: String) {
+        finishedOn = from
+        if (answered == query.trim()) { landOnFirst(results.orEmpty() + online.orEmpty()); finishedOn = null }
     }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
-            spoken = true
-            // The same words again: nothing is searched anew, the results are there.
-            if (it == query) landOnFirst(results.orEmpty() + online.orEmpty()) else query = it
+            query = it
+            finish("search-mic")
         }
     }
 
     LaunchedEffect(query, vm.server, signedIn) {
-        if (query.isBlank()) { results = null; online = null; failed = false; onlineFailed = false; unsure = false; return@LaunchedEffect }
+        if (query.isBlank()) { answered = null; results = null; online = null; failed = false; onlineFailed = false; unsure = false; return@LaunchedEffect }
         delay(350)
         val asked = query.trim()
         // Both at once; either may fail without hiding the other.
@@ -191,12 +198,15 @@ fun SearchScreen(vm: ShelfViewModel) {
             val (own, beyond) = splitResults(found ?: emptyList(), more ?: emptyList(), held ?: emptyMap())
             results = own
             online = beyond
+            answered = asked
             landOnFirst(own + beyond)
-            spoken = false
+            finishedOn = null
             vm.lastSearch = SearchResults(asked, own, beyond)
         }
     }
 
+    KeepFocus(vm, remember(results, online) { listOf(FocusRow("field", listOf("search-field")), FocusRow("results", (results.orEmpty() + online.orEmpty()).map { "q" + it.ratingKey })) })
+    val keyboard = LocalSoftwareKeyboardController.current
     val firstTile = remember { FocusRequester() }
     val firstKey = (results?.firstOrNull() ?: online?.firstOrNull())?.ratingKey
     val lines = searchLines(
@@ -239,12 +249,15 @@ fun SearchScreen(vm: ShelfViewModel) {
                             @Suppress("DEPRECATION") // TextFieldState overload: different IME/focus handling, not verified on the TV
                             BasicTextField(
                                 value = query,
-                                onValueChange = { query = it },
+                                onValueChange = { query = it; finishedOn = null },
                                 singleLine = true,
                                 textStyle = TextStyle(color = if (fieldFocused) Color.Black else Tok.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium),
                                 cursorBrush = SolidColor(if (fieldFocused) Color.Black else Color.White),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { }),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    keyboard?.hide() // it lies over the results
+                                    if (query.isNotBlank()) finish("search-field")
+                                }),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .remembersFocus("search-field", mem, isDefault = canSpeak == false)

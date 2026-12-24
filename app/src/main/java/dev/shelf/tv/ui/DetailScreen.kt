@@ -28,13 +28,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
 import androidx.compose.ui.focus.onFocusChanged
@@ -65,8 +62,19 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     var item by remember(ratingKey) { mutableStateOf(vm.seedFor(ratingKey)) }
     val rise = rememberRise(ratingKey)
     var seasons by remember(ratingKey) { mutableStateOf<List<PlexItem>>(emptyList()) }
-    // The pill that is selected/focused right now; the episodes below follow it after a short settle.
-    var season by remember(ratingKey) { mutableStateOf<PlexItem?>(null) }
+    val mem = vm.focus
+    val here = Screen.Detail(ratingKey).toString()
+    // Opened anew: the page starts at its top, on Play. Come back to (from the player, a trailer, Search): as it was left.
+    val anew = LocalHeroHandoff.current?.anew != false
+    LaunchedEffect(ratingKey) { if (anew && vm.screen.toString() == here && !mem.userMoved()) { mem.forget(here); mem.pending = FocusMemory.DEFAULT } }
+    // The pill that is selected/focused right now; the episodes below follow it after a short settle. Back on a pill or an
+    // episode it is the season left (its data follows); elsewhere the one of the episode to watch next.
+    val seasonLeft = rememberSaveable(ratingKey) { arrayOfNulls<String>(1) }
+    var season by remember(ratingKey) {
+        val inSeason = !anew && mem.lastKey(here)?.let { k -> k.startsWith("s") || k.startsWith("e") } == true
+        mutableStateOf(if (inSeason) seasonLeft[0]?.let { key -> PlexItem(ratingKey = key, type = "season", title = "") } else null)
+    }
+    season?.let { s -> seasonLeft[0] = s.ratingKey }
     // Episodes on screen and the season they belong to: they stay until the next season's arrive.
     var episodes by remember(ratingKey) { mutableStateOf<List<PlexItem>?>(null) }
     var episodesSeason by remember(ratingKey) { mutableStateOf<String?>(null) }
@@ -78,13 +86,12 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     var loadDone by remember(ratingKey) { mutableStateOf(false) }
     // The dataVersion all of it was last read at: what did not load is read again when the server is back, the rest is not.
     val readAt = remember(ratingKey) { intArrayOf(-1) }
-    val mem = vm.focus
-    val seasonFR = remember(ratingKey) { FocusRequester() }
-    val episodeFR = remember(ratingKey) { FocusRequester() }
-    // A FocusRequester that isn't attached throws when used as a restore fallback.
-    val seasonAttached = remember(ratingKey) { booleanArrayOf(false) }
-    val episodeAttached = remember(ratingKey) { booleanArrayOf(false) }
-    val seasonRow = androidx.compose.foundation.lazy.rememberLazyListState()
+    val page = rememberLazyListState()
+    val seasonRow = rememberLazyListState()
+    val seasonFocus = rememberRowFocus(season?.let { s -> "s" + s.ratingKey })
+    val episodeFocus = rememberRowFocus()
+    // Before the first layout: what the page was left like the last time is not for this one.
+    remember(ratingKey) { if (anew) { page.requestScrollToItem(0); episodeFocus.last.value = null }; ratingKey }
 
     LaunchedEffect(ratingKey, vm.dataVersion, vm.serverBack) {
         val version = vm.dataVersion
@@ -150,13 +157,12 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     }
 
     val next: PlexItem? = when {
+        // Until the show itself was asked, the season on screen does not say what comes next in the series.
         it.isShow -> it.onDeck?.metadata?.firstOrNull()
-            ?: episodes?.firstOrNull { e -> !e.watched }
-            ?: episodes?.firstOrNull()
+            ?: episodes?.takeIf { loadDone }?.let { eps -> eps.firstOrNull { e -> !e.watched } ?: eps.firstOrNull() }
         else -> it
     }
-    // Nothing to play once loading has settled (a show without episodes, or Plex failing): the page's first
-    // button takes focus instead, else focus would stay on the Home tile underneath.
+    // Everything was asked: a Play that still has nothing to play (a show without episodes, or Plex failing) says so.
     val settled = loadDone && (!it.isShow || seasons.isEmpty() || episodes != null)
     // Warm what Play will wait for: the metadata of the title it starts (the show's spotlight isn't playable).
     LaunchedEffect(next?.ratingKey, vm.dataVersion) { next?.let { n -> vm.prefetchPlayable(n); vm.prefetchPlexTwin(n) } }
@@ -178,38 +184,62 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     // Whether there is a Trailer button; the muted one behind the page uses the same answer.
     LaunchedEffect(it.ratingKey, vm.server) { if (it.isMovie || it.isShow) vm.trailerUrl(it) }
 
+    val resume = (next?.viewOffset ?: 0L) > 0L
+    val markable = it.isMovie || it.isShow
+    // For choosing what to watch and for tidying up after it, so not once it is started: then Start Over and the progress are here.
+    val hasTrailer = markable && !resume && !vm.knownTrailer(it).isNullOrEmpty()
+    // What the page is made of, top to bottom: a tile that leaves (another season's episodes, a button that no longer applies)
+    // hands the focus on.
+    val entry = (episodes?.firstOrNull { e -> e.ratingKey == next?.ratingKey } ?: episodes?.firstOrNull())?.let { e -> "e" + e.ratingKey }
+    episodeFocus.entry = entry
+    KeepFocus(
+        vm,
+        listOf(
+            FocusRow("buttons", listOfNotNull("play", "restart".takeIf { resume }, "watched".takeIf { markable }, "trailer".takeIf { hasTrailer }, "wlist".takeIf { markable && !resume && listed != null })),
+            FocusRow("seasons", if (seasons.size > 1) seasons.map { s -> "s" + s.ratingKey } else emptyList(), season?.takeIf { seasons.size > 1 }?.let { s -> "s" + s.ratingKey }),
+            FocusRow("episodes", episodes.orEmpty().map { e -> "e" + e.ratingKey }, entry),
+        ),
+    )
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val leaving = LocalHeroHandoff.current?.leaving
+
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides CalmScroll) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = page, contentPadding = PaddingValues(bottom = 60.dp)) {
         item("info") {
             val badges = (if (it.isShow) next?.qualityBadges() else it.qualityBadges()).orEmpty()
-            TitleHeader(vm, it, rise, badges, width = 900.dp) {
-                Row(modifier = rise(3), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (next != null) {
-                        val resume = (next.viewOffset ?: 0L) > 0L
-                        val label = buildString {
-                            append(if (resume) "Resume" else "Play")
-                            next.episodeLabel?.let { l -> append("  $l") }
-                        }
-                        ActionButton(
-                            label,
-                            Modifier.remembersFocus("play", mem, isDefault = true),
-                            primary = true,
-                            icon = Icons.Filled.PlayArrow,
-                        ) { if (!vm.justAfterTrailer(ratingKey)) vm.play(next) }
-                        if (resume) {
-                            ActionButton("Start Over", Modifier.remembersFocus("restart", mem)) { vm.play(next, fromStart = true) }
-                        }
+            // The buttons alone are in view while the title above them is cut off: with the focus on them the whole header is.
+            val header = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+            Box(Modifier.bringIntoViewRequester(header)) {
+            // Scrolled, the title is not where Home's header has it: it goes with the rest instead of staying over the tab bar.
+            TitleHeader(vm, it, rise, badges, width = 900.dp, titleGone = {
+                leaving?.invoke() == true && (page.firstVisibleItemIndex > 0 || page.firstVisibleItemScrollOffset > 0)
+            }) {
+                Row(
+                    modifier = rise(3).onFocusChanged { f -> if (f.hasFocus) scope.launch { header.bringIntoView() } },
+                    horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Always here and always the one focus starts on, also before the show's next episode is known.
+                    ActionButton(
+                        listOfNotNull(if (resume) "Resume" else "Play", next?.episodeLabel).joinToString("  "),
+                        Modifier.remembersFocus("play", mem, isDefault = true),
+                        primary = true,
+                        icon = Icons.Filled.PlayArrow,
+                    ) {
+                        if (vm.justAfterTrailer(ratingKey)) return@ActionButton
+                        if (next != null) vm.play(next) else if (settled) vm.say("No episode of ${it.title} to play right now")
                     }
-                    if (it.isMovie || it.isShow) {
+                    if (next != null && resume) {
+                        ActionButton("Start Over", Modifier.remembersFocus("restart", mem)) { vm.play(next, fromStart = true) }
+                    }
+                    if (markable) {
+                        // A film at once; a show asks first (menuActions).
                         ActionButton(
                             if (it.watched) "Mark Unwatched" else "Mark Watched",
-                            Modifier.remembersFocus("watched", mem, isDefault = next == null && settled),
+                            Modifier.remembersFocus("watched", mem),
                             toggles = true,
                         ) { vm.menuActions(it).firstOrNull { a -> a.label.startsWith("Mark") }?.run?.invoke() }
-                        // For choosing what to watch and for tidying up after it, so not once it is started: then Start Over and
-                        // the progress are here.
-                        if ((next?.viewOffset ?: 0L) == 0L) {
-                            if (!vm.knownTrailer(it).isNullOrEmpty()) {
+                        if (!resume) {
+                            if (hasTrailer) {
                                 ActionButton("Trailer", Modifier.remembersFocus("trailer", mem)) { vm.openTrailer(it, fromPage = true) }
                             }
                             listed?.let { title ->
@@ -222,7 +252,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                             }
                         }
                     }
-                    if (next != null && (next.viewOffset ?: 0L) > 0L) {
+                    if (next != null && resume) {
                         Box(Modifier.width(220.dp)) {
                             Column {
                                 ProgressBar(next.progress, Modifier.width(220.dp))
@@ -233,6 +263,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                     }
                 }
             }
+            }
         }
 
         if (it.isShow && seasons.size > 1) {
@@ -241,9 +272,10 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                     val idx = seasons.indexOfFirst { x -> x.ratingKey == season?.ratingKey }
                     if (idx >= 0 && seasonRow.layoutInfo.visibleItemsInfo.none { v -> v.index == idx }) seasonRow.scrollToItem(idx)
                 }
+                androidx.compose.runtime.CompositionLocalProvider(LocalRowFocus provides seasonFocus) {
                 LazyRow(
                     state = seasonRow,
-                    modifier = rise(4).padding(top = 40.dp).focusRestorerLazy { if (seasonAttached[0]) seasonFR else FocusRequester.Default },
+                    modifier = rise(4).padding(top = 40.dp).restoresRowFocus(seasonFocus),
                     contentPadding = PaddingValues(horizontal = Tok.Edge),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -253,11 +285,11 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                             s.title,
                             selected = sel,
                             modifier = Modifier
-                                .then(if (sel) Modifier.focusRequester(seasonFR).attachedFlag(seasonAttached) else Modifier)
                                 .remembersFocus("s" + s.ratingKey, mem)
                                 .onFocusChanged { f -> if (f.isFocused) season = s },
                         ) { season = s }
                     }
+                }
                 }
             }
         }
@@ -265,36 +297,33 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         if (it.isShow) {
             item("episodes") {
                 val rowState = rememberLazyListState()
-                // A new season starts at its first episode (or the one to watch next); a refresh of the same season keeps the scroll.
+                // A new season starts at its first episode (or the one to watch next). The card the person is on (or comes back to)
+                // stays in view whatever comes next meanwhile; a refresh of the same season keeps the scroll.
                 LaunchedEffect(episodesSeason, next?.ratingKey) {
-                    val idx = episodes?.indexOfFirst { e -> e.ratingKey == next?.ratingKey } ?: -1
-                    rowState.scrollToItem(idx.coerceAtLeast(0))
+                    val keys = episodes?.map { e -> "e" + e.ratingKey } ?: return@LaunchedEffect
+                    val on = keys.indexOf(mem.place(here))
+                    if (on < 0) rowState.scrollToItem(keys.indexOf(entry).coerceAtLeast(0))
+                    else if (rowState.layoutInfo.visibleItemsInfo.none { v -> v.index == on }) rowState.scrollToItem(on)
                 }
                 // A focused card alone is "visible" while its title and the summary sit below the screen:
                 // bring the whole block (cards, titles, summary) into view instead.
                 val blockView = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-                val scope = androidx.compose.runtime.rememberCoroutineScope()
                 Column(rise(5).padding(top = if (seasons.size > 1) 8.dp else 40.dp)
                     .bringIntoViewRequester(blockView)) {
                     // The page's CalmScroll stops 48px short of the row start on the way back; rows glide like Home's.
-                    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides EdgeGlide) {
+                    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides EdgeGlide, LocalRowFocus provides episodeFocus) {
                         LazyRow(
                             state = rowState,
                             // Room for the cards before they arrive: the page below does not collapse and regrow.
-                            modifier = Modifier.heightIn(min = EPISODE_ROW_HEIGHT)
-                                .focusRestorerLazy { if (episodeAttached[0]) episodeFR else FocusRequester.Default },
+                            modifier = Modifier.heightIn(min = EPISODE_ROW_HEIGHT).restoresRowFocus(episodeFocus),
                             contentPadding = PaddingValues(horizontal = Tok.Edge, vertical = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(22.dp),
                         ) {
-                            val eps = episodes ?: emptyList()
-                            val entry = eps.firstOrNull { e -> e.ratingKey == next?.ratingKey } ?: eps.firstOrNull()
-                            items(eps, key = { e -> "e" + e.ratingKey }) { e ->
+                            items(episodes.orEmpty(), key = { e -> "e" + e.ratingKey }) { e ->
                                 EpisodeCard(
                                     e,
                                     vm.image(e.thumb, 560, 316),
-                                    Modifier
-                                        .then(if (e == entry) Modifier.focusRequester(episodeFR).attachedFlag(episodeAttached) else Modifier)
-                                        .remembersFocus("e" + e.ratingKey, mem),
+                                    Modifier.remembersFocus("e" + e.ratingKey, mem),
                                     onFocus = { focusedEp = e; scope.launch { blockView.bringIntoView() } },
                                     onClick = { vm.play(e) },
                                     onLongClick = { vm.openMenu(e, okPlays = true) },
@@ -353,6 +382,7 @@ internal fun rememberRise(key: String): (Int) -> Modifier {
 /**
  * A title page's header: name, rating line, badges, summary and credits, then [actions]. Same position, size and spacing
  * as the Home header, so title and rating don't move. [width]: what the actions may take; the text stays 640 wide.
+ * [titleGone] (read while drawing): the name is not to be seen, though the page is still on top.
  */
 @Composable
 internal fun TitleHeader(
@@ -361,11 +391,14 @@ internal fun TitleHeader(
     rise: (Int) -> Modifier,
     badges: List<String> = emptyList(),
     width: Dp = 640.dp,
+    titleGone: () -> Boolean = { false },
     actions: @Composable () -> Unit,
 ) {
     Column(Modifier.padding(start = Tok.Edge, top = TOP_BAR_HEIGHT + HERO_TOP, end = Tok.Edge).width(width)) {
         Column(Modifier.width(640.dp)) {
-            TitleArt(item.title, vm.logo(item), 44.sp, logoHeight = 104.dp)
+            Box(Modifier.graphicsLayer { fadeWithoutBuffer(if (titleGone()) 0f else 1f) }) {
+                TitleArt(item.title, vm.logo(item), 44.sp, logoHeight = HERO_LOGO_HEIGHT)
+            }
             Spacer(Modifier.height(8.dp))
             Box(rise(0)) { MetaRow(vm.imdb(item), metaLine(item)) }
             if (badges.isNotEmpty()) {
@@ -467,18 +500,4 @@ internal fun EpisodeCard(
             Text(caption, color = captionColor, fontSize = 13.sp)
         }
     }
-}
-
-/**
- * focusRestorer whose fallback is only looked up when restoring fails: a requester that is not
- * attached (its tile is scrolled away) throws when asked. The FocusRequester overload takes it up front.
- */
-@Suppress("DEPRECATION")
-private fun Modifier.focusRestorerLazy(fallback: () -> FocusRequester): Modifier = focusRestorer(onRestoreFailed = fallback)
-
-/** Tracks whether this node is currently in the layout tree (set on placement, cleared on dispose). */
-@Composable
-private fun Modifier.attachedFlag(flag: BooleanArray): Modifier {
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { flag[0] = false } }
-    return this.then(Modifier.onPlaced { flag[0] = true })
 }

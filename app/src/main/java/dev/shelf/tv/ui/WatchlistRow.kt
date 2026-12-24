@@ -37,16 +37,6 @@ fun WatchlistRow(vm: ShelfViewModel, state: LazyListState, modifier: Modifier = 
     val mem = vm.focus
     val items = list.items
     val added = rememberAddedKeys(items) { watchlistTile(it.ratingKey) }
-    // A title added elsewhere arrives in front: a row resting at its start shows it.
-    val first = items.firstOrNull()?.ratingKey
-    val firstSeen = remember { arrayOf(first) }
-    if (firstSeen[0] != first) {
-        firstSeen[0] = first
-        // Read without observing: a scroll must not recompose the row.
-        androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
-            if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) state.requestScrollToItem(0)
-        }
-    }
     val reveal = vm.revealInWatchlist
     LaunchedEffect(reveal) {
         if (reveal == null) return@LaunchedEffect
@@ -54,7 +44,7 @@ fun WatchlistRow(vm: ShelfViewModel, state: LazyListState, modifier: Modifier = 
         if (at >= 0 && state.layoutInfo.visibleItemsInfo.none { it.index == at }) state.scrollToItem(at)
         vm.revealInWatchlist = null
     }
-    ShelfRow(if (list.signInAgain) "Watchlist - sign in to Plex again in Settings" else "Watchlist", state, modifier) {
+    ShelfRow(if (list.signInAgain) "Watchlist - sign in to Plex again in Settings" else "Watchlist", state, mem, items.map { watchlistTile(it.ratingKey) }, modifier) {
         items(items, key = { watchlistTile(it.ratingKey) }) { title ->
             val held = list.heldItem(title.ratingKey)
             val shown = held ?: title
@@ -112,34 +102,5 @@ private fun FindTile(modifier: Modifier, itemModifier: Modifier, onClick: () -> 
                 Text("Find a Movie", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-    }
-}
-
-/**
- * A Watchlist tile that leaves the row while it is the one Home remembers (removed here, on its page or on the phone)
- * hands focus to its neighbour, never to the top of Home. Its own scope: only a change of the list runs it.
- */
-@Composable
-fun KeepWatchlistFocus(vm: ShelfViewModel) {
-    val keys = if (vm.watchlist.visible) vm.watchlist.items.map { watchlistTile(it.ratingKey) } else emptyList()
-    val mem = vm.focus
-    val before = remember { arrayOfNulls<List<String>>(1) }
-    val moveTo = remember { arrayOfNulls<String>(1) }
-    val home = Screen.Home.toString()
-    // Worked out while composing: the row drops the tile later, and whatever takes focus then would be remembered instead.
-    val was = before[0]
-    if (was != null && was != keys) {
-        val last = mem.place(home)
-        if (last != null && last.startsWith("wl:") && last !in keys) {
-            val next = focusAfterRemoval(was, last, keys.toHashSet())
-            mem.gone(home, last, next)
-            moveTo[0] = next
-        }
-    }
-    before[0] = keys
-    LaunchedEffect(keys) {
-        val next = moveTo[0] ?: return@LaunchedEffect
-        moveTo[0] = null
-        if (vm.screen == Screen.Home && vm.menuFor == null) mem.pending = next
     }
 }

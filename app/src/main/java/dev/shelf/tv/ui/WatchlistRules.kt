@@ -303,16 +303,6 @@ const val FIND_TILE = "wl-find"
 /** A Watchlist tile's focus key. */
 fun watchlistTile(key: String): String = "wl:$key"
 
-/** Where focus goes when the tile [gone] leaves the row: the next one still there, else the one before, else "Find a Movie". */
-fun focusAfterRemoval(before: List<String>, gone: String, now: Set<String>): String {
-    val at = before.indexOf(gone)
-    if (at >= 0) {
-        for (i in at + 1 until before.size) if (before[i] in now) return before[i]
-        for (i in at - 1 downTo 0) if (before[i] in now) return before[i]
-    }
-    return FIND_TILE
-}
-
 /** The online results [library]'s own do not already have: neither by guid nor by name ([sameName]). */
 fun catalogNotInLibrary(library: List<PlexItem>, catalog: List<PlexItem>): List<PlexItem> =
     catalog.filterNot { c -> library.any { l -> (c.guid != null && l.guid == c.guid) || sameName(l, c) } }

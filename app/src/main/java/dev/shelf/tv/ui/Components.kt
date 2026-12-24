@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -549,6 +550,7 @@ fun TrailerVideo(
 @Composable
 fun TopBar(
     tabs: List<String>,
+    /** The tab that is open. Its pill is where the focus comes in, and it stays open while the focus only passes over the others. */
     selected: Int,
     onSelect: (Int) -> Unit,
     onSettings: () -> Unit,
@@ -562,8 +564,20 @@ fun TopBar(
         Clock(Modifier.width(120.dp))
         Spacer(Modifier.weight(1f))
         // Focus always comes in on the tab that is open. A restorer brings back the pill it last left, and a pill opens its
-        // tab by taking focus: after HOME, Up from the rows (or a tile that went while it had focus) opened that other tab.
+        // tab by keeping the focus: after HOME, Up from the rows (or a tile that went while it had focus) opened that other tab.
         val pills = remember(tabs.size) { List(tabs.size) { FocusRequester() } }
+        // The pill with the focus, read in the effect only: walking over the pills recomposes nothing here.
+        val on = remember { mutableStateOf<Int?>(null) }
+        val open by rememberUpdatedState(selected)
+        val select by rememberUpdatedState(onSelect)
+        LaunchedEffect(Unit) {
+            androidx.compose.runtime.snapshotFlow { on.value }.collectLatest { pill ->
+                if (pill == null) return@collectLatest
+                delay(TAB_REST_MS)
+                val tab = tabOpened(open, pill, TAB_REST_MS, entered = false)
+                if (tab != open) select(tab)
+            }
+        }
         Row(
             Modifier
                 .focusProperties { onEnter = { pills.getOrNull(selected)?.let { r -> val _ = runCatching { r.requestFocus() } } } }
@@ -575,10 +589,10 @@ fun TopBar(
                     text = label,
                     selected = i == selected,
                     modifier = Modifier
-                        .remembersFocus("tab$i", memory)
+                        .remembersFocus(tabTile(i), memory)
                         .focusRequester(pills[i])
-                        .onFocusChanged { if (it.isFocused && i != selected) onSelect(i) },
-                    onClick = { onSelect(i) },
+                        .onFocusChanged { if (it.isFocused) on.value = i else if (on.value == i) on.value = null },
+                    onClick = { onSelect(tabOpened(selected, i, 0, entered = true)) },
                 )
             }
         }
@@ -685,14 +699,35 @@ fun clockText(context: Context): String =
 fun ShelfRow(
     title: String,
     state: LazyListState,
+    memory: FocusMemory,
+    /** The focus keys of the row's tiles in their order: how it learns that they changed. */
+    tiles: List<String>,
     modifier: Modifier = Modifier,
-    restoreFocus: Boolean = true,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     // Not focusRestorer: once the row scrolls off Home (its item leaves composition) it comes back
     // restoring a stale tile. The key is saveable, so it survives that.
-    val lastKey = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    val rowFocus = remember { RowFocus(lastKey) }
+    val rowFocus = rememberRowFocus()
+    // A lazy row holds on to the tile it showed first: what arrives in front would stay off the left edge. Saveable: the list
+    // may change while the row is scrolled off Home. Before the layout, so the first frame is right already.
+    val first = tiles.firstOrNull()
+    val firstSeen = androidx.compose.runtime.saveable.rememberSaveable { arrayOf(first) }
+    if (firstSeen[0] != first) {
+        val was = firstSeen[0]
+        firstSeen[0] = first
+        // Read without observing: a scroll must not recompose the row.
+        androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            val atStart = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0
+            if (rowGoesToStart(was, first, atStart, memory.place(Screen.Home.toString()))) state.requestScrollToItem(0)
+        }
+    }
+    // The tile the person is on may have moved to another slot (Up Next in a new order, an app being moved): the row goes with it.
+    val tilesSeen = remember { arrayOf(tiles) }
+    LaunchedEffect(tiles) {
+        if (tilesSeen[0] == tiles) return@LaunchedEffect
+        tilesSeen[0] = tiles
+        memory.place(Screen.Home.toString())?.let { state.keepInView(it, tiles.indexOf(it)) }
+    }
     Column(modifier.padding(bottom = 26.dp)) {
         Text(
             title,
@@ -703,11 +738,11 @@ fun ShelfRow(
         )
         androidx.compose.runtime.CompositionLocalProvider(
             androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides EdgeGlide,
-            LocalRowFocus provides if (restoreFocus) rowFocus else null,
+            LocalRowFocus provides rowFocus,
         ) {
             LazyRow(
                 state = state,
-                modifier = if (restoreFocus) Modifier.restoresRowFocus(rowFocus) else Modifier,
+                modifier = Modifier.restoresRowFocus(rowFocus),
                 contentPadding = PaddingValues(horizontal = Tok.Edge, vertical = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
                 content = content,
@@ -931,7 +966,11 @@ fun AppTile(
                 .height(112.dp)
                 .onPlaced { placed[0] = it }
                 .then(if (wiggle != null) Modifier.graphicsLayer { rotationZ = wiggle.value } else Modifier)
-                .onFocusChanged { focused = it.isFocused }
+                .onFocusChanged {
+                    // The tile that is moved keeps the focus: once it has lost it (HOME, another screen) the move is over.
+                    if (focused && !it.isFocused && moving) onMoveDone?.invoke()
+                    focused = it.isFocused
+                }
                 .onPreviewKeyEvent { e ->
                     if (!moving) { okArmed = false; return@onPreviewKeyEvent false }
                     val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
@@ -1073,6 +1112,17 @@ fun remaining(item: PlexItem): String? {
         o > 0 -> "${formatMinutes(mins)} left"
         else -> formatMinutes((d / 60_000).toInt())
     }
+}
+
+/** What is asked before a show or a season is marked as a whole: it takes the place in the series with it. */
+fun markAllQuestion(item: PlexItem, watched: Boolean): String {
+    val n = item.leafCount ?: 0
+    val which = when {
+        n == 1 -> "the 1 episode"
+        n > 1 -> "all $n episodes"
+        else -> "every episode"
+    } + if (item.isSeason) " of ${item.title}" else ""
+    return "Mark $which as ${if (watched) "watched" else "unwatched"}?"
 }
 
 fun formatMinutes(mins: Int): String = when {
