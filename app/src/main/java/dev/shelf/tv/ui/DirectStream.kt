@@ -2,20 +2,29 @@
 
 package dev.shelf.tv.ui
 
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.Util
+import dev.shelf.tv.data.SubtitlePick
 import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexStream
 import dev.shelf.tv.server.ServerKind
+import dev.shelf.tv.server.sameCodecName
 
 // Pure helpers of the player's direct stream (PlayerScreen): no player, no Android classes, so they can be unit tested.
 
 /** Format id prefix of the sidecar subtitle configurations (PlayEngine.subtitleConfigs): what tells them from a track the stream carries. */
 internal const val SIDECAR_ID_PREFIX = "shelf-sub:"
 
-/** True for a subtitle track that came from a sidecar file (its Plex stream id follows the prefix), false for one inside the stream. */
-internal fun isSidecarFormat(f: Format): Boolean = f.id?.startsWith(SIDECAR_ID_PREFIX) == true
+/**
+ * The Plex stream id of a subtitle track that came from a sidecar file, null for one inside the stream. On the player the id
+ * is "1:shelf-sub:14": Media3 puts each merged source's place in front (MergingMediaPeriod).
+ */
+internal fun sidecarStreamId(f: Format): Long? =
+    f.id?.substringAfter(SIDECAR_ID_PREFIX, "")?.toLongOrNull()
+
+internal fun isSidecarFormat(f: Format): Boolean = sidecarStreamId(f) != null
 
 /** Subtitle codecs (as Plex names them) that Media3 renders from an MKV: text, PGS and DVB. VobSub has no renderer. */
 private val RENDERABLE_SUBTITLE_CODECS = setOf("srt", "subrip", "ass", "ssa", "pgs", "hdmv_pgs_subtitle", "dvbsub", "dvb_subtitle")
@@ -28,19 +37,68 @@ internal fun embeddedSubtitles(part: PlexPart?): List<PlexStream> =
 
 private fun normLanguage(l: String?): String? = l?.let { c -> Util.normalizeLanguageCode(c) }
 
+/** The MIME type Media3 gives a subtitle stream of the servers' [codec]; null when unknown. */
+private fun subtitleMime(codec: String?): String? = when (sameCodecName(codec)) {
+    "srt" -> MimeTypes.APPLICATION_SUBRIP
+    "ass" -> MimeTypes.TEXT_SSA
+    "pgs" -> MimeTypes.APPLICATION_PGS
+    "dvbsub" -> MimeTypes.APPLICATION_DVBSUBS
+    "vobsub", "dvd_subtitle", "dvdsub" -> MimeTypes.APPLICATION_VOBSUB
+    "vtt", "webvtt" -> MimeTypes.TEXT_VTT
+    "mov_text", "tx3g" -> MimeTypes.APPLICATION_TX3G
+    else -> null
+}
+
+/**
+ * Which of [part]'s subtitle streams each of the player's text tracks [formats] (all of them, in the player's order) is: a
+ * sidecar file by its id; a track inside the file by language, then the file's own title, the forced flag and the codec, and
+ * tracks alike in all of that by their order. Null for one the server does not list.
+ */
+internal fun subtitleStreamsFor(part: PlexPart, formats: List<Format>): List<PlexStream?> {
+    val streams = part.streams.filter { s -> s.streamType == 3 }
+    val inFile = streams.filterTo(ArrayList()) { s -> s.key == null }
+    return formats.map { f ->
+        val sidecar = sidecarStreamId(f)
+        if (sidecar != null) return@map streams.firstOrNull { s -> s.id == sidecar }
+        val lang = normLanguage(f.language)
+        val forced = f.selectionFlags and C.SELECTION_FLAG_FORCED != 0
+        // Media3 parses text subtitles as it reads the file: the track's own type is then in codecs.
+        val mimes = listOf(f.codecs, f.sampleMimeType)
+        inFile.filter { s -> lang == null || s.languageCode == null || normLanguage(s.languageCode) == lang }
+            .maxWithOrNull(
+                compareBy(
+                    { s -> normLanguage(s.languageCode) == lang },
+                    { s -> s.title?.trim().orEmpty() == f.label?.trim().orEmpty() },
+                    { s -> s.forced == forced },
+                    { s -> subtitleMime(s.codec)?.let { m -> m in mimes } == true },
+                ),
+            )?.also { s -> inFile.remove(s) }
+    }
+}
+
+/**
+ * The subtitle stream of [part] the user's last pick for the show or movie stands for: null without a pick, with subtitles
+ * off, or when [part] has no such track (the language of [saved], the remembered "audioLang, subLang", decides then).
+ */
+internal fun savedSubtitle(part: PlexPart?, saved: Pair<String?, String?>?, pick: SubtitlePick?): PlexStream? =
+    if (saved?.second == null || saved.second == "off") null else pick?.resolve(part?.streams.orEmpty())
+
 /**
  * The embedded subtitle stream a title starts with when it goes to the direct stream and the player had no subtitle track
  * showing to read it from: the choice [trackParamsFor] makes ([saved] = the remembered "audioLang, subLang" of the show or
- * movie, else Plex's own selected stream). Null when subtitles are off, when a sidecar file of that language plays by itself,
- * or when the file has no embedded stream of it.
+ * movie and [pick] its exact subtitle track, else Plex's own selected stream). Null when subtitles are off, when a sidecar
+ * file (the one picked, or one of that language) plays by itself, or when the file has no embedded stream of it.
  */
-internal fun startEmbeddedSubtitle(part: PlexPart?, saved: Pair<String?, String?>?): PlexStream? {
+internal fun startEmbeddedSubtitle(part: PlexPart?, saved: Pair<String?, String?>?, pick: SubtitlePick? = null): PlexStream? {
     val streams = part?.streams.orEmpty().filter { s -> s.streamType == 3 }
     val embedded = embeddedSubtitles(part)
     if (embedded.isEmpty()) return null
     val selected = streams.firstOrNull { s -> s.selected }
     val subsOn = if (saved != null) saved.second != null && saved.second != "off" else selected != null
     if (!subsOn) return null
+    val picked = savedSubtitle(part, saved, pick)
+    if (picked != null && picked.key != null) return null
+    if (picked != null && picked in embedded) return picked
     val lang = normLanguage(if (saved != null) saved.second else selected?.languageCode)
         ?: return selected?.takeIf { s -> s in embedded }
     if (streams.any { s -> s.key != null && normLanguage(s.languageCode) == lang }) return null

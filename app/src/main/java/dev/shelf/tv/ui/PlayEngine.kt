@@ -86,7 +86,7 @@ internal fun directMediaItem(plex: MediaClient, server: PlexServer, part: PlexPa
     MediaItem.Builder().setUri(plex.directPlayUrl(server, part)).setSubtitleConfigurations(subtitleConfigs(plex, server, part)).build()
 
 /**
- * [base] with the audio/subtitle choice [item] starts with (saved for its show or movie, else Plex's own), and the
+ * [base] with the audio/subtitle choice [item] starts with (saved for its show or movie, else the server's own), and the
  * engine's own [tunneling]: the title before may have played without it (PlayerScreen's audio fallback).
  */
 internal fun trackParamsFor(base: TrackSelectionParameters, prefs: Prefs, item: PlexItem, tunneling: Boolean): TrackSelectionParameters {
@@ -100,10 +100,15 @@ internal fun trackParamsFor(base: TrackSelectionParameters, prefs: Prefs, item: 
         else -> selectedSub?.languageCode
     }
     val subsOn = if (saved != null) saved.second != "off" && saved.second != null else selectedSub != null
+    // The very track picked last, where its name tells it from the others of the language: the player then starts on it, and
+    // a preload holds it. The player checks the track itself once it knows them all (PlayerScreen.applySubtitlePick).
+    val picked = savedSubtitle(part, saved, prefs.subtitlePick(item.titleOwnerKey))
+    val label = picked?.let { s -> if (s.key != null) s.displayTitle else s.title } // as subtitleConfigs and the file label them
     return base.buildUpon()
         .clearOverrides() // a track picked in the previous episode must not carry over
         .setPreferredAudioLanguage(audioLang)
-        .setPreferredTextLanguage(subLang)
+        .setPreferredTextLanguage(picked?.languageCode ?: subLang)
+        .setPreferredTextLabels(*listOfNotNull(label).toTypedArray())
         .setSelectUndeterminedTextLanguage(subsOn)
         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subsOn)
         .apply { if (dev.shelf.tv.data.DebugProps.noAudio) setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true) } // the silent test hook

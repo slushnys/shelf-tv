@@ -185,6 +185,11 @@ class Prefs(private val sp: SharedPreferences) {
 
     fun saveAudioPick(ownerKey: String, pick: AudioPick) = sp.edit().putString("audio_pick_$ownerKey", pick.encode()).apply()
 
+    /** Per show/movie: the subtitle track last picked in the player's panel (see SubtitlePick); null = none. It counts only while [trackChoice] has subtitles on. */
+    fun subtitlePick(ownerKey: String): SubtitlePick? = SubtitlePick.parse(sp.getString("subtitle_pick_$ownerKey", null))
+
+    fun saveSubtitlePick(ownerKey: String, pick: SubtitlePick) = sp.edit().putString("subtitle_pick_$ownerKey", pick.encode()).apply()
+
     /** Time of the newest crash already logged at startup (see CrashLog), so each is logged once. */
     var crashSeen: Long
         get() = sp.getLong("crash_seen", 0L)

@@ -94,6 +94,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import dev.shelf.tv.data.AudioPick
+import dev.shelf.tv.data.SubtitlePick
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexPart
 import dev.shelf.tv.plex.PlexStream
@@ -710,12 +711,29 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     fun startingSubtitle(): Long? {
         val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return null
         if (embeddedSubs.isEmpty() || player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return null
-        for (g in player.currentTracks.groups) for (i in 0 until g.length) {
-            if (g.type == C.TRACK_TYPE_TEXT && g.isTrackSelected(i)) {
-                return plexStreamFor(part, 3, g.getTrackFormat(i))?.takeIf { x -> x.key == null && embeddedSub(x.id) != null }?.id
-            }
+        textTracks(player.currentTracks, part).firstOrNull { t -> t.selected }?.let { t ->
+            return t.stream?.takeIf { x -> x.key == null && embeddedSub(x.id) != null }?.id
         }
-        return startEmbeddedSubtitle(part, vm.prefs.trackChoice(it.titleOwnerKey))?.id
+        return startEmbeddedSubtitle(part, vm.prefs.trackChoice(it.titleOwnerKey), vm.prefs.subtitlePick(it.titleOwnerKey))?.id
+    }
+
+    /**
+     * The very subtitle track picked last for this show or movie, once the tracks are known: Media3 alone takes the one of its
+     * language it ranks first. Only where no track was chosen on this stream yet (a pick in the panel is such a choice), and
+     * in a server's stream only a sidecar file (the stream's own track is selectMuxedSubtitle's).
+     */
+    fun applySubtitlePick(tracks: Tracks) {
+        val params = player.trackSelectionParameters
+        if (muxedPending[0] || carriedSub != null || params.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return
+        if (tracks.groups.any { g -> g.type == C.TRACK_TYPE_TEXT && params.overrides.containsKey(g.mediaTrackGroup) }) return
+        val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return
+        val pick = savedSubtitle(part, vm.prefs.trackChoice(it.titleOwnerKey), vm.prefs.subtitlePick(it.titleOwnerKey)) ?: return
+        if (transcoding && pick.key == null) return
+        val track = textTracks(tracks, part).firstOrNull { t -> t.stream?.id == pick.id } ?: return
+        if (track.selected || !track.group.isTrackSupported(track.index)) return
+        Log.i(TAG, "start subtitle stream=${pick.id} lang=${pick.languageCode ?: "-"} title=${pick.title ?: "-"} saved pick selected here key=$epKey: override")
+        player.trackSelectionParameters = params.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(track.group.mediaTrackGroup, track.index)).build()
     }
 
     /** Selects the session's own subtitle track (the one that is no sidecar), switching subtitles on. */
@@ -1166,6 +1184,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 }
             }
             override fun onTracksChanged(tracks: Tracks) {
+                applySubtitlePick(tracks)
                 if (!tracks.containsType(C.TRACK_TYPE_AUDIO)) return
                 // Audio the TV can neither decode nor pass through (none selected, and not turned off).
                 val none = !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO) &&
@@ -1763,7 +1782,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         wantedSub = s.id
         refusedSubs.remove(s.id)
         val audioLang = convertedStream()?.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }
-        vm.prefs.saveTrackChoice(it.titleOwnerKey, audioLang, s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) })
+        vm.prefs.saveTrackChoice(it.titleOwnerKey, audioLang, subtitleLanguage(s.languageCode))
+        vm.prefs.saveSubtitlePick(it.titleOwnerKey, SubtitlePick.of(s))
         if (streaming && carriedSub == s.id) {
             muxedPending[0] = true
             selectMuxedSubtitle(player.currentTracks)
@@ -1779,7 +1799,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             val part = it.media.firstOrNull()?.parts?.firstOrNull()
             // Audio direct play cannot play is offered too: the server converts it (pickConvertedAudio). Not where it never converts.
             val convert = { f: Format -> part?.takeIf { client.converts }?.let { p -> plexStreamFor(p, 2, f) }?.let { s -> convertNote(s) to { pickConvertedAudio(s) } } }
-            val choices = buildTrackChoices(player, convert, hideStreamText = streaming) {
+            val choices = buildTrackChoices(player, convert, hideStreamText = streaming) { picked ->
                 panel = false
                 // currentTracks only reflects the new choice after ExoPlayer re-selects; wait for it.
                 scope.launch {
@@ -1799,7 +1819,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     } finally {
                         l?.let { x -> player.removeListener(x) }
                     }
-                    rememberTracks(vm, it, player, scope, audioPicked = !transcoding)
+                    rememberTracks(vm, it, player, scope, picked, audioPicked = picked == C.TRACK_TYPE_AUDIO && !transcoding)
                 }
             }
             // While converting, the audio rows are the file's own streams (none listed: the player's, as before). The ones the
@@ -2313,9 +2333,11 @@ internal fun plexAudioLabel(s: PlexStream, i: Int, note: String? = null): String
 
 /**
  * The stream of [part] (of Plex [type]: 2 audio, 3 subtitles) that the player's track [f] is: the same title, else the
- * same language with, for audio, the same codec and channels, then the same channels, then the same language alone.
+ * same language with the same codec and channels, then the same channels, then the same language alone. A subtitle track is
+ * [subtitleStreamsFor]'s, which knows more with all the player's text tracks at hand.
  */
 internal fun plexStreamFor(part: PlexPart, type: Int, f: Format): PlexStream? {
+    if (type == 3) return subtitleStreamsFor(part, listOf(f)).single()
     fun norm(l: String?) = l?.let { androidx.media3.common.util.Util.normalizeLanguageCode(it) }
     // Atmos is E-AC3 and DTS-HD is DTS here: Plex and the player may name either.
     fun family(mime: String?) = when (mime) {
@@ -2326,8 +2348,8 @@ internal fun plexStreamFor(part: PlexPart, type: Int, f: Format): PlexStream? {
     val candidates = part.streams.filter { s -> s.streamType == type }
     val sameLanguage = candidates.filter { s -> norm(s.languageCode) == norm(f.language) }
     return candidates.firstOrNull { s -> f.label != null && s.displayTitle == f.label }
-        ?: sameLanguage.firstOrNull { s -> type == 2 && s.channels == f.channelCount && family(plexAudioMime(s)) == family(f.sampleMimeType) }
-        ?: sameLanguage.firstOrNull { s -> type != 2 || s.channels == f.channelCount }
+        ?: sameLanguage.firstOrNull { s -> s.channels == f.channelCount && family(plexAudioMime(s)) == family(f.sampleMimeType) }
+        ?: sameLanguage.firstOrNull { s -> s.channels == f.channelCount }
         ?: sameLanguage.firstOrNull()
 }
 
@@ -2357,7 +2379,8 @@ private fun buildTrackChoices(
     convert: (Format) -> Pair<String, () -> Unit>?,
     /** While streaming: a text track of the stream itself is left out (the caller lists the file's own subtitle streams instead). */
     hideStreamText: Boolean,
-    close: () -> Unit,
+    /** A row was chosen: of this track type. */
+    close: (Int) -> Unit,
 ): Pair<List<TrackChoice>, List<TrackChoice>> {
     fun label(g: Tracks.Group, i: Int, note: String? = null): String {
         val f = g.getTrackFormat(i)
@@ -2369,14 +2392,14 @@ private fun buildTrackChoices(
             .setTrackTypeDisabled(g.type, false)
             .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
             .build()
-        close()
+        close(g.type)
     }
     val audio = mutableListOf<TrackChoice>()
     val text = mutableListOf<TrackChoice>()
     val textOff = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
     text += TrackChoice("Off", textOff) {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
-        close()
+        close(C.TRACK_TYPE_TEXT)
     }
     for (g in player.currentTracks.groups) {
         for (i in 0 until g.length) {
@@ -2601,18 +2624,16 @@ fun QualityBadges(badges: List<String>) {
 }
 
 /**
- * Remember the chosen audio/subtitle languages for this show/movie (applies to its next
- * episodes too; an audio track picked here also as the stream, see [audioPicked]) and save the matching streams in Plex
- * so other devices follow.
+ * Remember the chosen audio/subtitle languages for this show/movie (applies to its next episodes too; a track picked in the
+ * panel, of type [picked], also as the stream: a subtitle always, audio when [audioPicked]) and save the matching streams
+ * in Plex so other devices follow.
  */
-private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer, scope: kotlinx.coroutines.CoroutineScope, audioPicked: Boolean) {
+private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer, scope: kotlinx.coroutines.CoroutineScope, picked: Int, audioPicked: Boolean) {
     val params = player.trackSelectionParameters
     val subsOff = params.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
     var audio: androidx.media3.common.Format? = null
-    var text: androidx.media3.common.Format? = null
-    for (g in player.currentTracks.groups) for (i in 0 until g.length) if (g.isTrackSelected(i)) {
-        if (g.type == C.TRACK_TYPE_AUDIO) audio = g.getTrackFormat(i)
-        if (g.type == C.TRACK_TYPE_TEXT) text = g.getTrackFormat(i)
+    for (g in player.currentTracks.groups) for (i in 0 until g.length) {
+        if (g.type == C.TRACK_TYPE_AUDIO && g.isTrackSelected(i)) audio = g.getTrackFormat(i)
     }
     vm.prefs.saveTrackChoice(item.titleOwnerKey, audio?.language, savedSubtitleChoice(player))
 
@@ -2625,7 +2646,9 @@ private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer
     if (audioPicked && audioStream != null && params.overrides.values.any { o -> o.type == C.TRACK_TYPE_AUDIO }) {
         vm.prefs.saveAudioPick(item.titleOwnerKey, AudioPick.of(audioStream))
     }
-    val subId = if (subsOff) 0L else text?.let { f -> plexStreamFor(part, 3, f)?.id }
+    val subtitle = if (subsOff) null else textTracks(player.currentTracks, part).firstOrNull { t -> t.selected }?.stream
+    if (picked == C.TRACK_TYPE_TEXT && subtitle != null) vm.prefs.saveSubtitlePick(item.titleOwnerKey, SubtitlePick.of(subtitle))
+    val subId = if (subsOff) 0L else subtitle?.id
     scope.launch { val _ = runCatching { vm.clientFor(server).setStreams(server, part.id, audioId, subId) } }
 }
 
@@ -2640,9 +2663,24 @@ private suspend fun directStreamHook(): String = withContext(Dispatchers.IO) { d
 private fun savedSubtitleChoice(player: ExoPlayer): String? {
     if (player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return "off"
     for (g in player.currentTracks.groups) for (i in 0 until g.length) {
-        if (g.type == C.TRACK_TYPE_TEXT && g.isTrackSelected(i)) return g.getTrackFormat(i).language?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }
+        if (g.type == C.TRACK_TYPE_TEXT && g.isTrackSelected(i)) return subtitleLanguage(g.getTrackFormat(i).language)
     }
     return null
+}
+
+/** The language a shown subtitle track is remembered by; "und" for one that names none (nothing stored would read as subtitles off). */
+private fun subtitleLanguage(code: String?): String =
+    code?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) } ?: C.LANGUAGE_UNDETERMINED
+
+/** A text track on the player and the file's subtitle stream it is (null: none the server lists). */
+private class TextTrack(val group: Tracks.Group, val index: Int, val stream: PlexStream?) {
+    val selected: Boolean get() = group.isTrackSelected(index)
+}
+
+private fun textTracks(tracks: Tracks, part: PlexPart): List<TextTrack> {
+    val all = tracks.groups.filter { g -> g.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { i -> g to i } }
+    val streams = subtitleStreamsFor(part, all.map { (g, i) -> g.getTrackFormat(i) })
+    return all.mapIndexed { n, (g, i) -> TextTrack(g, i, streams[n]) }
 }
 
 /** Ask the TV for a display mode whose refresh rate is a clean multiple of the video's. */

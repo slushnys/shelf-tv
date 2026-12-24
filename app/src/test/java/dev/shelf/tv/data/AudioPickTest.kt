@@ -60,6 +60,13 @@ class AudioPickTest {
         assertEquals(11L, pick.resolve(next)?.id)
     }
 
+    @Test fun anIdAloneIsNoMatch() {
+        // Jellyfin's ids are places in the file: the next episode's stream 2 can be another language.
+        val pick = AudioPick.of(audio(2, "ac3", 6))
+        assertEquals(3L, pick.resolve(listOf(audio(1, "ac3", 6, "fra"), audio(2, "ac3", 6, "deu"), audio(3, "ac3", 6)))?.id)
+        assertNull(pick.resolve(listOf(audio(2, "ac3", 6, "deu"))))
+    }
+
     @Test fun noMatchOrAnIncompleteKindResolvesToNull() {
         assertNull(AudioPick.of(trueHd).resolve(listOf(ac3)))
         assertNull(AudioPick.of(trueHd).resolve(listOf(audio(9, "truehd", 6)))) // other channel count

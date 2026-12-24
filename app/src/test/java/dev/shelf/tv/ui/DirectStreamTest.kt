@@ -93,7 +93,10 @@ class DirectStreamTest {
 
     @Test fun sidecarFormatsAreToldByTheirId() {
         assertTrue(isSidecarFormat(Format.Builder().setId(SIDECAR_ID_PREFIX + 14).build()))
+        assertTrue(isSidecarFormat(Format.Builder().setId("1:" + SIDECAR_ID_PREFIX + 14).build())) // as the player lists it, merged
+        assertEquals(14L, sidecarStreamId(Format.Builder().setId("2:" + SIDECAR_ID_PREFIX + 14).build()))
         assertFalse(isSidecarFormat(Format.Builder().setId("3").build()))
+        assertFalse(isSidecarFormat(Format.Builder().setId("0:3").build()))
         assertFalse(isSidecarFormat(Format.Builder().build()))
     }
 
