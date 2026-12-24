@@ -8,8 +8,10 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,6 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -48,11 +54,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.plex.isCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -72,6 +80,49 @@ private const val TTS_PACKAGE = "com.google.android.tts"
  */
 internal fun voiceInput(handlers: List<Pair<String, String>>): Pair<String, String>? =
     handlers.firstOrNull { it.first == TV_VOICE_PACKAGE } ?: handlers.firstOrNull { it.first != TTS_PACKAGE } ?: handlers.firstOrNull()
+
+/** What stands over the results: [first] over the library's (or alone), [online] over the ones only Plex online has (null: no line). */
+internal data class SearchLines(val first: String, val online: String?)
+
+/**
+ * [server]: the media server in use ("Plex", "Jellyfin"), null = none connected. [library] and [online]: how many results each
+ * gave, null = still asked. An unanswered search is never "nothing found", and without a library nothing is "not in" it.
+ */
+internal fun searchLines(
+    query: String, signedIn: Boolean, server: String?, library: Int?, libraryFailed: Boolean, online: Int?, onlineFailed: Boolean,
+): SearchLines {
+    if (server == null && !signedIn) return SearchLines("Connect a media server to search your library.", null)
+    if (query.isBlank()) return SearchLines(
+        when {
+            !signedIn -> "Search everything on your $server server."
+            server == null -> "Search every movie and show Plex knows."
+            else -> "Search your $server library, and every movie and show Plex knows."
+        },
+        null,
+    )
+    val found = online ?: 0
+    val beyond = if (libraryFailed || server == null) "On Plex" else "Not in Your Library"
+    val silent = "Plex's online search did not answer."
+    return when {
+        library == null -> SearchLines("Searching…", null)
+        library > 0 -> SearchLines(if (signedIn) "In Your Library" else "Results", if (onlineFailed) silent else beyond.takeIf { found > 0 })
+        online == null -> SearchLines("Searching…", null)
+        libraryFailed && found > 0 -> SearchLines("Your library could not be searched.", beyond)
+        found > 0 -> SearchLines(beyond, null)
+        libraryFailed && signedIn && !onlineFailed -> SearchLines("Your library could not be searched. Plex has nothing for \"$query\".", null)
+        libraryFailed || (onlineFailed && server == null) ->
+            SearchLines("Search failed. Check the connection, then edit the search to try again.", null)
+        onlineFailed -> SearchLines("Nothing in your library.", silent)
+        else -> SearchLines("No results for \"$query\".", null)
+    }
+}
+
+/** What tells a result from another of the same name: the year, that it is a show, or which episode. */
+internal fun resultDetail(item: PlexItem): String = when {
+    item.isEpisode -> listOfNotNull(item.episodeLabel, item.title).joinToString(" · ")
+    item.isShow -> listOfNotNull("Show", item.year?.toString()).joinToString(" · ")
+    else -> item.year?.toString().orEmpty()
+}
 
 @Composable
 fun SearchScreen(vm: ShelfViewModel) {
@@ -102,8 +153,20 @@ fun SearchScreen(vm: ShelfViewModel) {
         }.also { speechHandlers = it }
     }
     val canSpeak = handlers?.isNotEmpty()
+    /** The query was just spoken: its first result takes the focus, which is still on Speak. */
+    var spoken by remember { mutableStateOf(false) }
+    fun landOnFirst(found: List<PlexItem>?) {
+        val first = found?.firstOrNull() ?: return
+        if (!spoken) return
+        spoken = false
+        if (mem.lastKey() == "search-mic") mem.pending = "q" + first.ratingKey
+    }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { query = it }
+        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
+            spoken = true
+            // The same words again: nothing is searched anew, the results are there.
+            if (it == query) landOnFirst(results.orEmpty() + online.orEmpty()) else query = it
+        }
     }
 
     LaunchedEffect(query, vm.server, signedIn) {
@@ -117,14 +180,23 @@ fun SearchScreen(vm: ShelfViewModel) {
             val found = library.await()
             failed = found == null && vm.server != null
             results = found ?: emptyList()
+            landOnFirst(found)
             val more = plex.await()
             onlineFailed = more == null
             val beyond = catalogNotInLibrary(results ?: emptyList(), more ?: emptyList())
             online = beyond
+            landOnFirst(beyond)
+            spoken = false
             vm.lastSearch = SearchResults(asked, results ?: emptyList(), beyond)
         }
     }
 
+    val firstTile = remember { FocusRequester() }
+    val firstKey = (results?.firstOrNull() ?: online?.firstOrNull())?.ratingKey
+    val lines = searchLines(
+        query, signedIn, vm.server?.let { if (it.isJellyfin) "Jellyfin" else "Plex" },
+        results?.size, failed, online?.size, onlineFailed,
+    )
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(6),
@@ -134,7 +206,18 @@ fun SearchScreen(vm: ShelfViewModel) {
             verticalArrangement = Arrangement.spacedBy(26.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(
+                    // Down lands on the first result: the search by position took the one under the field's middle, and from
+                    // Speak the last of the row.
+                    Modifier
+                        .focusProperties {
+                            onExit = {
+                                if (requestedFocusDirection == FocusDirection.Down) { val _ = runCatching { firstTile.requestFocus() } }
+                            }
+                        }
+                        .focusGroup(),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                     Row(
                         Modifier
                             .weight(1f)
@@ -178,52 +261,45 @@ fun SearchScreen(vm: ShelfViewModel) {
                 }
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
-                val r = results
                 Text(
-                    when {
-                        vm.server == null && !signedIn -> "Connect a media server to search your library."
-                        query.isBlank() && vm.server == null -> "Search for a movie or a show."
-                        query.isBlank() -> "Search everything on your ${if (vm.server?.isJellyfin == true) "Jellyfin" else "Plex"} server."
-                        r == null -> "Searching…"
-                        failed && online.isNullOrEmpty() -> "Search failed. Check the connection, then edit the search to try again."
-                        failed -> "Your library could not be searched."
-                        r.isEmpty() && online?.isEmpty() == true -> "No results for \"$query\"."
-                        r.isEmpty() -> if (vm.server == null) "" else "Nothing in your library."
-                        else -> "Results"
-                    },
+                    lines.first,
                     color = Tok.Text2, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
             fun tiles(found: List<PlexItem>) = items(found, key = { "q" + it.ratingKey }) { item ->
                 // animateItem's placement and fade-out as before; its fade-in has no compositing control, so it is ours.
-                Box(Modifier.animateItem(fadeInSpec = null).fadeInIfAdded(resultsAdded, "q" + item.ratingKey, spring(stiffness = Spring.StiffnessMediumLow))) {
+                Column(Modifier.animateItem(fadeInSpec = null).fadeInIfAdded(resultsAdded, "q" + item.ratingKey, spring(stiffness = Spring.StiffnessMediumLow))) {
                     PosterCard(
                         item = item,
                         imageUrl = vm.image(item.poster, 300, 450),
                         width = null,
-                        modifier = Modifier.remembersFocus("q" + item.ratingKey, mem),
+                        modifier = Modifier.remembersFocus("q" + item.ratingKey, mem)
+                            .then(if (item.ratingKey == firstKey) Modifier.focusRequester(firstTile) else Modifier),
                         onFocus = { vm.spotlight = item },
                         onClick = { if (item.isEpisode) vm.play(item) else vm.details(item) },
                         onLongClick = { vm.openMenu(item, okPlays = item.isEpisode) },
+                        badge = if (item.isCatalog) resultBadge(vm.watchlist, item) else null,
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Text(item.headline, color = Tok.Text2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(resultDetail(item), color = Tok.Text3, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             tiles(results ?: emptyList())
-            val more = online.orEmpty()
-            if (signedIn && query.isNotBlank() && (more.isNotEmpty() || onlineFailed)) {
+            lines.online?.let { line ->
                 item(key = "online", span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        // With the library unsearched nothing can be said to be missing from it.
-                        if (onlineFailed) "Plex's online search did not answer." else if (failed) "On Plex" else "Not in Your Library",
-                        color = Tok.Text2, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                    )
+                    Text(line, color = Tok.Text2, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
-                tiles(more)
             }
+            tiles(online.orEmpty())
         }
     }
 }
+
+/** An online result's mark: on its way, else that it is on the list already (OK then leads to Remove, not to Add). */
+private fun resultBadge(list: WatchlistStore, item: PlexItem): String? =
+    tileBadge(null, list.downloadState(item.ratingKey)) ?: if (list.onList(item.ratingKey)) "On Watchlist" else null
 
 /** Runs [launch]; false when the activity is missing or may not be started. */
 private fun started(launch: () -> Unit): Boolean = try {

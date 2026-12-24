@@ -18,6 +18,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import dev.shelf.tv.server.ServerKind
+import kotlinx.coroutines.delay
+
+private const val RETRY_MS = 8_000L
 
 /** The page of a title that is not (known to be) in the library: its trailer, Download, and the Watchlist. */
 @Composable
@@ -33,6 +36,14 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
             Text(if (list.failedToLoad(key)) "Couldn't load this title." else "", color = Tok.Text2, fontSize = 18.sp)
         }
         return
+    }
+    // Something did not answer (the library, plex.tv, Seerr): asked again for as long as the page waits for it.
+    val waiting = list.downloadState(key) == DownloadState.Checking
+    LaunchedEffect(key, waiting, vm.foreground) {
+        while (waiting && vm.foreground) {
+            delay(RETRY_MS)
+            list.lookUp(key)
+        }
     }
     LaunchedEffect(item) { vm.spotlight = item }
     LaunchedEffect(key, item.guid) { vm.trailerUrl(item) }
@@ -83,10 +94,11 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
             Text(
                 statusLine(
                     state, list.link, list.host, list.quality(item.isShow),
-                    autoRequest = list.autoRequest?.let { if (item.isShow) it.shows else it.movies } == true,
+                    autoRequest = list.autoRequestFor(item.isShow),
                     onList = onList,
                     server = if (vm.prefs.activeBackend == ServerKind.JELLYFIN) "Jellyfin" else "Plex",
                     libraryFailed = list.matchFailed || vm.server == null,
+                    detailsFailed = list.failedToLoad(key),
                 ),
                 color = Tok.Text2, fontSize = 15.sp, lineHeight = 21.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )

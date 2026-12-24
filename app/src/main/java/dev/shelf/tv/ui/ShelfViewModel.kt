@@ -234,6 +234,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         homeReset++
         focus.pending = FocusMemory.DEFAULT
         continueWatching.firstOrNull()?.let { spotlight = it }
+        watchlist.refresh(force = true) // what was just added on the phone need not wait for the next read
     }
 
     // playable() prefetch: focus dwelling on a title warms the metadata the player waits for.
@@ -1532,7 +1533,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             if (screen != from) return@launch // moved on meanwhile
             if (url == null) { say("No trailer for ${item.title}"); return@launch }
             spotlight = item
-            trailer = TrailerShow(item.ratingKey, item, url, fromPage, hops = watchlist.onList(item.ratingKey))
+            val listed = if (item.isCatalog) item.takeIf { watchlist.onList(it.ratingKey) } else watchlist.listedAs(item)
+            trailer = TrailerShow(listed?.ratingKey ?: item.ratingKey, item, url, fromPage, hops = listed != null)
             push(Screen.Trailer)
         }
     }
@@ -1602,11 +1604,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (show.fromPage || ended) {
             afterTrailer = show.item.ratingKey
             afterTrailerAt = android.os.SystemClock.elapsedRealtime()
-            if (show.item.isCatalog && downloadPressable(watchlist.downloadState(show.key))) focus.remember(page.toString(), "download")
+            if (!show.item.isCatalog) focus.remember(page.toString(), "play")
+            else if (downloadPressable(watchlist.downloadState(show.key))) focus.remember(page.toString(), "download")
             seed(show.item, overwrite = false)
             if (under == page) back() else replaceTop(page)
         } else {
-            if (under == Screen.Home) {
+            // Only from the Watchlist's row: a tile of another row keeps its own place.
+            if (under == Screen.Home && focus.lastKey(Screen.Home.toString())?.startsWith("wl:") == true) {
                 focus.remember(Screen.Home.toString(), watchlistTile(show.key))
                 revealInWatchlist = show.key
             }
@@ -1729,8 +1733,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         // With the row off (or no Plex sign-in) the menu is as it was.
         if (watchlist.visible && (item.isMovie || item.isShow)) {
             val listed = watchlist.listedAs(item)
-            if (listed != null) list += MenuAction("Remove from Watchlist") { menuFor = null; watchlist.setListed(listed, false) }
-            else if (!menuOkPlays && watchlist.catalogFor(item) != null) {
+            if (listed != null) {
+                if (knownTrailer(item) != "") list += MenuAction("Play Trailer") { menuFor = null; openTrailer(item, fromPage = screen is Screen.Detail) }
+                list += MenuAction("Remove from Watchlist") { menuFor = null; watchlist.setListed(listed, false) }
+            } else if (!menuOkPlays && watchlist.catalogFor(item) != null) {
                 list += MenuAction("Add to Watchlist") { menuFor = null; watchlist.addFromLibrary(item) }
             }
         }

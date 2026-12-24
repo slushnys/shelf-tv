@@ -1,6 +1,7 @@
 package dev.shelf.tv.ui
 
 import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.seerr.AutoRequest
 import dev.shelf.tv.seerr.SeerrDownload
 import dev.shelf.tv.seerr.SeerrMediaInfo
 import dev.shelf.tv.seerr.SeerrQuality
@@ -177,23 +178,34 @@ fun downloadLabel(state: DownloadState, show: Boolean): String? = when (state) {
 fun downloadPressable(state: DownloadState): Boolean =
     state == DownloadState.InLibrary || state == DownloadState.CanAsk || state is DownloadState.Failed || state is DownloadState.Counting
 
-const val AUTO_REQUEST_LINE = "Seerr downloads everything on the Watchlist by itself. Change that in Settings."
+/** Said wherever it matters that Seerr's Auto-Request is on: adding a title is then as good as Download. */
+fun autoRequestLine(auto: AutoRequest): String {
+    val what = if (auto.movies && auto.shows) "everything" else if (auto.movies) "every movie" else "every show"
+    return "Seerr downloads $what on the Watchlist by itself. Change that in Settings."
+}
 
-/** The one line under the buttons. */
+/** Free space with the GB Seerr and Radarr count in (1024s): "235 GB", "3.4 TB". */
+fun freeSpace(bytes: Long): String {
+    val gb = bytes / (1L shl 30)
+    return if (gb < 1000) "$gb GB" else String.format(Locale.US, "%.1f TB", bytes / (1L shl 40).toDouble())
+}
+
+/** The one line under the buttons. [autoRequest]: [autoRequestLine] when it is on for this kind of title, else null. */
 fun statusLine(
     state: DownloadState,
     link: SeerrLink,
     host: String,
     quality: SeerrQuality?,
-    autoRequest: Boolean,
+    autoRequest: String?,
     onList: Boolean,
     server: String,
     libraryFailed: Boolean,
+    detailsFailed: Boolean,
 ): String = when (state) {
     DownloadState.CanAsk -> when {
-        autoRequest && !onList -> AUTO_REQUEST_LINE
+        autoRequest != null && !onList -> autoRequest
         link == SeerrLink.FOUND -> "Downloads go through Seerr at $host. The first one signs in there with your Plex account."
-        quality != null -> "Quality: ${quality.profile}" + (quality.freeBytes?.let { " - ${it / (1L shl 30)} GB free" } ?: "")
+        quality != null -> "Quality: ${quality.profile}" + (quality.freeBytes?.let { " - ${freeSpace(it)} free" } ?: "")
         else -> ""
     }
     is DownloadState.Counting -> "Downloading starts in ${state.secondsLeft} " + (if (state.secondsLeft == 1) "second." else "seconds.")
@@ -206,7 +218,8 @@ fun statusLine(
     DownloadState.NotFindable -> "Seerr has no id for this title, so it cannot be requested from here."
     DownloadState.Blocked -> "Seerr has this title on its blocklist."
     is DownloadState.Failed -> state.message
-    DownloadState.Checking -> if (libraryFailed) "$server did not answer, so Download waits." else ""
+    // The page asks again by itself while it says so.
+    DownloadState.Checking -> if (libraryFailed) "$server did not answer. Shelf tries again." else if (detailsFailed) "plex.tv did not answer. Shelf tries again." else ""
     DownloadState.InLibrary -> ""
 }
 

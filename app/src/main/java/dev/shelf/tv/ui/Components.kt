@@ -79,6 +79,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -102,7 +105,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.focusGroup
-import androidx.compose.ui.focus.focusRestorer
 import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
@@ -527,7 +529,7 @@ fun TrailerVideo(
             update = { view ->
                 view.resizeMode = if (full != null) androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                 else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                view.keepScreenOn = full != null
+                view.keepScreenOn = full != null && !full.paused // a still picture must not keep an OLED awake
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -559,8 +561,13 @@ fun TopBar(
     ) {
         Clock(Modifier.width(120.dp))
         Spacer(Modifier.weight(1f))
+        // Focus always comes in on the tab that is open. A restorer brings back the pill it last left, and a pill opens its
+        // tab by taking focus: after HOME, Up from the rows (or a tile that went while it had focus) opened that other tab.
+        val pills = remember(tabs.size) { List(tabs.size) { FocusRequester() } }
         Row(
-            Modifier.focusRestorer().focusGroup(),
+            Modifier
+                .focusProperties { onEnter = { pills.getOrNull(selected)?.let { r -> val _ = runCatching { r.requestFocus() } } } }
+                .focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             tabs.forEachIndexed { i, label ->
@@ -569,6 +576,7 @@ fun TopBar(
                     selected = i == selected,
                     modifier = Modifier
                         .remembersFocus("tab$i", memory)
+                        .focusRequester(pills[i])
                         .onFocusChanged { if (it.isFocused && i != selected) onSelect(i) },
                     onClick = { onSelect(i) },
                 )

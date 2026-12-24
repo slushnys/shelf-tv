@@ -124,8 +124,11 @@ class WatchlistStore(
     private var readAgain = false
     private var errors = 0
 
-    /** The wait before the next read while Home is open: longer after each failure. */
-    fun pollDelay(): Long = minOf(POLL_MS shl minOf(errors, 4), POLL_MAX_MS)
+    /** The wait before the next read while Home is open, counted from the last one: longer after each failure. */
+    fun pollDelay(): Long {
+        val gap = minOf(POLL_MS shl minOf(errors, 4), POLL_MAX_MS)
+        return (gap - (lastRead?.let { now() - it } ?: 0L)).coerceIn(POLL_LEAST_MS, gap)
+    }
 
     /** The file's list, at start: ahead of Plex's answer. */
     fun restore(s: WatchlistSnapshot?) {
@@ -263,7 +266,7 @@ class WatchlistStore(
         if (on) {
             loadDetails(token)
             match()
-            if (autoRequest?.let { if (item.isShow) it.shows else it.movies } == true) say(AUTO_REQUEST_LINE)
+            autoRequestFor(item.isShow)?.let(say)
         }
     }
 
@@ -433,6 +436,9 @@ class WatchlistStore(
 
     fun quality(show: Boolean): SeerrQuality? = qualities[show]
 
+    /** What to say when Seerr downloads such a title by itself once it is on the list; null when it does not. */
+    fun autoRequestFor(show: Boolean): String? = autoRequest?.takeIf { if (show) it.shows else it.movies }?.let(::autoRequestLine)
+
     val hasInFlight: Boolean by derivedStateOf { media.values.any { inFlight(it.info) } }
 
     private fun seerrKey(item: PlexItem): String? = item.externalNumber("tmdb")?.let { (if (item.isShow) "tv:" else "movie:") + it }
@@ -554,7 +560,7 @@ class WatchlistStore(
             Log.i(TAG, "seerr: signed in, auto-request movies=${if (auto.movies) "on" else "off"} shows=${if (auto.shows) "on" else "off"}")
             if (auto.on && !autoNoticed) {
                 autoNoticed = true
-                say(AUTO_REQUEST_LINE)
+                say(autoRequestLine(auto))
             }
         } catch (e: CancellationException) {
             throw e
@@ -604,21 +610,28 @@ class WatchlistStore(
         return answer
     }
 
-    /** A title's page is open: its details, whether the library has it, and what Seerr says. */
+    private val looking = HashSet<String>()
+
+    /** A title's page is open (or still waits for an answer): its details, whether the library has it, and what Seerr says. */
     fun lookUp(key: String) {
         val token = prefs.plexToken ?: return
+        if (!looking.add(key)) return
         scope.launch {
-            if (stale(details[key])) {
-                loadDetail(token, key)
-                if (onList(key)) persist()
+            try {
+                if (stale(details[key])) {
+                    loadDetail(token, key)
+                    if (onList(key)) persist()
+                }
+                if (held[key] == null || matchFailed || downloadedNotHeld()) match()
+                if (session == null) {
+                    probe()
+                    return@launch
+                }
+                loadInfo()
+                readStatus(key)
+            } finally {
+                looking.remove(key)
             }
-            if (held[key] == null || matchFailed || downloadedNotHeld()) match()
-            if (session == null) {
-                probe()
-                return@launch
-            }
-            loadInfo()
-            readStatus(key)
         }
     }
 
@@ -853,7 +866,7 @@ class WatchlistStore(
         rows = emptyList(); intents = emptyMap(); details.clear(); seeds.clear(); detailFailed.clear()
         loaded = false; unreachable = false; signInAgain = false
         etag = null; lastRead = null; errors = 0; readAgain = false; matchAgain = false
-        writing.clear(); held.clear(); matchFailed = false; serverIdentity = null; serverGen++
+        writing.clear(); looking.clear(); held.clear(); matchFailed = false; serverIdentity = null; serverGen++
         session = null; found = null; connecting = false; seerrError = null; autoRequest = null
         qualities.clear(); infoAt = null; flightAt = null; autoNoticed = false
         media.clear(); seerrTitles.clear(); failed.clear(); readFailed.clear()
@@ -867,6 +880,7 @@ class WatchlistStore(
         private const val THROTTLE_MS = 15_000L
         private const val POLL_MS = 60_000L
         private const val POLL_MAX_MS = 600_000L
+        private const val POLL_LEAST_MS = 1_000L
         private const val SAVE_AFTER_MS = 300L
         private const val DETAILS_AT_ONCE = 3
         private const val DETAIL_TTL_MS = 7 * 24 * 3_600_000L

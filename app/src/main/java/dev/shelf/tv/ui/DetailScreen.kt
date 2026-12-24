@@ -161,6 +161,9 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         vm.preloadPlay(ratingKey, next)
     }
 
+    // Whether there is a Trailer button; the muted one behind the page uses the same answer.
+    LaunchedEffect(it.ratingKey, vm.server) { if (it.isMovie || it.isShow) vm.trailerUrl(it) }
+
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides CalmScroll) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp)) {
         item("info") {
@@ -188,6 +191,10 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                             if (it.watched) "Mark Unwatched" else "Mark Watched",
                             Modifier.remembersFocus("watched", mem, isDefault = next == null && settled),
                         ) { vm.menuActions(it).firstOrNull { a -> a.label.startsWith("Mark") }?.run?.invoke() }
+                        // For choosing what to watch, so not once it is started: then Start Over and the progress are here.
+                        if ((next?.viewOffset ?: 0L) == 0L && !vm.knownTrailer(it).isNullOrEmpty()) {
+                            ActionButton("Trailer", Modifier.remembersFocus("trailer", mem)) { vm.openTrailer(it, fromPage = true) }
+                        }
                     }
                     if (next != null && (next.viewOffset ?: 0L) > 0L) {
                         Box(Modifier.width(220.dp)) {

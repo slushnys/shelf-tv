@@ -1,6 +1,7 @@
 package dev.shelf.tv.ui
 
 import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.seerr.AutoRequest
 import dev.shelf.tv.seerr.SeerrDownload
 import dev.shelf.tv.seerr.SeerrMediaInfo
 import dev.shelf.tv.seerr.SeerrQuality
@@ -104,18 +105,37 @@ class WatchlistRulesTest {
         assertEquals("Open Show", downloadLabel(DownloadState.InLibrary, show = true))
         assertEquals("Downloading 42%", downloadLabel(DownloadState.Downloading(42, null), false))
         for (s in listOf(DownloadState.NoSeerr, DownloadState.NotFindable, DownloadState.Blocked)) assertNull(downloadLabel(s, false))
-        fun line(s: DownloadState, link: SeerrLink = SeerrLink.CONNECTED, auto: Boolean = false, onList: Boolean = true) =
-            statusLine(s, link, "192.168.1.50", SeerrQuality("HD-1080p", 253L shl 30), auto, onList, "Jellyfin", libraryFailed = false)
+        fun line(
+            s: DownloadState, link: SeerrLink = SeerrLink.CONNECTED, auto: String? = null, onList: Boolean = true,
+            library: Boolean = false, details: Boolean = false,
+        ) = statusLine(s, link, "192.168.1.50", SeerrQuality("HD-1080p", 253L shl 30), auto, onList, "Jellyfin", library, details)
         assertEquals("Quality: HD-1080p - 253 GB free", line(DownloadState.CanAsk))
         assertEquals(
             "Downloads go through Seerr at 192.168.1.50. The first one signs in there with your Plex account.",
             line(DownloadState.CanAsk, SeerrLink.FOUND),
         )
-        assertEquals(AUTO_REQUEST_LINE, line(DownloadState.CanAsk, auto = true, onList = false))
+        assertEquals("auto", line(DownloadState.CanAsk, auto = "auto", onList = false))
+        assertEquals("Quality: HD-1080p - 253 GB free", line(DownloadState.CanAsk, auto = "auto", onList = true))
+        assertEquals("", line(DownloadState.Checking))
+        assertEquals("Jellyfin did not answer. Shelf tries again.", line(DownloadState.Checking, library = true, details = true))
+        assertEquals("plex.tv did not answer. Shelf tries again.", line(DownloadState.Checking, details = true))
         assertEquals("Downloading starts in 4 seconds.", line(DownloadState.Counting(4)))
         assertEquals("Downloading starts in 1 second.", line(DownloadState.Counting(1)))
         assertEquals("12 min left", line(DownloadState.Downloading(10, 12)))
         assertEquals("Downloaded. Jellyfin has not added it yet.", line(DownloadState.Downloaded))
+    }
+
+    @Test fun autoRequestIsSaidAsItIs() {
+        assertEquals("Seerr downloads everything on the Watchlist by itself. Change that in Settings.", autoRequestLine(AutoRequest(true, true)))
+        assertEquals("Seerr downloads every movie on the Watchlist by itself. Change that in Settings.", autoRequestLine(AutoRequest(true, false)))
+        assertEquals("Seerr downloads every show on the Watchlist by itself. Change that in Settings.", autoRequestLine(AutoRequest(false, true)))
+    }
+
+    @Test fun freeSpaceInWords() {
+        assertEquals("0 GB", freeSpace(500L shl 20))
+        assertEquals("999 GB", freeSpace(999L shl 30))
+        assertEquals("1.0 TB", freeSpace(1000L shl 30))
+        assertEquals("3.4 TB", freeSpace((3.4 * (1L shl 40)).toLong()))
     }
 
     @Test fun progressAndTimeLeft() {

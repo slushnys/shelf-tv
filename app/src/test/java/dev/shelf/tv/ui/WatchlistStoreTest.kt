@@ -174,6 +174,15 @@ class WatchlistStoreTest {
         assertEquals(TOKEN, prefs.plexToken)
     }
 
+    @Test fun theNextReadIsCountedFromTheLastOne() = test { w ->
+        w.store.refresh(force = true)
+        until("read") { w.store.loaded }
+        val soon = w.store.pollDelay()
+        assertTrue("a minute after the last read, was $soon", soon in 50_000..60_000)
+        delay(300)
+        assertTrue("the wait goes on while other screens are open", w.store.pollDelay() <= soon - 250)
+    }
+
     @Test fun aRefusedChangeIsTakenBackAndSaid() = test { w ->
         loaded(w.store)
         writeFails = true
