@@ -97,14 +97,19 @@ fun ContextMenuHost(vm: ShelfViewModel) {
     if (open != null && open !== last) last = open
     val p by animateFloatAsState(if (open != null) 1f else 0f, tween(if (open != null) 180 else 120), label = "menu")
     val item = last
-    // Keyed by opening: a second card for the same title (a show's seasons) starts afresh, with its own entries.
-    if (item != null && (open != null || p > 0f)) androidx.compose.runtime.key(vm.menuSeq) { ContextMenu(vm, item) { p } }
+    // Keyed by opening: a card opened while the last one fades (a show's seasons) starts afresh. A question that takes the
+    // place of an open card is the same card with other entries: the focus never leaves it (it went to a poster meanwhile).
+    val opening = remember { intArrayOf(0) }
+    val wasOpen = remember { booleanArrayOf(false) }
+    if (open != null && !wasOpen[0]) opening[0]++
+    wasOpen[0] = open != null
+    if (item != null && (open != null || p > 0f)) androidx.compose.runtime.key(opening[0]) { ContextMenu(vm, item, vm.menuSeq) { p } }
 }
 
-/** Hold-OK menu: a small floating card of actions; focus is trapped inside it. */
+/** Hold-OK menu: a small floating card of actions; focus is trapped inside it. [seq] counts what it was opened for (its entries). */
 @Composable
-fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f }) {
-    val actions = remember(item.ratingKey, item.viewOffset, item.viewCount) { vm.menuChoices ?: vm.menuActions(item) }
+fun ContextMenu(vm: ShelfViewModel, item: PlexItem, seq: Int, progress: () -> Float = { 1f }) {
+    val actions = remember(seq, item.ratingKey, item.viewOffset, item.viewCount) { vm.menuChoices ?: vm.menuActions(item) }
     val first = remember { FocusRequester() }
     val inMenu = remember { booleanArrayOf(false) }
     // Focus has to be in the menu while it is open, or D-pad keys move the page behind it. One request after 30 ms
@@ -119,10 +124,11 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
     }
     // The press that opened the menu (OK held) is still going: its repeats and its release reach the menu's first item
     // once it has focus, and the release would click it. Nothing counts until a fresh OK press starts.
-    val okArmed = remember { booleanArrayOf(false) }
+    val okArmed = remember(seq) { booleanArrayOf(false) }
     // A question a button asked (which seasons): its answer needs a press of its own, not the second half of a double one.
-    val settled = rememberSettled(Unit)
-    val asks = remember { vm.menuChoices != null }
+    val settled = rememberSettled(seq)
+    val asks = remember(seq) { vm.menuChoices != null }
+    val question = remember(seq) { vm.menuQuestion }
     // Remember the tile the menu was opened from before focus moves into the menu.
     val returnTo = remember { vm.focus.place() }
     val openedOn = remember { vm.screen }
@@ -138,7 +144,6 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
     // (a poster of the row above), and Home scrolled there and back.
     val closing = vm.menuFor == null
     LaunchedEffect(closing) { if (closing) handBack() }
-    // Another card in this one's place (a question) takes the focus and gives it back itself.
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (vm.menuFor == null) handBack() } }
     Box(
         // Dim is a plain alpha-modulated fill: no full-screen offscreen buffer while it fades.
@@ -180,10 +185,15 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, progress: () -> Float = { 1f
             item.episodeLabel?.let {
                 Text("$it  ·  ${item.title}", color = Tok.Text2, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp))
             }
+            question?.let { Text(it, color = Tok.Text2, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp, top = 4.dp)) }
             Spacer(Modifier.height(8.dp))
             actions.forEachIndexed { i, a ->
                 Surface(
-                    onClick = { vm.runFromMenu(a) },
+                    onClick = {
+                        vm.runFromMenu(a)
+                        // It asked something: the harmless answer has the focus before the entries change.
+                        if (vm.menuFor != null) { val _ = runCatching { first.requestFocus() } }
+                    },
                     modifier = Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier),
                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
                     colors = ClickableSurfaceDefaults.colors(

@@ -366,6 +366,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Choices the menu's card shows instead of the item's actions (a show's seasons); and a count of its openings. */
     var menuChoices: List<MenuAction>? = null
         private set
+    /** What those choices answer, said over them; null: they speak for themselves. */
+    var menuQuestion: String? = null
+        private set
     var menuSeq by androidx.compose.runtime.mutableIntStateOf(0)
         private set
     /** What a plain OK does on the tile the menu came from: plays it (true) or opens its page. The menu never repeats it. */
@@ -374,6 +377,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun openMenu(item: PlexItem, okPlays: Boolean) {
         menuOkPlays = okPlays
         menuChoices = null
+        menuQuestion = null
         if (item.isCatalog) watchlist.seed(item)
         // A card with nothing in it could take no focus: it is not opened.
         if (menuActions(item).isEmpty()) return
@@ -391,8 +395,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** An OK this soon after a menu entry's is the second half of a double one: it must not press what has the focus now. */
     fun justAfterMenu(): Boolean = menuFor == null && android.os.SystemClock.uptimeMillis() - menuRunAt < DOUBLE_PRESS_MS
 
-    private fun openChoices(item: PlexItem, choices: List<MenuAction>) {
+    private fun openChoices(item: PlexItem, choices: List<MenuAction>, question: String? = null) {
         menuChoices = choices
+        menuQuestion = question
         menuSeq++
         menuFor = item
     }
@@ -1817,8 +1822,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (resume) list += MenuAction("Play from Beginning") { menuFor = null; play(item, fromStart = true) }
         val c = clientFor(s)
-        list += if (item.watched) MenuAction("Mark as Unwatched") { act { c.markUnwatched(s, item.ratingKey) } }
+        val mark = if (item.watched) MenuAction("Mark as Unwatched") { act { c.markUnwatched(s, item.ratingKey) } }
         else MenuAction("Mark as Watched") { act { c.markWatched(s, item.ratingKey) } }
+        // A show or a season is many episodes, and the place in the series goes with them: asked first, the harmless answer first.
+        list += if (playable) mark else MenuAction(mark.label) {
+            openChoices(item, listOf(MenuAction("Cancel") { menuFor = null }, mark), markAllQuestion(item, watched = !item.watched))
+        }
         if (continueWatching.any { it.ratingKey == item.ratingKey } && c.canRemoveFromContinueWatching(item)) {
             list += MenuAction("Remove from Up Next") { act { c.removeFromContinueWatching(s, item.ratingKey) } }
         }

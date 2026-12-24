@@ -1075,6 +1075,17 @@ fun remaining(item: PlexItem): String? {
     }
 }
 
+/** What is asked before a show or a season is marked as a whole: it takes the place in the series with it. */
+fun markAllQuestion(item: PlexItem, watched: Boolean): String {
+    val n = item.leafCount ?: 0
+    val which = when {
+        n == 1 -> "the 1 episode"
+        n > 1 -> "all $n episodes"
+        else -> "every episode"
+    } + if (item.isSeason) " of ${item.title}" else ""
+    return "Mark $which as ${if (watched) "watched" else "unwatched"}?"
+}
+
 fun formatMinutes(mins: Int): String = when {
     mins >= 60 && mins % 60 == 0 -> "${mins / 60} h"
     mins >= 60 -> "${mins / 60} h ${mins % 60} min"
