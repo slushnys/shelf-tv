@@ -15,6 +15,7 @@ import dev.shelf.tv.server.DirectStreamPlan
 import dev.shelf.tv.server.MediaClient
 import dev.shelf.tv.server.ScrubThumbs
 import dev.shelf.tv.server.ServerKind
+import dev.shelf.tv.server.matchByExternalIds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -213,6 +214,21 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
     override suspend fun search(server: PlexServer, query: String): List<PlexItem> =
         items(server, "searchTerm=${uriEncode(query)}&includeItemTypes=Movie,Series,Episode&recursive=true&limit=30&fields=$ROW_FIELDS")
             .items.map { it.toItem() }
+
+    /**
+     * Jellyfin cannot be asked for a given IMDb or TMDB id: all movies and shows are listed once with their ids, matched
+     * here, and the matched ones read for their marks and art.
+     */
+    override suspend fun findHeld(server: PlexServer, titles: List<PlexItem>): Map<String, PlexItem> {
+        val listed = items(server, "recursive=true&includeItemTypes=Movie,Series&fields=ProviderIds&enableImages=false&enableUserData=false")
+        val all = withContext(Dispatchers.Default) { listed.items.map { it.toItem() } }
+        val matched = matchByExternalIds(titles, all)
+        if (matched.isEmpty()) return emptyMap()
+        val full = matched.values.distinct().chunked(40).flatMap { metadataBatch(server, it) }.associateBy { it.ratingKey }
+        // One the second read does not list (removed in between) counts as matched all the same: never "not in the library".
+        val thin = all.associateBy { it.ratingKey }
+        return matched.mapNotNull { (key, own) -> (full[own] ?: thin[own])?.let { key to it } }.toMap()
+    }
 
     override suspend fun markWatched(server: PlexServer, ratingKey: String) =
         send(server, "POST", "/UserPlayedItems/" + uriEncode(jfId(ratingKey)) + "?" + user(server), "")

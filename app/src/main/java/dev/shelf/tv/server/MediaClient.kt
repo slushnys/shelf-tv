@@ -82,6 +82,11 @@ interface MediaClient {
     /** Local trailers and other extras; a trailer's part plays through [directPlayUrl]. */
     suspend fun extras(server: PlexServer, ratingKey: String): List<PlexItem>
     suspend fun search(server: PlexServer, query: String): List<PlexItem>
+    /**
+     * Which of [titles] (online ones, see plex/PlexCatalog.kt) this library has: the title's own key to the server's item.
+     * Throws when the server cannot be asked: that is no answer, never "not in the library".
+     */
+    suspend fun findHeld(server: PlexServer, titles: List<PlexItem>): Map<String, PlexItem>
     suspend fun markWatched(server: PlexServer, ratingKey: String)
     suspend fun markUnwatched(server: PlexServer, ratingKey: String)
     /** False when [removeFromContinueWatching] could not take [item] out of the row (the menu then leaves the action out). */

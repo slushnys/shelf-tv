@@ -24,6 +24,14 @@ private val EXTERNAL_SCHEMES = listOf("imdb://", "tmdb://", "tvdb://")
 fun sameTitle(a: PlexItem, b: PlexItem): Boolean =
     a.type == b.type && externalIds(a).any { id -> id in externalIds(b) }
 
+/** [titles]' keys to the keys of the items of [library] that are the same movie or show ([sameTitle]'s rule, indexed). */
+fun matchByExternalIds(titles: List<PlexItem>, library: List<PlexItem>): Map<String, String> {
+    val byId = HashMap<String, String>()
+    // The first copy of a title wins.
+    for (item in library.asReversed()) for (id in externalIds(item)) byId[item.type + " " + id] = item.ratingKey
+    return titles.mapNotNull { t -> externalIds(t).firstNotNullOfOrNull { byId[t.type + " " + it] }?.let { t.ratingKey to it } }.toMap()
+}
+
 /** Of [candidates] (a search's), the ones worth asking for their ids: [like]'s type, its year give or take one (when both have one). */
 fun twinCandidates(like: PlexItem, candidates: List<PlexItem>): List<PlexItem> =
     candidates.filter { c -> c.type == like.type && (like.year == null || c.year == null || kotlin.math.abs(c.year - like.year) <= 1) }

@@ -223,6 +223,8 @@ data class PlexItem(
     @SerialName("Media") val media: List<PlexMedia> = emptyList(),
     val subtype: String? = null,
     val extraType: Int? = null,
+    /** The release date ("2026-12-18"). */
+    val originallyAvailableAt: String? = null,
 ) {
     /** IMDb score if Plex's metadata agent supplied one. */
     val imdbRating: Double?

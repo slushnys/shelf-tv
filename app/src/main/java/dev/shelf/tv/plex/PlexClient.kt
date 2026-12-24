@@ -137,6 +137,65 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
         }.awaitAll().filterNotNull()
     }
 
+    // ---------- plex.tv online: the Watchlist, its titles and its search (the account's token, never a server's) ----------
+
+    /**
+     * The whole Watchlist, newest added first, a page at a time. [etag] (from a complete read, with no write since) goes with
+     * the first page: unchanged, the answer is [WatchlistRead.Unchanged]. Any failing page throws: half a list is no list.
+     */
+    suspend fun watchlist(accountToken: String, etag: String? = null): WatchlistRead {
+        val items = LinkedHashMap<String, PlexItem>() // a change between pages can repeat a row
+        var start = 0
+        var skipped = 0
+        var tag: String? = null
+        while (start < WATCHLIST_MOST) {
+            val url = PlexCloud.discover + "/library/sections/watchlist/all?sort=watchlistedAt:desc&includeGuids=1" +
+                "&X-Plex-Container-Start=$start&X-Plex-Container-Size=$WATCHLIST_PAGE"
+            val asked = if (start == 0) etag else null
+            val req = Request.Builder().url(url).plexHeaders(accountToken)
+                .apply { if (asked != null) header("If-None-Match", asked) }.get().build()
+            val answer = http.run(req) { res ->
+                if (res.code == 304 && asked != null) null
+                else if (!res.isSuccessful) throw PlexHttpException(res.code, url)
+                else (res.body?.string() ?: "") to res.header("ETag")
+            } ?: return WatchlistRead.Unchanged
+            val page = withContext(Dispatchers.Default) { parseCatalogPage(json, answer.first) }
+            if (start == 0) tag = answer.second
+            if (start == 0 && page.rows == 0 && (page.total ?: 0) > 0) throw IOException("an empty first page of a list with titles")
+            page.items.forEach { items[it.ratingKey] = it }
+            skipped += page.rows - page.items.size
+            start += page.rows
+            if (page.rows < WATCHLIST_PAGE || (page.total != null && start >= page.total)) break
+        }
+        if (items.isEmpty() && skipped > 0) throw IOException("no row of the Watchlist could be read")
+        logSkipped("watchlist", skipped)
+        return WatchlistRead.Titles(items.values.toList(), tag)
+    }
+
+    /** One online title in full: summary, ratings, cast, logo, external ids. */
+    suspend fun catalogItem(accountToken: String, id: String): PlexItem? {
+        val body = get("${PlexCloud.discover}/library/metadata/$id?includeGuids=1", accountToken)
+        return withContext(Dispatchers.Default) { parseCatalogPage(json, body).items.firstOrNull() }
+    }
+
+    /** Movies and shows Plex knows that match [query], best first, the noise left out. */
+    suspend fun catalogSearch(accountToken: String, query: String): List<PlexItem> {
+        val body = get(
+            "${PlexCloud.discover}/library/search?query=${uriEncode(query)}&limit=12&searchTypes=movies,tv" +
+                "&searchProviders=discover&includeMetadata=1",
+            accountToken,
+        )
+        return withContext(Dispatchers.Default) { parseCatalogSearch(json, body) }
+    }
+
+    /** Puts title [id] on the Watchlist or takes it off. The same again changes nothing. */
+    suspend fun setWatchlisted(accountToken: String, id: String, on: Boolean) {
+        val action = if (on) "addToWatchlist" else "removeFromWatchlist"
+        val req = Request.Builder().url("${PlexCloud.discover}/actions/$action?ratingKey=${uriEncode(id)}")
+            .plexHeaders(accountToken).put(ByteArray(0).toRequestBody()).build()
+        http.run(req) { res -> if (!res.isSuccessful) throw PlexHttpException(res.code, action) }
+    }
+
     // ---------- media server ----------
 
     private suspend fun container(server: PlexServer, path: String): MediaContainer {
@@ -195,6 +254,27 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
         return LibraryPage(c.metadata, c.totalSize ?: (start + c.metadata.size))
     }
 
+    /** The server's own items with these plex:// [guids] ([show]: shows, else movies); one it lacks is simply absent. */
+    suspend fun heldByGuid(server: PlexServer, guids: List<String>, show: Boolean): List<PlexItem> =
+        guids.chunked(GUIDS_PER_REQUEST).flatMap { chunk ->
+            // Each guid encoded on its own, the comma between them as it is.
+            val list = chunk.joinToString(",") { uriEncode(it) }
+            container(server, "/library/all?type=${if (show) 2 else 1}&guid=$list&includeGuids=1").metadata
+        }
+
+    override suspend fun findHeld(server: PlexServer, titles: List<PlexItem>): Map<String, PlexItem> {
+        val out = HashMap<String, PlexItem>()
+        for ((show, group) in titles.groupBy { it.isShow }) {
+            val byGuid = group.mapNotNull { t -> t.guid?.takeIf { it.startsWith("plex://") }?.let { it to t.ratingKey } }.toMap()
+            if (byGuid.isEmpty()) continue
+            for (item in heldByGuid(server, byGuid.keys.toList(), show)) {
+                val key = byGuid[item.guid] ?: continue
+                if (key !in out) out[key] = item // several copies: the first
+            }
+        }
+        return out
+    }
+
     override suspend fun metadata(server: PlexServer, ratingKey: String): PlexItem? =
         container(server, "/library/metadata/$ratingKey?includeOnDeck=1").metadata.firstOrNull()
 
@@ -218,7 +298,7 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
      */
     suspend fun onlineTrailer(accountToken: String, guid: String): String? {
         val id = guid.takeIf { it.startsWith("plex://") }?.substringAfterLast('/') ?: return null
-        val body = get("https://metadata.provider.plex.tv/library/metadata/$id/extras", accountToken)
+        val body = get("${PlexCloud.metadata}/library/metadata/$id/extras", accountToken)
         val items = json.parseToJsonElement(body).jsonObject["MediaContainer"]?.jsonObject?.get("Metadata")?.jsonArray
             ?: return null
         fun field(o: kotlinx.serialization.json.JsonObject, k: String) = o[k]?.jsonPrimitive?.contentOrNull
@@ -475,6 +555,12 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
         })
     }
 }
+
+/** The service refuses large pages. */
+private const val WATCHLIST_PAGE = 25
+/** A stop for a service that never says it is done. */
+private const val WATCHLIST_MOST = 5000
+private const val GUIDS_PER_REQUEST = 40
 
 class PlexHttpException(val code: Int, url: String) : IOException("HTTP $code for ${url.substringBefore('?')}")
 
