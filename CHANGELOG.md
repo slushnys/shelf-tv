@@ -11,6 +11,14 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Open items
+- **1.8.0, first on the TV** (`adb logcat -s Shelf`; `debug.shelf.noaudio=1` for a silent run):
+  - the real list: `watchlist: <n> titles in …ms`, a minute later `watchlist: unchanged` (else plex.tv answers no 304 and every read is a full one), `watchlist match on plex: <held> of <asked>`; a film added in the Plex app on the phone is there within a minute; Add and Remove on the TV show in the Plex app.
+  - `seerr: found <version> at <host>` before any sign-in; the first Download: `seerr: signed in, auto-request movies=off shows=off` (on: turn it off in Settings first, or every title added downloads). Undo within 5 s sends nothing; a real one: `seerr request movie tmdb=…: 201`, then the percent and Play by themselves. Seerr keeps the Plex token Shelf signs in with. A show with seasons already there or requested: the shape of `requests[].seasons[]` is assumed.
+  - a trailer's sound through the sound system, Left and Right, standby during one; its picture coming to the front from the muted one without a black frame; "Find Trailer on YouTube" (Tampopo) opens the search in the YouTube app.
+  - Speak opens Google's voice input at once, no chooser; the first result has the focus.
+  - fluency: the Watchlist row with 20-30 titles while a poster's hero changes, and a trailer page's opening.
+- **Watchlist, known limits:** a Plex library matched by legacy agents (no `plex://` guids) is not recognised as holding a title, so Download is offered (Seerr then answers that it is there); a requested show asks for no further season until Seerr has finished the first; a Jellyfin library's titles cannot be added from their menu (no Plex id), only through Search or the phone.
+- **Home with the server away and nothing saved:** the line that says so is scrolled out of view by the first focus on Apps (1.7.0 too).
 - **1.7.0, first on the TV:** install the released build and check the crash log; a real Jellyfin sign-in (Media Server → "Jellyfin: Enter the server's address"; picking the server found uses the saved sign-in while it works); a Plex film and its TrueHD track (E-AC3 7.1, badge "Audio converted by Plex, E-AC3 7.1"); hold a seek through a long Jellyfin title (thumbnails, no crash).
 - **A Jellyfin server that moves to another address is not followed:** Shelf shows "Could not reach Jellyfin" until the server is picked again in Settings → Media Server, which asks for a new sign-in there.
 - **Jellyfin under a base path** (a reverse proxy, `https://host/jellyfin`): `readsInParallel` and `isDirectStreamPath` match only `/Videos/…` at the root, so direct play reads over one connection and a refused direct stream is not recognised as a refusal. Found by reading, not tried.
@@ -104,6 +112,34 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.8.0] - 2026-12-24
+
+The Plex Watchlist on Home: see on the TV what was saved on the phone, watch the trailers with sound, ask Seerr for the ones worth having, remove the rest. The list belongs to the Plex account, so it is the same with Plex or Jellyfin as the server.
+
+### Added
+- **Watchlist row** on Home, after Apps (Settings → Watchlist → Watchlist on Home): every movie and show of the account's Plex Watchlist, newest added first, read again every minute while Home is open and at once on wake, resume and HOME (`If-None-Match`, so an unchanged list costs one small answer). Kept in `watchlist.json`, so it is there on the first frame and while plex.tv is away; a failed read never empties it. Marks: "Ready" (in the library, not started), "In 4 s", "Requested", "42%". Its last tile, "Find a Movie", opens Search.
+- **A page for titles the library does not have**: Trailer, Download, Add to / Remove from Watchlist, and one line that says what happens. A title of the list that is in the library opens the library's page, which has Trailer and Remove from Watchlist as long as the title is not started. Hold OK offers the same on the poster; Add to Watchlist is in the menu of a Plex library's titles too.
+- **Trailers with sound**, full screen, from the muted one's own player (no second decoder): OK pauses, Left and Right go along the list and Home's row goes with them, Back or the trailer's end returns to the title. When Plex has none, the button opens the one Seerr names, or a search, in the YouTube app.
+- **Download through Seerr** (`seerr/`): found by itself on the media server's machine (port 5055) or typed once under Settings → Watchlist → Downloads. The first Download signs in there with the Plex account; before that press nothing but Seerr's public status is asked. 5 seconds to undo; then Requested, the percent and time left, Downloaded, and Play once the server lists it. Shows ask which season. Seerr's own words when it refuses (quota, permission). Quality is Seerr's default profile, shown with the free space.
+- **What the library has is never offered for Download**: it is asked when a page opens, again while the 5 seconds run, and every 5 minutes for the marks on Home; a library that does not answer is not "not in the library".
+- **Auto-Request guard**: with Seerr's Auto-Request on, everything put on the list downloads by itself. It is read again at every add; Shelf says so and turns it off from Settings (only its two fields change).
+- **Search finds what the library lacks**: "In Your Library" and "Not in Your Library", with the year under each result and a mark on titles already on the list. It opens on Speak, after Speak the first result has the focus, and Down from the field goes to it.
+- Debug builds: `--es debug_cloud http://<host>:<port>` replaces plex.tv's online services (AGENTS.md).
+
+### Changed and fixed
+- **The tab bar takes focus on the tab that is open.** It went to the tab last focused, and a tab opens by taking focus: after passing over TV Shows on the way to Settings, a tile that left Home under the focus (Remove from Up Next too) switched to TV Shows.
+- **A quick double OK counts once** where the second press would do harm: it opened a page twice (Back then needed two presses), marked a title watched and unwatched.
+- Right at the end of a short row stays there; it jumped to the Search icon.
+- A Mark as Watched or Remove from Up Next the server refuses is said; it was silent.
+- A trailer lookup that failed is asked again; it hid the title's trailer until Shelf restarted. A trailer still being looked up when the TV goes to sleep does not start.
+- **Speak** starts the TV's voice input directly; with two apps that answer it and no default, Android would show its chooser.
+- Signing in to Plex again beside a running server (Settings → Watchlist, when plex.tv refuses the old sign-in) leaves the server as it is.
+
+### Verification
+- Built (R8), lint without errors, 179 unit tests (the list and its pending changes, every download state, seasons, sign-in and sign-out, search headings, addresses, the requests' bodies), some against a pretended plex.tv, Plex server and Seerr.
+- Walked on an Android TV emulator against pretended servers, on Plex and on Jellyfin, by the builder and by an independent review; what both found is fixed and each case was repeated there. The main path also with an R8 build.
+- **Nothing of it has run on the TV, or against the real Watchlist and Seerr, yet** (the TV was not reachable): see Open items. Commits 44507d4 to 15dc616.
 
 ## [1.7.0] - 2026-12-22
 
