@@ -3,9 +3,11 @@ package dev.shelf.tv.plex
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonTransformingSerializer
 
 @Serializable
@@ -78,8 +80,20 @@ data class PlexRating(val image: String = "", val value: Double? = null, val typ
 @Serializable
 data class PlexImage(val type: String = "", val url: String = "")
 
+/** A stretch of a title ("intro", "credits"); [isFinal]: the credits the title ends with, not ones in the middle of it. */
 @Serializable
-data class PlexMarker(val type: String = "", val startTimeOffset: Long = 0, val endTimeOffset: Long = 0)
+data class PlexMarker(
+    val type: String = "",
+    val startTimeOffset: Long = 0,
+    val endTimeOffset: Long = 0,
+    @SerialName("final") @Serializable(with = LooseBoolean::class) val isFinal: Boolean = false,
+)
+
+/** Plex's flags come as true, 1 or "1", depending on the element and the server's version: take any; one it cannot read is false. */
+internal object LooseBoolean : JsonTransformingSerializer<Boolean>(Boolean.serializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement =
+        JsonPrimitive((element as? JsonPrimitive)?.content?.lowercase().let { v -> v == "true" || v == "1" })
+}
 
 @Serializable
 data class PlexStream(
@@ -93,6 +107,8 @@ data class PlexStream(
     val selected: Boolean = false,
     val default: Boolean = false,
     val forced: Boolean = false,
+    /** Subtitles for the deaf and hard of hearing, where the server flags them (see SubtitlePick). */
+    @Serializable(with = LooseBoolean::class) val hearingImpaired: Boolean = false,
     val key: String? = null, // sidecar subtitle files only
     val index: Int? = null,
     val title: String? = null,

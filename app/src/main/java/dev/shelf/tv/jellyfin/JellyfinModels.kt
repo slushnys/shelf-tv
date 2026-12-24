@@ -329,11 +329,16 @@ fun tileSpot(t: TileSheets, i: Int): TileSpot {
 fun tileIndexAt(t: TileSheets, positionMs: Long): Int =
     if (t.count <= 0 || t.intervalMs <= 0) -1 else (positionMs.coerceAtLeast(0) / t.intervalMs).coerceAtMost(t.count - 1L).toInt()
 
-/** The skip markers of [segments]: the first Intro as "intro", the first Outro as "credits" (what the player's Skip buttons read). */
-fun segmentMarkers(segments: List<JfSegment>): List<PlexMarker> = listOfNotNull(
-    segments.firstOrNull { s -> s.type == "Intro" && s.endTicks > s.startTicks }?.let { s -> PlexMarker("intro", ticksToMs(s.startTicks), ticksToMs(s.endTicks)) },
-    segments.firstOrNull { s -> s.type == "Outro" && s.endTicks > s.startTicks }?.let { s -> PlexMarker("credits", ticksToMs(s.startTicks), ticksToMs(s.endTicks)) },
-)
+/**
+ * The skip markers of [segments] (what the player's Skip buttons read): the first Intro as "intro", every Outro as "credits",
+ * the last of them the final ones (Jellyfin has no flag for it).
+ */
+fun segmentMarkers(segments: List<JfSegment>): List<PlexMarker> {
+    val real = segments.filter { s -> s.endTicks > s.startTicks }
+    val outros = real.filter { s -> s.type == "Outro" }.sortedBy { s -> s.startTicks }
+    return listOfNotNull(real.firstOrNull { s -> s.type == "Intro" }?.let { s -> PlexMarker("intro", ticksToMs(s.startTicks), ticksToMs(s.endTicks)) }) +
+        outros.map { s -> PlexMarker("credits", ticksToMs(s.startTicks), ticksToMs(s.endTicks), isFinal = s === outros.last()) }
+}
 
 /** Jellyfin's ProviderIds ({"Imdb": "tt…", "Tmdb": "…", "Tvdb": "…"}) as the external ids Plex lists ("imdb://tt…"). */
 fun providerGuids(ids: Map<String, String>): List<PlexGuid> = ids.mapNotNull { (k, v) ->

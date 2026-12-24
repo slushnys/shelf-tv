@@ -79,9 +79,14 @@ class JellyfinStage2Test {
     @Test fun segmentsAsSkipMarkers() {
         val rickAndMorty = json.decodeFromString(JfSegments.serializer(), """{"Items":[
             {"Type":"Intro","StartTicks":947374150,"EndTicks":1266270000},{"Type":"Outro","StartTicks":12573390000,"EndTicks":12889960000}]}""").items
-        assertEquals(listOf(PlexMarker("intro", 94_737, 126_627), PlexMarker("credits", 1_257_339, 1_288_996)), segmentMarkers(rickAndMorty))
+        assertEquals(listOf(PlexMarker("intro", 94_737, 126_627), PlexMarker("credits", 1_257_339, 1_288_996, isFinal = true)), segmentMarkers(rickAndMorty))
         val dune = listOf(JfSegment("Outro", 95494570000, 99490240000), JfSegment("Recap", 0, 10), JfSegment("Intro", 5, 5))
-        assertEquals(listOf(PlexMarker("credits", 9_549_457, 9_949_024)), segmentMarkers(dune))
+        assertEquals(listOf(PlexMarker("credits", 9_549_457, 9_949_024, isFinal = true)), segmentMarkers(dune))
+        // Two outros: only the last is the end of the title.
+        assertEquals(
+            listOf(PlexMarker("credits", 1_000, 2_000), PlexMarker("credits", 5_000, 6_000, isFinal = true)),
+            segmentMarkers(listOf(JfSegment("Outro", 50_000_000, 60_000_000), JfSegment("Outro", 10_000_000, 20_000_000))),
+        )
         assertTrue(segmentMarkers(emptyList()).isEmpty())
     }
 }
