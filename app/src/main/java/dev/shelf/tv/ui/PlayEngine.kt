@@ -16,6 +16,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.Util
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
@@ -378,7 +379,7 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
             .setLoadControl(loadControl)
             // Direct-play files come through several parallel range requests (much
             // faster on lossy Wi-Fi); everything else (HLS, subtitles) uses the default.
-            .setDataSourceFactory(dataSources)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSources).setLoadErrorHandlingPolicy(RefusalsEndAtOnce))
             .setTrackSelectorFactory { c ->
                 DefaultTrackSelector(c).apply {
                     // Tunneled playback hands frames straight to the TV's video pipeline: the panel
@@ -491,6 +492,19 @@ class PlayEngine(private val app: Context, private val prefs: Prefs, val tunneli
 private object NoRetry : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = C.TIME_UNSET
 }
+
+/**
+ * Media3's own retries, but none for a direct play file the server refuses ([isRefusalStatus]): the same answer three more
+ * times only makes the person wait for it. HLS and the subtitle files keep Media3's rules.
+ */
+internal object RefusalsEndAtOnce : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        if (isRefusedFile(loadErrorInfo.exception)) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+}
+
+/** True for a direct play file ([readsInParallel]) whose request the server answered with a refusal. */
+internal fun isRefusedFile(e: java.io.IOException): Boolean =
+    e is HttpDataSource.InvalidResponseCodeException && isRefusalStatus(e.responseCode) && readsInParallel(e.dataSpec.uri.path, e.dataSpec.uri.query)
 
 /** [base]'s subtitle parsers with every cue of a sidecar file [offsetUs] earlier (PlayEngine.streamSource). */
 private class ShiftedSubtitles(private val base: SubtitleParser.Factory, private val offsetUs: Long) : SubtitleParser.Factory {

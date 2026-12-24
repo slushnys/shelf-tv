@@ -7,6 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import dev.shelf.tv.ui.isRefusalStatus
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -230,7 +231,8 @@ class ParallelHttpDataSource(
             }
             // Range starts at/after EOF: "Content-Range: bytes */total". Nothing to read.
             416 -> { total = r.header("Content-Range")?.substringAfter('/', "")?.toLongOrNull() ?: -1L; want = 0 }
-            else -> throw IOException("HTTP ${r.code}")
+            // The status itself, not a lost connection: the player tells a refusal (4xx) from a server worth asking again by it.
+            else -> throw HttpDataSource.InvalidResponseCodeException(r.code, r.message, null, r.headers.toMultimap(), dataSpec!!, ByteArray(0))
         }
         c.lock.withLock { c.total = total; c.expected = want; c.headers = true; c.changed.signalAll() }
         if (want == 0) return
@@ -301,18 +303,23 @@ class ParallelHttpDataSource(
         }
     }
 
-    private fun openFailed(spec: DataSpec, cause: IOException) = HttpDataSource.HttpDataSourceException(
-        cause, spec, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, HttpDataSource.HttpDataSourceException.TYPE_OPEN,
-    )
+    /** What open() throws for [cause]: a bad HTTP status as it is, anything else as a failed connection. */
+    private fun openFailed(spec: DataSpec, cause: IOException): IOException = cause as? HttpDataSource.InvalidResponseCodeException
+        ?: HttpDataSource.HttpDataSourceException(
+            cause, spec, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+        )
 
     /**
      * Re-requests what is left of the head chunk (Wi-Fi hiccup); later chunks keep downloading
      * meanwhile. Bytes already handed to ExoPlayer are never re-sent: the retry starts after them.
+     * A refusal ([isRefusalStatus]) is not asked again: the answer would be the same.
      */
     private fun retry(c: Chunk) {
         val (cause, upTo) = c.lock.withLock { c.error to (c.start + if (c.headers) c.expected else c.size) }
         // A chunk that got well on its way before failing earns a fresh set of attempts.
         val attempt = if (readPos >= 64 shl 10) 0 else c.attempt + 1
+        val status = cause as? HttpDataSource.InvalidResponseCodeException
+        if (status != null && (attempt > 3 || isRefusalStatus(status.responseCode))) throw status
         if (attempt > 3) {
             throw HttpDataSource.HttpDataSourceException(
                 cause ?: IOException("chunk incomplete"), dataSpec!!, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
