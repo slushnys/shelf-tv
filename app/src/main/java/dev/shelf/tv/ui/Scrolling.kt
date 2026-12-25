@@ -57,6 +57,13 @@ fun rowSnap(headroomPx: Float) = object : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = offset - headroomPx
 }
 
+/** [rowSnap] for a list with a place of its own to scroll to (Home, see [homeScroll]): [distance] by the focused tile's offset. */
+fun homeSnap(distance: (Float) -> Float) = object : BringIntoViewSpec {
+    @Suppress("OVERRIDE_DEPRECATION")
+    override val scrollAnimationSpec: AnimationSpec<Float> = glideSpring(260f)
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = distance(offset)
+}
+
 @androidx.compose.runtime.Composable
 fun rememberRowSnap(headroom: androidx.compose.ui.unit.Dp): BringIntoViewSpec {
     val px = with(androidx.compose.ui.platform.LocalDensity.current) { headroom.toPx() }
