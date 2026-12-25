@@ -77,7 +77,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - A failed read never empties the list. Everything of the Watchlist belongs to the Plex account: every sign-out path calls `watchlist.reset()`.
 - A `pd:` key is never sent to a media server.
 - The page and the hold-OK menu of a title that is not in the library always lead with its trailer (`trailerWay`), never with Download or Remove: a second quick OK must do no harm.
-- A quick double OK counts once (`DOUBLE_PRESS_MS`): `ActionButton(toggles = true)` for a button whose next press does the opposite, `rememberSettled` for a screen or question whose first button does something, `enterNew` (ShelfViewModel) for a screen that must not open on the button it was left on, `runFromMenu` for a menu's entry. Test it with presses 100 to 450 ms apart, as a thumb makes them.
+- A quick double OK counts once (`DOUBLE_PRESS_MS`): `ActionButton(toggles = true)` for a button whose next press does the opposite, `rememberSettled` for a screen or question whose first button does something, `enterNew` (ShelfViewModel) for a screen that must not open on the button it was left on, `runFromMenu` for a menu's entry. An OK that opened or closed a screen is guarded for every screen by the root (`strayOk`, `Arrival.sinceChange`); a step inside a screen that puts another button under the focus needs its own `rememberSettled`. A quick second Back counts for nothing after one that closed something (`strayBack`): whatever closes by Back outside the root's handler tells it (`Arrival.left`). Test both with presses 100 to 450 ms apart, as a thumb makes them.
 - What holds focus gives it back before it leaves the screen (`ContextMenu` as it starts to fade, `TrailerScreen` by keeping its last show): once it has gone, the framework picks a tile of its own first and Home scrolls there.
 - Focus enters the tab bar on the open tab (`TopBar`): a pill opens its tab by keeping focus for `TAB_REST_MS` (or by OK or Down), so focus passing through (a tile that leaves the screen) must not land on another one. `vm.tab` is the open tab, never the one passed over.
 
@@ -86,7 +86,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - The focus moves only when the person moves it, or when its tile has left: then to a neighbour (`focusAfterChange`), never to the screen's first tile.
 - Asking for the default tile (`pending = DEFAULT`) also brings Home or a grid to its top (`DefaultTileInView`).
 - A title page opened anew starts on Play at its top; one come back to is as it was left (`HeroHandoff.anew`, from `Arrival`).
-- Marking a show or a season as a whole asks first (`markAllQuestion`). A question asked from an open menu changes the card's entries in place, so the focus never leaves the card.
+- Home lands on `homeLanding`: Up Next, else the button of the line in its place, else the first app. While that line is there Home stays at its very top for Apps (`homeScroll`), so it can be read. A focus nobody moved follows when the landing changes (`followsLanding`).
+- Marking a show or a season as a whole asks first (`markAllQuestion`), and so does Sign Out (`askSignOut`). A question asked from an open menu changes the card's entries in place, so the focus never leaves the card.
 
 ## Releasing (version every delivered change)
 1. Bump `versionName` (SemVer) and `versionCode` (+1) in `app/build.gradle.kts`.

@@ -1,7 +1,9 @@
 package dev.shelf.tv.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** [FocusMemory.place]: the tile the user is on, also while focus is on its way back to it. */
@@ -58,5 +60,14 @@ class FocusMemoryTest {
         val m = onTile("a")
         m.gone(m.current, "a", FocusMemory.DEFAULT)
         assertNull(m.place())
+    }
+
+    @Test fun `the default tile is untouched until a key is pressed`() {
+        val m = FocusMemory()
+        m.focused("app1"); m.consumed()
+        assertTrue(m.untouched)
+        m.pressed(); assertFalse(m.untouched)
+        m.pending = "app1"; m.consumed() // a menu that gave the focus back: the person chose the tile
+        assertFalse(m.untouched)
     }
 }

@@ -135,20 +135,69 @@ class FocusRulesTest {
         assertFalse(backGoesUp(place = "tab1", landing = null, below = true)) // nothing to land on
     }
 
+    @Test fun `the second half of a double Back does nothing`() {
+        for (after in listOf(0L, 100L, 300L, 450L)) assertTrue(strayBack(after))
+        assertFalse(strayBack(800))
+        assertFalse(strayBack(null)) // nothing was closed: Back in a grid, twice, goes up and then to Home
+    }
+
+    @Test fun `every closing starts the wait, an opening ends it`() {
+        val a = Arrival(1, "home")
+        assertNull(a.sinceLeft(50))
+        a.at(2, "page", 1_000); assertNull(a.sinceLeft(1_100))
+        a.at(1, "home", 2_000); assertEquals(100L, a.sinceLeft(2_100))
+        a.left(2_016) // the frame after tells the same closing again
+        assertEquals(800L, a.sinceLeft(2_800))
+        a.left(5_000); assertEquals(300L, a.sinceLeft(5_300)) // a menu
+        a.at(2, "page", 5_500); assertNull(a.sinceLeft(5_600)) // Back at once from a page just opened is meant for it
+    }
+
+    // ---------------------------------------------------------------- where Home lands
+
+    @Test fun `Home lands on Up Next, else on the button that is asked for, else on the apps`() {
+        assertEquals("cw1", homeLanding("cw1", asks = true, app = "appA"))
+        assertEquals(STATUS_BUTTON, homeLanding(null, asks = true, app = "appA"))
+        assertEquals("appA", homeLanding(null, asks = false, app = "appA"))
+        assertEquals(ADD_APP, homeLanding(null, asks = false, app = null))
+    }
+
+    @Test fun `a focus nobody moved goes along when Home lands elsewhere`() {
+        assertTrue(followsLanding("appA", "cw1", untouched = true))
+        assertTrue(followsLanding("appA", STATUS_BUTTON, untouched = true))
+        assertFalse(followsLanding("appA", "cw1", untouched = false)) // the person chose it
+        assertFalse(followsLanding("cw1", "cw2", untouched = true)) // a title that arrives in front takes nothing
+        assertFalse(followsLanding("appA", "appA", untouched = true))
+    }
+
+    @Test fun `the line over the apps stays in view, the rows below settle at the top`() {
+        val apps = 70f..260f
+        assertEquals(0f, homeScroll(offset = 116f, headroom = 52f, apps = apps, toTop = 0f))
+        assertEquals(-70f, homeScroll(offset = 46f, headroom = 52f, apps = 0f..190f, toTop = -70f))
+        assertEquals(248f, homeScroll(offset = 300f, headroom = 52f, apps = apps, toTop = 0f))
+        assertEquals(64f, homeScroll(offset = 116f, headroom = 52f, apps = null, toTop = 0f)) // Up Next is there
+    }
+
+    @Test fun `only what needs an answer has a button`() {
+        assertTrue(statusAsks(PlexState.SignedOut))
+        assertTrue(statusAsks(PlexState.Error("no")))
+        assertFalse(statusAsks(PlexState.Connecting))
+        assertFalse(statusAsks(PlexState.Unknown))
+    }
+
     // ---------------------------------------------------------------- an OK that counts for nothing
 
     @Test fun `the second half of a double OK presses nothing on the page it opened`() {
-        for (after in listOf(100L, 300L, 450L)) assertTrue(strayOk(held = false, hidden = false, afterMenu = false, sinceOpenedMs = after))
-        assertFalse(strayOk(held = false, hidden = false, afterMenu = false, sinceOpenedMs = DOUBLE_PRESS_MS))
+        for (after in listOf(100L, 300L, 450L)) assertTrue(strayOk(held = false, hidden = false, afterMenu = false, sinceChangeMs = after))
+        assertFalse(strayOk(held = false, hidden = false, afterMenu = false, sinceChangeMs = DOUBLE_PRESS_MS))
     }
 
     @Test fun `a page come back to waits for nothing`() {
-        assertFalse(strayOk(held = false, hidden = false, afterMenu = false, sinceOpenedMs = null))
+        assertFalse(strayOk(held = false, hidden = false, afterMenu = false, sinceChangeMs = null))
     }
 
     @Test fun `a hold opens a menu as ever, but never on a covered tile`() {
-        assertFalse(strayOk(held = true, hidden = false, afterMenu = true, sinceOpenedMs = 100))
-        assertTrue(strayOk(held = true, hidden = true, afterMenu = false, sinceOpenedMs = null))
+        assertFalse(strayOk(held = true, hidden = false, afterMenu = true, sinceChangeMs = 100))
+        assertTrue(strayOk(held = true, hidden = true, afterMenu = false, sinceChangeMs = null))
     }
 
     @Test fun `a pushed or replaced screen is opened, one under it come back to`() {
@@ -159,6 +208,30 @@ class FocusRulesTest {
         a.at(3, "player", 300)
         a.at(2, "page", 400); assertNull(a.openedAt)
         a.at(2, "other", 500); assertEquals(500L, a.openedAt)
+    }
+
+    @Test fun `an OK that closed a screen does not press what was under it, a Back does not make OK wait`() {
+        val a = Arrival(2, "sign-in")
+        a.ok(1_000); a.at(1, "home", 1_020) // Skip for Now
+        assertEquals(200L, a.sinceChange(1_220))
+        a.at(2, "player", 5_000); a.ok(5_100)
+        a.at(1, "home", 9_000) // Back, and OK at once plays on
+        assertNull(a.sinceChange(9_050))
+    }
+
+    // ---------------------------------------------------------------- what is said and asked
+
+    @Test fun `only an answer says there are no episodes`() {
+        assertEquals("Plex did not answer. Shelf keeps trying.", emptySeasonLine(missed = true, "Plex"))
+        assertEquals("This season has no episodes.", emptySeasonLine(missed = false, "Plex"))
+        assertEquals("Jellyfin did not answer. The episodes of Alpha are not here yet.", noEpisodeLine("Alpha", missed = true, "Jellyfin"))
+        assertEquals("Alpha has no episode to play.", noEpisodeLine("Alpha", missed = false, "Jellyfin"))
+    }
+
+    @Test fun `a sign-out says what goes with it`() {
+        assertTrue("Downloads" in signOutQuestion(jellyfin = false, downloads = true))
+        assertFalse("Downloads" in signOutQuestion(jellyfin = false, downloads = false))
+        assertTrue("password" in signOutQuestion(jellyfin = true, downloads = true))
     }
 
     // ---------------------------------------------------------------- marking a series

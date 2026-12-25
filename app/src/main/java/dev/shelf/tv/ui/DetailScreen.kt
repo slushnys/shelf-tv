@@ -84,6 +84,9 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     var failed by remember(ratingKey) { mutableStateOf(false) }
     // The title (and a show's seasons) have been asked of Plex at least once, whatever came back.
     var loadDone by remember(ratingKey) { mutableStateOf(false) }
+    // The server did not answer for the show (its data or its seasons), and for the season on screen.
+    var showMissed by remember(ratingKey) { mutableStateOf(false) }
+    var seasonMissed by remember(ratingKey) { mutableStateOf<String?>(null) }
     // The dataVersion all of it was last read at: what did not load is read again when the server is back, the rest is not.
     val readAt = remember(ratingKey) { intArrayOf(-1) }
     val page = rememberLazyListState()
@@ -125,6 +128,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
             } else whole = false
         }
         loadDone = true
+        showMissed = !whole
         if (whole) readAt[0] = version else vm.loadFailed()
     }
     LaunchedEffect(season?.ratingKey, vm.dataVersion, vm.serverBack) {
@@ -133,6 +137,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         if (cached != null) {
             episodes = cached.second
             episodesSeason = s.ratingKey
+            seasonMissed = null
             if (cached.first == vm.dataVersion) return@LaunchedEffect // already current
         } else if (episodes != null) {
             delay(280) // focus walking over the pills: only the season it comes to rest on is fetched
@@ -143,6 +148,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         if (fresh != null || cached == null) {
             episodes = fresh ?: emptyList()
             episodesSeason = s.ratingKey
+            seasonMissed = if (fresh == null) s.ratingKey else null
         }
     }
 
@@ -227,7 +233,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                         icon = Icons.Filled.PlayArrow,
                     ) {
                         if (vm.justAfterTrailer(ratingKey)) return@ActionButton
-                        if (next != null) vm.play(next) else if (settled) vm.say("No episode of ${it.title} to play right now")
+                        if (next != null) vm.play(next) else if (settled) vm.say(noEpisodeLine(it.title, missed = showMissed || seasonMissed != null, serverName(vm)))
                     }
                     if (next != null && resume) {
                         ActionButton("Start Over", Modifier.remembersFocus("restart", mem)) { vm.play(next, fromStart = true) }
@@ -313,6 +319,11 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                     .bringIntoViewRequester(blockView)) {
                     // The page's CalmScroll stops 48px short of the row start on the way back; rows glide like Home's.
                     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides EdgeGlide, LocalRowFocus provides episodeFocus) {
+                        Box {
+                        if (episodes?.isEmpty() == true) Text(
+                            emptySeasonLine(missed = seasonMissed != null, serverName(vm)),
+                            color = Tok.Text2, fontSize = 17.sp, modifier = Modifier.padding(start = Tok.Edge, top = 24.dp),
+                        )
                         LazyRow(
                             state = rowState,
                             // Room for the cards before they arrive: the page below does not collapse and regrow.
@@ -333,6 +344,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                                     imdb = vm.episodeImdb(e),
                                 )
                             }
+                        }
                         }
                     }
                     val f = focusedEp
@@ -356,6 +368,14 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     }
     }
 }
+
+/** In place of a season's episodes. Only an answer says there are none: a server that did not give one is asked again. */
+internal fun emptySeasonLine(missed: Boolean, server: String): String =
+    if (missed) "$server did not answer. Shelf keeps trying." else "This season has no episodes."
+
+/** Play on a show's page with nothing to play, once everything was asked. */
+internal fun noEpisodeLine(show: String, missed: Boolean, server: String): String =
+    if (missed) "$server did not answer. The episodes of $show are not here yet." else "$show has no episode to play."
 
 /**
  * What is below a title page's name rises in, staggered ([0] first), as the page "grows" out of Home. Over Home's header
