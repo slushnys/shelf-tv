@@ -65,6 +65,7 @@ import dev.shelf.tv.ui.Arrival
 import dev.shelf.tv.ui.BackToTop
 import dev.shelf.tv.ui.HeroHandoff
 import dev.shelf.tv.ui.TABS
+import dev.shelf.tv.ui.strayBack
 import dev.shelf.tv.ui.strayOk
 import dev.shelf.tv.ui.tabOfTile
 import dev.shelf.tv.ui.tabOpened
@@ -272,11 +273,15 @@ private fun Root(vm: ShelfViewModel) {
     arrival.at(vm.stack.size, screen, SystemClock.uptimeMillis())
 
     // A launcher never exits on Back: close overlays, pop screens, go to the top of the tab, then fall back to the Home tab.
+    // The second half of a quick double one does none of it (strayBack): it would leave the place just come back to.
     BackHandler {
+        val now = SystemClock.uptimeMillis()
+        arrival.at(vm.stack.size, vm.screen, now) // a screen that went since the last frame
         when {
-            vm.menuFor != null -> vm.menuFor = null
-            vm.screen == Screen.Trailer -> vm.closeTrailer()
-            vm.back() -> Unit
+            strayBack(arrival.sinceLeft(now)) -> Unit
+            vm.menuFor != null -> { vm.menuFor = null; arrival.left(now) }
+            vm.screen == Screen.Trailer -> { vm.closeTrailer(); arrival.at(vm.stack.size, vm.screen, now); arrival.left(now) }
+            vm.back() -> arrival.at(vm.stack.size, vm.screen, now)
             backToTop[vm.tab].go() -> Unit
             // The tile under the focus goes with its tab (or the pill is not the open one's): the focus goes to the open tab.
             vm.tab != 0 || tabOfTile(vm.focus.place()).let { it != null && it != 0 } -> { vm.tab = 0; vm.focus.pending = tabTile(0) }
@@ -315,11 +320,14 @@ private fun Root(vm: ShelfViewModel) {
                 // Until a new screen has taken the focus it is still on Home's tile: the keys must not move or open what is covered.
                 val hidden = homeFocused[0] && vm.screen != Screen.Home
                 if (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter) {
+                    // The player and the trailer decide for themselves; a menu's card does too (its question waits for a press of its own).
+                    val guarded = vm.menuFor == null && vm.screen !is Screen.Player && vm.screen != Screen.Trailer
                     if (e.type == KeyEventType.KeyDown) stray[0] = strayOk(
                         held = e.nativeKeyEvent.repeatCount > 0, hidden = hidden, afterMenu = vm.justAfterMenu(),
-                        sinceOpenedMs = if (vm.screen is Screen.Detail && vm.menuFor == null) arrival.openedAt?.let { SystemClock.uptimeMillis() - it } else null,
+                        sinceChangeMs = if (guarded) arrival.sinceChange(SystemClock.uptimeMillis()) else null,
                     )
                     val swallow = stray[0]
+                    if (!swallow && e.type == KeyEventType.KeyUp) arrival.ok(SystemClock.uptimeMillis())
                     if (e.type == KeyEventType.KeyUp) stray[0] = false
                     if (swallow) return@onPreviewKeyEvent true
                 }
@@ -415,7 +423,7 @@ private fun Root(vm: ShelfViewModel) {
                                         when (tab) {
                                             1 -> LibraryTab(vm, "movie", backToTop[1])
                                             2 -> LibraryTab(vm, "show", backToTop[2])
-                                            else -> HomeTab(vm, backToTop[0])
+                                            else -> HomeTab(vm, backToTop[0]) { arrival.left(SystemClock.uptimeMillis()) }
                                         }
                                     }
                                 }

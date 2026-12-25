@@ -94,12 +94,19 @@ class FocusMemory {
         while (true) at = moved["$current|$at"]?.takeIf { seen.add(it) } ?: return at
     }
 
-    fun consumed() { pendingKey = null }
+    fun consumed() {
+        if (pendingKey != null) untouched = pendingKey == DEFAULT && !userMoved()
+        pendingKey = null
+    }
+
+    /** The focus came to the default tile by itself, and no key was pressed on this screen since. */
+    var untouched = false
+        private set
 
     /** Gives up on a remembered key that never composed (list changed). Not a new request: keeps [userMoved]. */
     fun fallback() { if (pendingKey != null && pendingKey != DEFAULT) pendingKey = DEFAULT }
 
-    internal fun pressed() { presses++ }
+    internal fun pressed() { presses++; untouched = false }
 
     /** True once the user pressed a key after the pending request was made: never pull focus back then. */
     internal fun userMoved() = presses != pendingAtPress
@@ -182,10 +189,11 @@ fun FocusFallback(memory: FocusMemory) {
 
 /**
  * The tiles of [rows] hand the focus on: when the one the person is on leaves, [focusAfterChange] says which takes it. Every
- * list that can change under the focus has one, at a place that stays composed when a whole row goes.
+ * list that can change under the focus has one, at a place that stays composed when a whole row goes. [landing]: the screen's
+ * default tile; one that takes over counts as landed on by itself ([FocusMemory.untouched]), not as the person's choice.
  */
 @Composable
-fun KeepFocus(vm: ShelfViewModel, rows: List<FocusRow>, finished: () -> String? = { null }) {
+fun KeepFocus(vm: ShelfViewModel, rows: List<FocusRow>, landing: String? = null, finished: () -> String? = { null }) {
     val mem = vm.focus
     val screen = LocalFocusScope.current
     val before = remember { arrayOf(rows) }
@@ -205,7 +213,7 @@ fun KeepFocus(vm: ShelfViewModel, rows: List<FocusRow>, finished: () -> String? 
         val next = moveTo[0] ?: return@LaunchedEffect
         moveTo[0] = null
         // Under a menu or another screen the successor is remembered: it takes the focus when they give it back.
-        if (mem.current == screen && vm.menuFor == null) mem.pending = next
+        if (mem.current == screen && vm.menuFor == null) mem.pending = if (next == landing) FocusMemory.DEFAULT else next
     }
 }
 
@@ -214,12 +222,14 @@ class RowFocus(val last: androidx.compose.runtime.MutableState<String?>) {
     val requesters = HashMap<String, FocusRequester>()
     /** Where focus lands when none of the row's tiles had it before (or that one is gone); null: the nearest tile. */
     var entry: String? = null
+    /** Focus always comes in on [entry]: a row of choices, where the tile left last may be another than the one that holds. */
+    var always = false
 }
 
 @Composable
-fun rememberRowFocus(entry: String? = null): RowFocus {
+fun rememberRowFocus(entry: String? = null, always: Boolean = false): RowFocus {
     val last = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    return remember { RowFocus(last) }.also { it.entry = entry }
+    return remember { RowFocus(last) }.also { it.entry = entry; it.always = always }
 }
 
 /** The row the tiles below sit in, if it restores focus ([remembersFocus] reports to it). */
@@ -240,7 +250,7 @@ fun Modifier.restoresRowFocus(row: RowFocus): Modifier = this
             if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up ||
                 requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Down
             ) {
-                val tile = row.last.value?.let { row.requesters[it] } ?: row.entry?.let { row.requesters[it] }
+                val tile = row.last.value?.takeIf { !row.always }?.let { row.requesters[it] } ?: row.entry?.let { row.requesters[it] }
                 tile?.let { r -> val _ = runCatching { r.requestFocus() } }
             }
         }

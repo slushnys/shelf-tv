@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -68,6 +69,9 @@ fun LoginScreen(vm: ShelfViewModel) {
         onDispose { vm.stopLinking() }
     }
     val state = vm.linkState
+    // Try Again goes with its press and Skip for Now has the focus then: a quick second OK must not press it.
+    var tries by remember { mutableIntStateOf(0) }
+    val settled = rememberSettled(tries)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Connect Plex", color = Tok.Text, fontSize = 40.sp, fontWeight = FontWeight.Bold)
@@ -100,11 +104,11 @@ fun LoginScreen(vm: ShelfViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (state is PlexState.Error) {
                     ActionButton("Try Again", Modifier.remembersFocus("retry", vm.focus, isDefault = true), primary = true) {
-                        vm.startLinking()
+                        if (settled()) { tries++; vm.focus.pending = FocusMemory.DEFAULT; vm.startLinking() }
                     }
                 }
                 ActionButton("Skip for Now", Modifier.remembersFocus("skip", vm.focus, isDefault = state !is PlexState.Error)) {
-                    vm.skipPlex()
+                    if (settled()) vm.skipPlex()
                 }
             }
         }
@@ -125,6 +129,12 @@ fun ServerPickScreen(vm: ShelfViewModel) {
     // to the first server found, the likely pick.
     val firstFound = found?.firstOrNull()?.let { f -> "found" + f.kind + f.id }
     LaunchedEffect(firstFound) { if (firstFound != null && !mem.userMoved()) mem.pending = firstFound }
+    // The rows under the focus change as a scan starts and ends: a press meant for the one before picks no server.
+    val settled = rememberSettled(found)
+    KeepFocus(
+        vm,
+        listOf(FocusRow("servers", found.orEmpty().map { f -> "found" + f.kind + f.id } + listOfNotNull("jfaddr", "plexacct", "rescan".takeIf { found != null }, "skipsrv".takeIf { firstRun }), "jfaddr")),
+    )
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 220.dp),
@@ -155,20 +165,20 @@ fun ServerPickScreen(vm: ShelfViewModel) {
                         "$kind - ${f.address.substringAfter("://")}",
                         Modifier.remembersFocus("found" + f.kind + f.id, mem, isDefault = i == 0),
                         checked = current,
-                    ) { vm.pickFound(f) }
+                    ) { if (settled()) vm.pickFound(f) }
                 }
             }
             item(key = "otherlabel") { SectionLabel("Other") }
             item(key = "jfaddr") {
                 SettingRow("Jellyfin", "Enter the server's address", Modifier.remembersFocus("jfaddr", mem, isDefault = found.isNullOrEmpty())) {
-                    vm.typeJellyfinAddress()
+                    if (settled()) vm.typeJellyfinAddress()
                 }
             }
             item(key = "plexacct") {
-                SettingRow("Plex", "Sign in with your Plex account (plex.tv/link)", Modifier.remembersFocus("plexacct", mem)) { vm.usePlexAccount() }
+                SettingRow("Plex", "Sign in with your Plex account (plex.tv/link)", Modifier.remembersFocus("plexacct", mem)) { if (settled()) vm.usePlexAccount() }
             }
-            if (found != null) item(key = "rescan") { SettingRow("Search Again", null, Modifier.remembersFocus("rescan", mem)) { vm.scanServers(false) } }
-            if (firstRun) item(key = "skipsrv") { SettingRow("Skip for Now", null, Modifier.remembersFocus("skipsrv", mem)) { vm.skipPlex() } }
+            if (found != null) item(key = "rescan") { SettingRow("Search Again", null, Modifier.remembersFocus("rescan", mem)) { if (settled()) vm.scanServers(false) } }
+            if (firstRun) item(key = "skipsrv") { SettingRow("Skip for Now", null, Modifier.remembersFocus("skipsrv", mem)) { if (settled()) vm.skipPlex() } }
         }
     }
 }
@@ -202,6 +212,8 @@ fun JellyfinLoginScreen(vm: ShelfViewModel) {
     val step = jellyfinStep(state, byPassword)
     // What had focus goes with its step: the next step's default tile takes it (else no key would land anywhere).
     LaunchedEffect(step) { mem.pending = FocusMemory.DEFAULT }
+    // And a quick second OK must not press it: Connect would be cancelled again, the code be left for the password.
+    val settled = rememberSettled(step)
     // At the top of the screen, as Search's field is: the TV's keyboard takes the lower half.
     Box(Modifier.fillMaxSize().padding(top = 44.dp), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.width(720.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -222,7 +234,7 @@ fun JellyfinLoginScreen(vm: ShelfViewModel) {
                 JellyfinStep.CHECKING -> {
                     Text("Connecting…", color = Tok.Text3, fontSize = 18.sp)
                     Spacer(Modifier.height(28.dp))
-                    ActionButton("Cancel", Modifier.remembersFocus("jfcancel", mem, isDefault = true)) { vm.stopJellyfinSignIn() }
+                    ActionButton("Cancel", Modifier.remembersFocus("jfcancel", mem, isDefault = true)) { if (settled()) vm.stopJellyfinSignIn() }
                 }
                 JellyfinStep.CODE -> {
                     val at = state as JellyfinSignIn.Server
@@ -248,7 +260,7 @@ fun JellyfinLoginScreen(vm: ShelfViewModel) {
                     Spacer(Modifier.height(16.dp))
                     Text(at.error ?: "This screen continues by itself.", color = Tok.Text3, fontSize = 15.sp)
                     Spacer(Modifier.height(28.dp))
-                    ActionButton("Sign In with a Password", Modifier.remembersFocus("jfbypass", mem, isDefault = true)) { byPassword = true }
+                    ActionButton("Sign In with a Password", Modifier.remembersFocus("jfbypass", mem, isDefault = true)) { if (settled()) byPassword = true }
                 }
                 JellyfinStep.PASSWORD -> {
                     val at = state as JellyfinSignIn.Server
@@ -377,9 +389,7 @@ fun SettingsScreen(vm: ShelfViewModel) {
                             ) { vm.retry() }
                         }
                         item {
-                            SettingRow("Sign Out", login?.url?.substringAfter("://"), Modifier.remembersFocus("jfsignout", mem)) {
-                                mem.pending = FocusMemory.DEFAULT; vm.signOut()
-                            }
+                            SettingRow("Sign Out", login?.url?.substringAfter("://"), Modifier.remembersFocus("jfsignout", mem)) { vm.askSignOut("jfsignout", "jfconnect") }
                         }
                     }
                     else -> item {
@@ -411,8 +421,8 @@ fun SettingsScreen(vm: ShelfViewModel) {
                         ) { vm.selectServer(s); vm.back() }
                     }
                     item {
-                        // The rows above go away with the account: the screen's default row (Connect Plex) takes the focus they leave.
-                        SettingRow("Sign Out", null, Modifier.remembersFocus("signout", mem)) { mem.pending = FocusMemory.DEFAULT; vm.signOut() }
+                        // The rows above go away with the account: Connect Plex takes the focus they leave.
+                        SettingRow("Sign Out", null, Modifier.remembersFocus("signout", mem)) { vm.askSignOut("signout", "connect") }
                     }
                 }
                 else -> item {

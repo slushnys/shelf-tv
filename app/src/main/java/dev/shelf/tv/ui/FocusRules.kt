@@ -72,27 +72,79 @@ fun tabOfTile(key: String?): Int? = key?.takeIf { it.startsWith("tab") }?.drop(3
 /** Back goes to the top of the list first: when the person is [below] its top row and not on the tile it would land on ([landing]). */
 fun backGoesUp(place: String?, landing: String?, below: Boolean): Boolean = below && place != null && landing != null && place != landing
 
+/**
+ * A Back that counts for nothing: the second half of a quick double one, [sinceLeftMs] after what closed a screen, a menu or a
+ * question (null: nothing was closed). It was meant for what is gone, not for the place the person comes back to.
+ */
+fun strayBack(sinceLeftMs: Long?): Boolean = sinceLeftMs != null && sinceLeftMs < DOUBLE_PRESS_MS
+
+// ---------------------------------------------------------------- where Home lands
+
+/**
+ * The tile Home lands on: the first Up Next card, else the button of the line in its place ([asks]: Connect, Retry), else the
+ * first app, else the way to choose one.
+ */
+fun homeLanding(upNext: String?, asks: Boolean, app: String?): String = upNext ?: if (asks) STATUS_BUTTON else app ?: ADD_APP
+
+const val STATUS_BUTTON = "plex-action"
+const val ADD_APP = "app-add"
+
+/**
+ * Home lands somewhere else than before ([was] to [now]: Up Next arrived, the server asks for something), and the person has
+ * touched nothing since the focus came to [was] by itself: it goes along. From one Up Next card to another it never does.
+ */
+fun followsLanding(was: String, now: String, untouched: Boolean): Boolean =
+    untouched && was != now && (was == STATUS_BUTTON || was == ADD_APP || was.startsWith("app"))
+
+/**
+ * How far Home scrolls for a tile at [offset]: its row to the top, [headroom] left for the row's title. With nothing in Up Next
+ * its line stands over Apps, and what it says has to be read: for a tile of [apps] (that row's span) Home goes to its very
+ * top instead, [toTop] away. Null [apps]: there is no such line.
+ */
+fun homeScroll(offset: Float, headroom: Float, apps: ClosedFloatingPointRange<Float>?, toTop: Float): Float =
+    if (apps != null && offset in apps) toTop else offset - headroom
+
 // ---------------------------------------------------------------- an OK that counts for nothing
 
 /**
  * An OK that must press nothing: on a tile of a screen that is covered ([hidden]), or the second half of a double one, after a
- * menu's entry ([afterMenu]) or after the press that opened this page ([sinceOpenedMs]; null: it was come back to, which waits
- * for nothing). One that turns out to be a hold ([held]) opens a menu as ever.
+ * menu's entry ([afterMenu]) or after the press that changed the screen ([sinceChangeMs], see [Arrival.sinceChange]; null: no
+ * press did, or the screen was come back to, which waits for nothing). One that turns out to be a hold ([held]) opens a menu as ever.
  */
-fun strayOk(held: Boolean, hidden: Boolean, afterMenu: Boolean, sinceOpenedMs: Long?): Boolean =
-    hidden || (!held && (afterMenu || (sinceOpenedMs != null && sinceOpenedMs < DOUBLE_PRESS_MS)))
+fun strayOk(held: Boolean, hidden: Boolean, afterMenu: Boolean, sinceChangeMs: Long?): Boolean =
+    hidden || (!held && (afterMenu || (sinceChangeMs != null && sinceChangeMs < DOUBLE_PRESS_MS)))
 
-/** How the screen on top got there: opened anew, or come back to with Back (then it is as it was left). */
+/** How the screen on top got there: opened anew, or come back to (then it is as it was left). */
 class Arrival<S>(private var depth: Int, private var top: S) {
     /** When it was opened; null = come back to. */
     var openedAt: Long? = null
         private set
+    private var leftAt: Long? = null
+    private var leftByOk = false
+    private var okAt: Long? = null
 
     /** The back stack as it is now: its depth and its top. */
     fun at(depth: Int, top: S, now: Long) {
         if (depth == this.depth && top == this.top) return
-        openedAt = if (depth >= this.depth) now else null
+        if (depth >= this.depth) { openedAt = now; leftAt = null } else { openedAt = null; left(now) }
         this.depth = depth
         this.top = top
     }
+
+    /** Something closed at [now] (a screen, a menu, a tile's move mode). The screen itself may tell it a frame later: the first time counts. */
+    fun left(now: Long) {
+        if (sinceLeft(now).let { it != null && it < SAME_CHANGE_MS }) return
+        leftAt = now
+        leftByOk = okAt?.let { now - it < SAME_CHANGE_MS } == true
+    }
+
+    /** An OK was let through. */
+    fun ok(now: Long) { okAt = now }
+
+    fun sinceLeft(now: Long): Long? = leftAt?.let { now - it }
+
+    /** Since the screen on top changed under an OK: it was opened, or an OK (Skip for Now, a server picked) closed the one over it. */
+    fun sinceChange(now: Long): Long? = openedAt?.let { now - it } ?: if (leftByOk) sinceLeft(now) else null
+
+    private companion object { const val SAME_CHANGE_MS = 300L }
 }

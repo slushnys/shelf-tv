@@ -84,7 +84,7 @@ sealed interface PlexState {
 }
 
 /** What [query] found: in the library, and online beyond it. */
-class SearchResults(val query: String, val library: List<PlexItem>, val online: List<PlexItem>)
+class SearchResults(val query: String, val library: List<PlexItem>, val online: List<PlexItem>, /** Everything asked did answer. */ val whole: Boolean = true)
 
 /** The Jellyfin sign-in screen's steps. */
 sealed interface JellyfinSignIn {
@@ -1128,6 +1128,19 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         stopLinking()
         prefs.plexSkipped = true
         if (screen == Screen.Login || screen == Screen.ServerPick) back()
+    }
+
+    /** Sign Out on Settings' row [tile] asks first: what goes with it needs a phone to come back. Then the row [after] takes the focus. */
+    fun askSignOut(tile: String, after: String) {
+        val jf = prefs.activeBackend == ServerKind.JELLYFIN
+        openChoices(
+            PlexItem(ratingKey = "sign-out", title = if (jf) "Sign Out of Jellyfin" else "Sign Out of Plex"),
+            listOf(
+                MenuAction("Cancel") { menuFor = null },
+                MenuAction("Sign Out") { menuFor = null; focus.gone(focus.current, tile, after); signOut() },
+            ),
+            signOutQuestion(jf, downloads = watchlist.session != null),
+        )
     }
 
     fun signOut() {

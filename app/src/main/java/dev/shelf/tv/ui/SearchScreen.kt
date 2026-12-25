@@ -36,6 +36,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -112,10 +113,23 @@ internal fun searchLines(
         found > 0 -> SearchLines(beyond, null)
         libraryFailed && signedIn && !onlineFailed -> SearchLines("Your library could not be searched. Plex has nothing for \"$query\".", null)
         libraryFailed || (onlineFailed && server == null) ->
-            SearchLines("Search failed. Check the connection, then edit the search to try again.", null)
+            SearchLines("Search failed. Check the connection, then press Search on the keyboard to try again.", null)
         onlineFailed -> SearchLines("Nothing in your library.", silent)
         else -> SearchLines("No results for \"$query\".", null)
     }
+}
+
+/**
+ * What a search for [asked] leaves on screen. [library], [online]: what each gave, null = it did not answer; [held]: which of
+ * the online titles the library has, null = it could not say. The same words again with something unanswered keep what they
+ * gave before ([before]), unless that was itself without the library and the library answers now.
+ */
+internal fun searchAnswer(before: SearchResults?, asked: String, library: List<PlexItem>?, online: List<PlexItem>?, held: Map<String, PlexItem>?): SearchResults {
+    val earlier = before?.takeIf { it.query == asked && it.library.size + it.online.size > 0 }
+    val whole = library != null && online != null && held != null
+    if (!whole && earlier != null && (earlier.whole || library == null)) return earlier
+    val (own, beyond) = splitResults(library.orEmpty(), online ?: earlier?.online.orEmpty(), held.orEmpty())
+    return SearchResults(asked, own, beyond, whole)
 }
 
 /** What tells a result from another of the same name: the year, that it is a show, or which episode. */
@@ -130,6 +144,9 @@ fun SearchScreen(vm: ShelfViewModel) {
     val ctx = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     val kept = remember { vm.lastSearch?.takeIf { it.query == query.trim() } }
+    /** What is on screen for its words (its server's: another server's titles are not this one's). */
+    val serverId = vm.server?.id
+    val shown = remember(serverId) { arrayOf(vm.lastSearch) }
     var results by remember { mutableStateOf(kept?.library) }
     /** The last request itself failed (not "nothing found"). */
     var failed by remember { mutableStateOf(false) }
@@ -158,17 +175,22 @@ fun SearchScreen(vm: ShelfViewModel) {
     val canSpeak = handlers?.isNotEmpty()
     /** The query was just finished on this tile (spoken on Speak, or the keyboard's Search in the field): its first result takes the focus from there. */
     var finishedOn by remember { mutableStateOf<String?>(null) }
-    /** The query the results on screen are the whole answer to. */
-    var answered by remember { mutableStateOf(kept?.query) }
+    /** The query the results on screen are the whole answer to; the one the last try left something unanswered of. */
+    var answered by remember { mutableStateOf(kept?.takeIf { it.whole }?.query) }
+    var missed by remember { mutableStateOf<String?>(null) }
+    /** Counts the tries of the same words: the server is back, or the keyboard's Search was pressed on them. */
+    var tries by remember { mutableIntStateOf(0) }
+    LaunchedEffect(vm.serverBack) { if (missed != null) tries++ }
     fun landOnFirst(found: List<PlexItem>?) {
         val first = found?.firstOrNull() ?: return
         val from = finishedOn ?: return
         finishedOn = null
         if (mem.place() == from) mem.pending = "q" + first.ratingKey
     }
-    /** Lands at once when the answer is there (the same words again: nothing is searched anew), else as soon as it comes. */
+    /** Lands at once when the answer is there (the same words again: nothing is searched anew), else as soon as it comes: a search that failed is made again. */
     fun finish(from: String) {
         finishedOn = from
+        if (missed == query.trim()) tries++
         if (answered == query.trim()) { landOnFirst(results.orEmpty() + online.orEmpty()); finishedOn = null }
     }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -178,30 +200,42 @@ fun SearchScreen(vm: ShelfViewModel) {
         }
     }
 
-    LaunchedEffect(query, vm.server, signedIn) {
+    LaunchedEffect(query, vm.server, signedIn, tries) {
+        missed = null
         if (query.isBlank()) { answered = null; results = null; online = null; failed = false; onlineFailed = false; unsure = false; return@LaunchedEffect }
         delay(350)
         val asked = query.trim()
+        // The same words again (come back to, asked anew): what they gave stays until the whole answer is there.
+        val before = shown[0]?.takeIf { it.query == asked && it.library.size + it.online.size > 0 }
         // Both at once; either may fail without hiding the other.
         coroutineScope {
             val library = async { loadOrNull { vm.search(asked) } }
             val plex = async { loadOrNull { vm.searchCatalog(asked) } }
             val found = library.await()
-            failed = found == null && vm.server != null
-            results = found ?: emptyList()
-            landOnFirst(found)
+            if (before == null) {
+                failed = found == null && vm.server != null
+                results = found ?: emptyList()
+                landOnFirst(found)
+            }
             val more = plex.await()
-            onlineFailed = more == null
             // The library is asked about these too: its own search misses other spellings and languages.
-            val held = if (more.isNullOrEmpty()) emptyMap() else vm.heldAmong(more)
-            unsure = held == null && vm.server != null
-            val (own, beyond) = splitResults(found ?: emptyList(), more ?: emptyList(), held ?: emptyMap())
-            results = own
-            online = beyond
-            answered = asked
-            landOnFirst(own + beyond)
+            val held = if (more.isNullOrEmpty() || vm.server == null) emptyMap() else vm.heldAmong(more)
+            val answer = searchAnswer(before, asked, found, more, held)
+            // The whole of an earlier answer needs no excuse: it is what these words gave.
+            val stands = answer === before && answer.whole
+            failed = !stands && found == null && vm.server != null
+            onlineFailed = !stands && more == null
+            unsure = !stands && held == null
+            results = answer.library
+            online = answer.online
+            shown[0] = answer
+            vm.lastSearch = answer
+            val all = found != null && more != null && held != null
+            answered = asked.takeIf { all }
+            missed = asked.takeIf { !all }
+            if (found == null) vm.loadFailed() // its answer brings serverBack, and the search with it
+            landOnFirst(answer.library + answer.online)
             finishedOn = null
-            vm.lastSearch = SearchResults(asked, own, beyond)
         }
     }
 

@@ -40,7 +40,7 @@ class SearchLinesTest {
         // A library that did not answer: nothing is said to be missing from it.
         assertEquals("Your library could not be searched." to "On Plex", lines(0, 3, libraryFailed = true))
         assertEquals("Your library could not be searched. Plex has nothing for \"dune\"." to null, lines(0, 0, libraryFailed = true))
-        val failed = "Search failed. Check the connection, then edit the search to try again."
+        val failed = "Search failed. Check the connection, then press Search on the keyboard to try again."
         assertEquals(failed to null, lines(0, 0, libraryFailed = true, onlineFailed = true))
         assertEquals(failed to null, lines(0, 0, libraryFailed = true, signedIn = false))
         assertEquals(failed to null, lines(0, 0, onlineFailed = true, server = null))
@@ -59,5 +59,35 @@ class SearchLinesTest {
         assertEquals("Show · 2019", resultDetail(item("show")))
         assertEquals("Show", resultDetail(item("show").copy(year = null)))
         assertEquals("", resultDetail(item("movie").copy(year = null)))
+    }
+
+    private fun title(key: String, name: String) = dev.shelf.tv.plex.PlexItem(ratingKey = key, type = "movie", title = name, year = 2000)
+    private val found = listOf(title("1", "Movie 01"), title("2", "Movie 02"))
+    private val beyond = listOf(title("pd:1", "Movie Wish"))
+    private val first = searchAnswer(null, "movie", found, beyond, emptyMap())
+
+    @org.junit.Test fun `the same words keep what they gave when something does not answer`() {
+        org.junit.Assert.assertTrue(first.whole)
+        org.junit.Assert.assertSame(first, searchAnswer(first, "movie", null, beyond, null))
+        org.junit.Assert.assertSame(first, searchAnswer(first, "movie", found, null, emptyMap()))
+        org.junit.Assert.assertSame(first, searchAnswer(first, "movie", found, beyond, null))
+        // A whole answer always replaces it.
+        assertEquals(found.take(1), searchAnswer(first, "movie", found.take(1), beyond, emptyMap()).library)
+    }
+
+    @org.junit.Test fun `other words and a first search that fails keep nothing`() {
+        val other = searchAnswer(first, "heat", null, null, null)
+        assertEquals(0, other.library.size + other.online.size)
+        org.junit.Assert.assertFalse(other.whole)
+        org.junit.Assert.assertFalse(searchAnswer(null, "movie", null, null, null).whole)
+    }
+
+    @org.junit.Test fun `the library that answers at last joins what the online search gave`() {
+        val half = searchAnswer(null, "movie", null, beyond, null)
+        assertEquals(beyond, half.online)
+        val more = searchAnswer(half, "movie", found, null, emptyMap())
+        assertEquals(found, more.library)
+        assertEquals(beyond, more.online)
+        org.junit.Assert.assertSame(half, searchAnswer(half, "movie", null, null, null))
     }
 }

@@ -52,6 +52,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -442,21 +443,22 @@ private fun DefaultTileInView(vm: ShelfViewModel, toTop: suspend (glide: Boolean
 
 /** Every row of Home hands the focus on when the tile under it leaves. Its own scope: only a change of the lists runs it. */
 @Composable
-private fun KeepHomeFocus(vm: ShelfViewModel) {
+private fun KeepHomeFocus(vm: ShelfViewModel, asks: Boolean, landing: String) {
     val listed = if (vm.watchlist.visible) vm.watchlist.items else null
-    val rows = remember(vm.continueWatching, vm.pinned, listed, vm.recent) {
+    val rows = remember(vm.continueWatching, asks, vm.pinned, listed, vm.recent) {
         buildList {
-            add(FocusRow("cw", vm.continueWatching.map { "cw" + it.ratingKey }))
-            add(FocusRow("apps", vm.pinned.map { "app" + it.packageName }, entry = vm.pinned.firstOrNull()?.let { "app" + it.packageName } ?: "app-add"))
+            // The line that stands in for an empty Up Next is the same row: its button hands the focus to the cards that arrive.
+            add(FocusRow("cw", vm.continueWatching.map { "cw" + it.ratingKey }.ifEmpty { if (asks) listOf(STATUS_BUTTON) else emptyList() }))
+            add(FocusRow("apps", vm.pinned.map { "app" + it.packageName }, entry = vm.pinned.firstOrNull()?.let { "app" + it.packageName } ?: ADD_APP))
             if (listed != null) add(FocusRow("watchlist", listed.map { watchlistTile(it.ratingKey) }, entry = FIND_TILE))
             vm.recent.forEach { shelf -> add(FocusRow("recent" + shelf.section.key, shelf.items.map { "r" + shelf.section.key + it.ratingKey })) }
         }
     }
-    KeepFocus(vm, rows) { vm.finishedUpNextTile()?.let { "cw" + it } }
+    KeepFocus(vm, rows, landing) { vm.finishedUpNextTile()?.let { "cw" + it } }
 }
 
 @Composable
-fun HomeTab(vm: ShelfViewModel, back: BackToTop) {
+fun HomeTab(vm: ShelfViewModel, back: BackToTop, onMoveEnded: () -> Unit) {
     val list = rememberLazyListState()
     val cwState = rememberRow(5)
     val appsState = rememberRow(6)
@@ -468,7 +470,23 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop) {
     val density = LocalDensity.current
     val prefetch = remember { ImagePrefetcher(context) }
 
-    KeepHomeFocus(vm)
+    // Retry is pressed: its button stays while the server is asked, the focus is on it.
+    var retrying by remember { mutableStateOf(false) }
+    val state = vm.plexState
+    LaunchedEffect(state) { if (state !is PlexState.Error && state != PlexState.Connecting) retrying = false }
+    val asks = statusAsks(state) || (retrying && state == PlexState.Connecting)
+    val landing = homeLanding(vm.continueWatching.firstOrNull()?.let { "cw" + it.ratingKey }, asks, vm.pinned.firstOrNull()?.let { "app" + it.packageName })
+    KeepHomeFocus(vm, asks, landing)
+    val landed = remember { arrayOf(landing) }
+    LaunchedEffect(landing) {
+        val was = landed[0]
+        landed[0] = landing
+        if (was == landing || vm.screen != Screen.Home || vm.menuFor != null) return@LaunchedEffect
+        val place = mem.place() ?: return@LaunchedEffect // on its way to the default tile already
+        if (place == was && followsLanding(was, landing, mem.untouched)) { mem.pending = FocusMemory.DEFAULT; return@LaunchedEffect }
+        // The person is on another row: Up Next that arrives above it (or goes) must not push it off the screen.
+        if (place.startsWith("app")) { withFrameNanos { }; list.animateScrollToItem(if (vm.continueWatching.isEmpty()) 0 else 1) }
+    }
 
     DefaultTileInView(vm) { glide ->
         if (glide) coroutineScope {
@@ -484,8 +502,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop) {
     // Back below Up Next does what HOME does: up to the first card. There, Back does nothing.
     SideEffect {
         back.go = {
-            val first = vm.continueWatching.firstOrNull()?.let { "cw" + it.ratingKey } ?: vm.pinned.firstOrNull()?.let { "app" + it.packageName }
-            val up = backGoesUp(mem.place(), first, below = list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0)
+            val up = backGoesUp(mem.place(), landing, below = list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0)
             if (up) mem.pending = FocusMemory.DEFAULT
             up
         }
@@ -530,10 +547,25 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop) {
         }
     }
 
+    // The status line's height, for when it is scrolled away: how far up the very top is.
+    val statusHeight = remember { intArrayOf(0) }
     // Fixed header (never scrolls away); only the rows below it move.
     Column(Modifier.fillMaxSize()) {
     Box(Modifier.introRise(vm, 0)) { SpotlightHero(vm, HERO_HEIGHT, summaryLines = 3) }
-    CompositionLocalProvider(LocalBringIntoViewSpec provides rememberRowSnap(52.dp)) {
+    val headroom = with(density) { 52.dp.toPx() }
+    val snap = remember(headroom) {
+        homeSnap { offset ->
+            val rows = list.layoutInfo.visibleItemsInfo
+            val apps = rows.firstOrNull { it.key == "apps" }?.takeIf { vm.continueWatching.isEmpty() }
+            val status = rows.firstOrNull { it.key == "plex-status" }
+            if (status != null) statusHeight[0] = status.size
+            homeScroll(
+                offset, headroom, apps?.let { it.offset.toFloat()..(it.offset + it.size).toFloat() },
+                toTop = (status?.offset ?: ((apps?.offset ?: 0) - statusHeight[0])).toFloat(),
+            )
+        }
+    }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides snap) {
     LazyColumn(state = list, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 400.dp)) {
 
         if (vm.continueWatching.isNotEmpty()) {
@@ -551,7 +583,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop) {
                             itemModifier = motion(cwAdded, "cw" + item.ratingKey, !upNextQuiet),
                             modifier = Modifier.remembersFocus(
                                 "cw" + item.ratingKey, mem,
-                                isDefault = vm.continueWatching.firstOrNull()?.ratingKey == item.ratingKey,
+                                isDefault = landing == "cw" + item.ratingKey,
                             ),
                             onFocus = { vm.spotlight = item },
                             onClick = { vm.open(item) },
@@ -561,7 +593,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop) {
                 }
             }
         } else {
-            item("plex-status") { PlexStatus(vm) }
+            item("plex-status") { PlexStatus(vm, retrying, landing == STATUS_BUTTON) { retrying = true } }
         }
 
         item("apps") {
@@ -573,16 +605,16 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop) {
                         itemModifier = motion(appsAdded, "app" + app.packageName),
                         modifier = Modifier.remembersFocus(
                             "app" + app.packageName, mem,
-                            isDefault = vm.contentSettled && vm.continueWatching.isEmpty() && app == vm.pinned.first(),
+                            isDefault = landing == "app" + app.packageName,
                         ),
                         moving = moving == app.packageName,
                         onClick = { from -> vm.apps.launch(app, view, from) },
                         onLongClick = { moving = app.packageName },
                         onMove = { d -> vm.movePin(app.packageName, d) },
-                        onMoveDone = { moving = null },
+                        onMoveDone = { moving = null; onMoveEnded() },
                     )
                 }
-                item("app-add") { AddTile(Modifier.remembersFocus("app-add", mem, isDefault = vm.contentSettled && vm.continueWatching.isEmpty() && vm.pinned.isEmpty()), motion()) { vm.push(Screen.ManageApps) } }
+                item("app-add") { AddTile(Modifier.remembersFocus(ADD_APP, mem, isDefault = landing == ADD_APP), motion()) { vm.push(Screen.ManageApps) } }
             }
         }
 
@@ -633,7 +665,7 @@ private fun AddTile(modifier: Modifier = Modifier, itemModifier: Modifier = Modi
     }
 }
 
-private fun serverName(vm: ShelfViewModel): String = if (vm.prefs.activeBackend == ServerKind.JELLYFIN) "Jellyfin" else "Plex"
+internal fun serverName(vm: ShelfViewModel): String = if (vm.prefs.activeBackend == ServerKind.JELLYFIN) "Jellyfin" else "Plex"
 
 /** Times as the TV writes them, in its 12/24-hour style. */
 internal fun momentsOf(context: android.content.Context) = Moments(
@@ -655,16 +687,23 @@ private fun troubleText(vm: ShelfViewModel): String? {
     return remember(health, showing) { troubleLine(health, serverName(vm), showing, System.currentTimeMillis(), momentsOf(context)) }
 }
 
+/** The line in Up Next's place has a button: Connect, Retry, Choose a Server. */
+internal fun statusAsks(state: PlexState): Boolean = when (state) {
+    is PlexState.Ready, PlexState.Connecting, PlexState.Unknown -> false
+    is PlexState.Error, PlexState.SignedOut, is PlexState.Linking -> true
+}
+
+/** [retrying]: Retry was pressed, it stays while the server is asked. */
 @Composable
-private fun PlexStatus(vm: ShelfViewModel) {
+private fun PlexStatus(vm: ShelfViewModel, retrying: Boolean, isDefault: Boolean, onRetry: () -> Unit) {
     val state = vm.plexState
     // The server shown: its own name, and its own sign-in (a Plex link here would land on the Jellyfin sign-in after it).
     val jf = vm.prefs.activeBackend == ServerKind.JELLYFIN
     val name = serverName(vm)
     val (msg, action) = when (state) {
         is PlexState.Ready -> emptyUpNextLine(vm.health, name, troubleText(vm)) to null
-        PlexState.Connecting, PlexState.Unknown -> "Connecting to $name…" to null
-        is PlexState.Error -> "$name: ${state.message}" to ("Retry" to { vm.retry() })
+        PlexState.Connecting, PlexState.Unknown -> "Connecting to $name…" to if (retrying) ("Retry" to { }) else null
+        is PlexState.Error -> "$name: ${state.message}" to ("Retry" to { onRetry(); vm.retry() })
         // No server ever chosen (the first run's list was left): back to the list, not straight to a Plex link.
         else -> if (vm.firstRun) "Connect Plex or Jellyfin to see what you're watching." to ("Choose a Server" to { vm.push(Screen.ServerPick) })
         else "Connect $name to see what you're watching." to ("Connect $name" to { if (jf) vm.typeJellyfinAddress() else vm.push(Screen.Login) })
@@ -675,7 +714,7 @@ private fun PlexStatus(vm: ShelfViewModel) {
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         Text(msg, color = Tok.Text2, fontSize = 17.sp)
-        if (action != null) ActionButton(action.first, Modifier.remembersFocus("plex-action", vm.focus), onClick = action.second)
+        if (action != null) ActionButton(action.first, Modifier.remembersFocus(STATUS_BUTTON, vm.focus, isDefault = isDefault), onClick = action.second)
     }
 }
 
@@ -806,6 +845,8 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
             }
     }
 
+    // The sorts are entered on the one that holds, from the bar and from the posters: an OK on another changes the saved order.
+    val sortFocus = rememberRowFocus("sort$sort", always = true)
     val note = gridNote(complete = cached != null, partial = partial != null, previous = lastShown[0] != null, error = error)
     Column(Modifier.fillMaxSize()) {
     // Same top anchor as Home, so the title doesn't move between tabs; shorter, to fit the grid.
@@ -820,9 +861,10 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         item("sorts", span = { GridItemSpan(maxLineSpan) }) {
+            CompositionLocalProvider(LocalRowFocus provides sortFocus) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp).restoresRowFocus(sortFocus),
             ) {
                 SORTS.forEach { (label, key) ->
                     Pill(label, selected = sort == key, modifier = Modifier.remembersFocus("sort$key", mem, isDefault = items.isNullOrEmpty() && sort == key)) {
@@ -835,6 +877,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
                     }
                 }
                 note.beside?.let { Text(it, color = Tok.Text2, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp)) }
+            }
             }
         }
         when {
