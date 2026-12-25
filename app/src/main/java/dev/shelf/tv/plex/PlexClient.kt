@@ -25,6 +25,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import dev.shelf.tv.server.DirectStreamPlan
 import dev.shelf.tv.server.ScrubThumbs
 import dev.shelf.tv.server.UpNext
+import dev.shelf.tv.ui.RequestFailure
+import dev.shelf.tv.ui.isNoAnswerStatus
+import dev.shelf.tv.ui.requestFailure
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -485,7 +488,10 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
     override suspend fun pingDirectStream(server: PlexServer, session: String) =
         send(server, "GET", "/video/:/transcode/universal/ping?session=" + Uri.encode(session))
 
-    /** [directStreamParams], then the server's decision for them ([streamDecision]): asked for every session, a seek's too. */
+    /**
+     * [directStreamParams], then the server's decision for them ([streamDecision]): asked for every session, a seek's too. A
+     * decision never answered (the network, a server in trouble) throws: only an answer is a refusal ([requestFailure]).
+     */
     override suspend fun directStream(
         server: PlexServer, item: PlexItem, atMs: Long, session: String, audioStreamId: Long?, subtitleStreamId: Long?, hook: String,
     ): DirectStreamPlan = directStream(server, item, atMs, session, audioStreamId, subtitleStreamId, hook, mediaIndex = 0)
@@ -498,8 +504,9 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
         val params = directStreamParams(item, atMs, session, audioStreamId, hook, subtitleStreamId, mediaIndex)
         fun param(k: String) = params.firstOrNull { (key, _) -> key == k }?.second
         val answer = runCatching { streamDecision(server, params) }
-        answer.exceptionOrNull()?.let { e -> if (e is CancellationException) throw e }
+        answer.exceptionOrNull()?.let { e -> if (requestFailure(e) != RequestFailure.REFUSED) throw e }
         val d = answer.getOrNull()
+        if (d != null && isNoAnswerStatus(d.status)) throw PlexHttpException(d.status, "decision")
         return DirectStreamPlan(
             url = directStreamUrl(server, "start.mkv", params),
             request = params.joinToString(" ") { (k, v) -> "$k=$v" } + " X-Plex-Token=redacted",

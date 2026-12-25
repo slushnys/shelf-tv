@@ -316,8 +316,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun playable(ratingKey: String): PlexItem? {
         val s = server ?: return null
         val hit = playableCache.remove(ratingKey)
-        if (hit != null && hit.fresh()) hit.result.await()?.let { return it }
-        return clientFor(s).playable(s, ratingKey)
+        val item = (if (hit != null && hit.fresh()) hit.result.await() else null) ?: clientFor(s).playable(s, ratingKey)
+        return item?.let { i -> withOwed(i, reports.owedFor(ratingKey)) } // a position the server has yet to be told counts too
     }
 
     // ---------------- playback engine and preload ----------------
@@ -1166,7 +1166,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         savedSnapshot = null
         continueWatching = emptyList(); recent = emptyList(); sections = emptyList()
         libraryCache.clear(); libraryLoads.clear()
-        playableCache.clear()
+        playableCache.clear(); reports.clear()
         logos.clear(); imdbScores.clear(); episodeScores.clear(); logoRequests.clear(); metaQueue.clear()
         forgetLibraryTrailers()
         lastSearch = null
@@ -1274,6 +1274,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         health = before.after(trouble, asked = now - (uptime() - asked), now = now)
         if (loadsAgain(before.trouble, trouble, loadMissed)) { loadMissed = false; serverBack++ }
+        if (trouble != HomeTrouble.SILENT) sendOwedReports()
         if (trouble == before.trouble) return
         Log.i(TAG, "home: " + when (trouble) { null -> "all read again"; HomeTrouble.PARTIAL -> "only a part read"; HomeTrouble.SILENT -> "no answer" })
         if (trouble == null) { troubleJob?.cancel(); return }
@@ -1357,23 +1358,46 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Reports the final position; Plex marks the title watched past ~90%, or in its final credits. Jellyfin knows only its
-     * percentage: a title left in its final credits ([finished]) would stay in progress there, and keep the show's next
-     * episode out of Up Next, so it is marked watched after the report.
-     */
+    /** What the server was told of playback, and what it is still owed (see [PlaybackReports]). */
+    private val reports = PlaybackReports()
+    private var owedJob: Job? = null
+
+    /** Tells the server where [item] stands while the player shows it: [state] "playing" or "paused". */
+    fun report(item: PlexItem, state: String, atMs: Long, durationMs: Long, stream: String?) {
+        val s = server ?: return
+        val r = reports.next(item, state, atMs, durationMs, stream)
+        // Not said to be missing while it plays: the next report comes in seconds.
+        viewModelScope.launch { if (!reports.send(clientFor(s), s, r) && sendsLate(r)) loadFailed() }
+    }
+
+    /** Reports the final position (and what follows from it: [PlaybackReports.send]). One the server does not answer to is sent when it does. */
     fun reportStopped(item: PlexItem, atMs: Long, durationMs: Long) {
         val s = server ?: return
         playableCache.remove(item.ratingKey) // its viewOffset is about to change; the next episode's prefetch stays good
+        val r = reports.next(item, "stopped", atMs, durationMs)
         viewModelScope.launch {
-            val _ = runCatching { clientFor(s).timeline(s, item, "stopped", atMs, durationMs) }
-            if (s.isJellyfin && finished(atMs, durationMs, item.markers)) {
-                val marked = runCatching { clientFor(s).markWatched(s, item.ratingKey) }
-                Log.i("ShelfPlayer", "finished key=${item.ratingKey} at=${atMs}ms of ${durationMs}ms: marked watched ${marked.exceptionOrNull()?.let { e -> "failed (${safeError(e)})" } ?: "ok"}")
-            }
+            if (!reports.send(clientFor(s), s, r)) loadFailed()
             playableCache.remove(item.ratingKey) // one fetched again meanwhile (the player's Previous) may still have the old one
             delay(600)
             refresh(force = true)
+        }
+    }
+
+    /** The server answers: the reports it missed, then Home as they leave it. Not in the background: the wake asks again. */
+    private fun sendOwedReports() {
+        if (owedJob?.isActive == true || reports.due().isEmpty()) return
+        if (!foreground) { loadMissed = true; return }
+        owedJob = viewModelScope.launch {
+            var sent = false
+            for (r in reports.due()) {
+                val s = server ?: return@launch
+                if (reports.owedFor(r.item.ratingKey) != r) continue // a newer one came meanwhile
+                if (!reports.send(clientFor(s), s, r)) { loadFailed(); break }
+                Log.i("ShelfPlayer", "report sent late key=${r.item.ratingKey} state=${r.state} at=${r.atMs}ms")
+                playableCache.remove(r.item.ratingKey)
+                sent = true
+            }
+            if (sent) { delay(600); refresh(force = true) }
         }
     }
 
@@ -1404,37 +1428,31 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (screen is Screen.Player) stack[stack.lastIndex] = Screen.Player(next.ratingKey)
     }
 
+    /** The episode after [ep], over the season's edge too; null when it is the last one. Throws when the server did not answer (see [found]). */
     suspend fun nextEpisode(ep: PlexItem): PlexItem? {
-        val s = server ?: return null
-        return runCatching {
-            val season = ep.parentRatingKey ?: return null
-            val c = clientFor(s)
-            val eps = c.children(s, season)
-            eps.firstOrNull { (it.index ?: 0) > (ep.index ?: 0) } ?: run {
-                val show = ep.grandparentRatingKey ?: return null
-                val nextSeason = c.children(s, show)
-                    .filter { it.isSeason }
-                    .firstOrNull { (it.index ?: 0) > (ep.parentIndex ?: 0) } ?: return null
-                c.children(s, nextSeason.ratingKey).firstOrNull()
-            }
-        }.getOrNull()
+        val s = server ?: throw java.io.IOException("no server")
+        val season = ep.parentRatingKey ?: return null
+        val c = clientFor(s)
+        c.children(s, season).firstOrNull { (it.index ?: 0) > (ep.index ?: 0) }?.let { return it }
+        val show = ep.grandparentRatingKey ?: return null
+        val nextSeason = c.children(s, show)
+            .filter { it.isSeason }
+            .firstOrNull { (it.index ?: 0) > (ep.parentIndex ?: 0) } ?: return null
+        return c.children(s, nextSeason.ratingKey).firstOrNull()
     }
 
+    /** The episode before [ep], as [nextEpisode]. */
     suspend fun previousEpisode(ep: PlexItem): PlexItem? {
-        val s = server ?: return null
-        return runCatching {
-            val season = ep.parentRatingKey ?: return null
-            val c = clientFor(s)
-            val eps = c.children(s, season)
-            eps.lastOrNull { (it.index ?: 0) < (ep.index ?: 0) } ?: run {
-                val show = ep.grandparentRatingKey ?: return null
-                // Season 0 is Specials: never step back into it from Season 1.
-                val prevSeason = c.children(s, show)
-                    .filter { it.isSeason && (it.index ?: 0) > 0 }
-                    .lastOrNull { (it.index ?: 0) < (ep.parentIndex ?: 0) } ?: return null
-                c.children(s, prevSeason.ratingKey).lastOrNull()
-            }
-        }.getOrNull()
+        val s = server ?: throw java.io.IOException("no server")
+        val season = ep.parentRatingKey ?: return null
+        val c = clientFor(s)
+        c.children(s, season).lastOrNull { (it.index ?: 0) < (ep.index ?: 0) }?.let { return it }
+        val show = ep.grandparentRatingKey ?: return null
+        // Season 0 is Specials: never step back into it from Season 1.
+        val prevSeason = c.children(s, show)
+            .filter { it.isSeason && (it.index ?: 0) > 0 }
+            .lastOrNull { (it.index ?: 0) < (ep.parentIndex ?: 0) } ?: return null
+        return c.children(s, prevSeason.ratingKey).lastOrNull()
     }
 
     /** The last search's results: Back from a title's page finds them (and its tile) at once. */

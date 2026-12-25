@@ -375,8 +375,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     /** Counts the tries to load the title: OK on the error adds one. */
     var loadTry by remember { mutableIntStateOf(0) }
+    /** What failed (the error on screen) went unanswered: worth another try once the server answers again. */
+    val offline = remember { booleanArrayOf(false) }
+    /** That other try was made by itself already, for this trouble: playing again, or a key's try, ends it (triesByItself). */
+    val triedItself = remember { booleanArrayOf(false) }
     LaunchedEffect(loadTry) {
-        if (server == null) { error = "Not connected to a server. Press OK to try again."; return@LaunchedEffect }
+        if (server == null) { offline[0] = true; error = "Not connected to a server. Press OK to try again."; return@LaunchedEffect }
         val prefetched = vm.hasPrefetched(ratingKey)
         val answer = runCatching { vm.playable(ratingKey) }
         ensureActive()
@@ -386,6 +390,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (loaded == null) {
             Log.w(TAG, "title not loaded key=$ratingKey: ${answer.exceptionOrNull()?.let(::safeError) ?: "no such item"}")
             error = loadFailureText(answer.exceptionOrNull())
+            offline[0] = answer.exceptionOrNull()?.let { e -> requestFailure(e) == RequestFailure.NO_ANSWER } == true
+            if (offline[0]) vm.loadFailed()
         }
     }
 
@@ -416,16 +422,27 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         var loadSpinner by remember { mutableStateOf(false) }
         LaunchedEffect(error, loadTry) { loadSpinner = false; if (error == null) { delay(500); loadSpinner = true } }
         val retryFocus = remember { FocusRequester() }
-        // Keys only matter once it failed: focus comes here then, not on every start.
-        LaunchedEffect(error) { if (error != null) { delay(50); val _ = runCatching { retryFocus.requestFocus() } } }
+        // A quick start (its metadata prefetched) is over before this: focus comes here only when there is something to wait for.
+        LaunchedEffect(error) { delay(50); val _ = runCatching { retryFocus.requestFocus() } }
+        LaunchedEffect(Unit) {
+            snapshotFlow { vm.serverBack }.drop(1).collect {
+                if (error == null || !triesByItself(offline[0], wantsPlay = !startPaused[0], onScreen(), triedItself[0])) return@collect
+                Log.i(TAG, "server answers again key=$ratingKey: title asked for again")
+                triedItself[0] = true
+                error = null
+                loadTry++
+            }
+        }
         Box(
             Modifier.fillMaxSize().background(Color.Black)
                 .focusRequester(retryFocus)
                 .onPreviewKeyEvent { e ->
                     if (e.key in BACK_KEYS || e.key in VOLUME_KEYS) return@onPreviewKeyEvent false // Back pops the screen, as ever
-                    if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0 && error != null &&
-                        (e.key in OK_KEYS || e.key == Key.MediaPlay || e.key == Key.MediaPlayPause)
-                    ) { startPaused[0] = false; error = null; loadTry++ }
+                    if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) {
+                        if (error != null && (e.key in OK_KEYS || e.key == Key.MediaPlay || e.key == Key.MediaPlayPause)) {
+                            startPaused[0] = false; triedItself[0] = false; error = null; loadTry++
+                        } else startPaused[0] = startPausedAfter(e.key, startPaused[0])
+                    }
                     true
                 }
                 .focusable(),
@@ -475,6 +492,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var directAudio by remember(epKey) { mutableStateOf<Long?>(null) }
     /** Where a direct stream that ended early was started again last (see the end of the title). */
     var earlyEndAt by remember(epKey) { mutableLongStateOf(Long.MIN_VALUE / 2) }
+    /** Where the last report to the server had the title (see report). */
+    val reportedAt = remember(epKey) { longArrayOf(0L) }
     fun playMode() = when { !transcoding -> "direct"; streaming -> "directstream"; else -> "transcode" }
     /** The direct stream session the playback reports name: the one playing, when it runs on the title's own server (not a stream from Plex). */
     fun reportedStream(): String? = session.takeIf { streaming && sessionOn == server }
@@ -490,6 +509,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     /** The saved position this start began at, until the keyframe seek (below) has been made for it; -1 = none to make. */
     val keyframeStart = remember(epKey) { longArrayOf(-1L) }
+    /** The next start is this screen's first: "from the beginning" and the preload are for that one alone. */
+    val firstStart = remember { booleanArrayOf(true) }
 
     fun mediaItemFor(direct: Boolean, startMs: Long): MediaItem {
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
@@ -515,12 +536,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (vm.prefs.matchFrameRate) {
             part?.streams?.firstOrNull { s -> s.streamType == 1 }?.frameRate?.let { fps -> matchDisplayToFrameRate(activity, fps.toFloat()) }
         }
-        val start = if (fromStart && epKey == ratingKey) 0L else (it.viewOffset ?: 0L)
+        val first = firstStart[0]
+        firstStart[0] = false
+        val start = startPosition(fromStart, first, it.viewOffset)
         baseOffset = 0L // direct play positions are absolute; a transcode sets its own in mediaItemFor
         streamTarget = null
         val item = mediaItemFor(direct = part != null, startMs = start)
         // The first title only (a next-episode switch has no preload): the Home tile's or title page's preload, if it is exactly this.
-        val handover = if (vm.prefs.preload && epKey == ratingKey && part != null) engine.take(item, start) else null
+        val handover = if (vm.prefs.preload && first && part != null) engine.take(item, start) else null
         if (handover != null) {
             preloaded = handover.source
             player.setMediaSource(handover.source, start)
@@ -537,6 +560,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
         transcoding = part == null
         timing.requestedAt = start
+        reportedAt[0] = start // what the server holds: a move from here on is worth a report
         keyframeStart[0] = if (part != null && start > 0L) start else -1L
         // The first start only: the view's surface comes with its first layout, tens of ms (a timeout, so it can never hold a start).
         if (!surfaceReady.isCompleted) kotlinx.coroutines.withTimeoutOrNull(1000) { surfaceReady.await() }
@@ -622,7 +646,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     // Scrub thumbnails (Plex BIF, Jellyfin trickplay), loaded in the background.
     var bif by remember(epKey) { mutableStateOf<ScrubThumbs?>(null) }
-    LaunchedEffect(epKey) {
+    LaunchedEffect(epKey, vm.serverBack) { // again after trouble, if they did not come
+        if (bif != null) return@LaunchedEffect
         val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return@LaunchedEffect
         bif = client.scrubIndex(server, part)
         // Plex makes them only with "Generate video preview thumbnails" on, Jellyfin with trickplay on: say which, the scrubber shows none either way.
@@ -635,6 +660,27 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var netRetries by remember(epKey) { mutableStateOf(0) }
     /** Playback broke off for good and [error] says why: OK tries again (tryAgain). */
     var failed by remember(epKey) { mutableStateOf(false) }
+    /** The end was reached and the next episode could not be looked up: with [failed], OK looks again (see atEnd). */
+    var endUnknown by remember(epKey) { mutableStateOf(false) }
+    /** A network retry is due in a moment: the spinner says so while the player stands idle. */
+    var retrying by remember(epKey) { mutableStateOf(false) }
+
+    /** Playback broke off for good: [text] says why. [unanswered]: the server did not answer, and is waited for. */
+    fun fail(text: String, unanswered: Boolean) {
+        failed = true
+        error = text
+        offline[0] = unanswered
+        if (unanswered) vm.loadFailed() // it is asked again until it answers: serverBack
+    }
+
+    /** The failed state ends here and nowhere else: a stream is started again, or playback really runs. */
+    fun clearFailure() {
+        if (!failed) return
+        failed = false
+        endUnknown = false
+        error = null
+    }
+
     /** The player was stopped in the background, or a retry fell due there: the way back prepares it again (ON_START below). */
     var stoppedInBackground by remember { mutableStateOf(false) }
     /** A direct stream session the server refused (4xx) was already started again with a fresh decision: the next refusal goes to direct play. */
@@ -820,6 +866,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     /** Back to direct play where the server's stream is, with Plex audio stream [s] (one the TV plays as it is; null: the player's own choice). */
     fun backToDirectPlay(s: PlexStream?) {
         val part = it.media.firstOrNull()?.parts?.firstOrNull() ?: return
+        clearFailure()
         streamJob?.cancel()
         val at = position()
         streamTarget = null
@@ -861,9 +908,11 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             Log.w(TAG, "no server conversion key=$epKey audioStep=${audioStep ?: "-"}: not playable here")
             audioStep = null
             player.stop()
-            failed = true
-            error = if (part == null) "The server lists no file for this title. Press OK to try again."
-            else "This title needs a conversion the server can't make for Shelf. Press OK to try again."
+            fail(
+                if (part == null) "The server lists no file for this title. Press OK to try again."
+                else "This title needs a conversion the server can't make for Shelf. Press OK to try again.",
+                unanswered = false,
+            )
         }
     }
 
@@ -887,6 +936,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             noConversion(f?.let { x -> it.media.firstOrNull()?.parts?.firstOrNull()?.let { p -> plexStreamFor(p, 2, x) } })
             return
         }
+        clearFailure()
         // From the direct stream: the HLS transcode is a session of its own, and the direct stream's ends.
         if (streaming) { vm.stopTranscode(session, sessionOn); session = UUID.randomUUID().toString(); sessionOn = null }
         streaming = false
@@ -926,6 +976,36 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         }
     }
 
+    /** Picked streams the server has yet to be told to select on the part (audio, subtitle): kept until it took them, through retries and seeks. */
+    val pendingSave = remember(epKey) { arrayOfNulls<Long>(2) }
+
+    /** The server did not answer for a stream being started ([e]): true after a wait when it is worth asking again. */
+    suspend fun anotherTry(what: String, e: Throwable): Boolean {
+        if (netRetries >= NET_TRIES) return false
+        netRetries++
+        Log.w(TAG, "direct stream $what not answered key=$epKey try=$netRetries: ${redact(safeError(e))}: asked again")
+        delay(1500L * netRetries)
+        return true
+    }
+
+    /**
+     * No answer for a stream being started, through every try ([e]): nothing was refused, so nothing about how the title plays
+     * changes. Direct play still running (a track picked in the panel) plays on with the track it had ([audioBefore]); else
+     * the error, and OK asks again for this very stream at the same place (streamTarget).
+     */
+    fun streamUnanswered(e: Throwable, audioBefore: Long?) {
+        Log.w(TAG, "direct stream not answered key=$epKey: ${redact(safeError(e))}: given up")
+        if (!streaming && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)) {
+            streamTarget = null
+            netRetries = 0
+            convertedAudio = audioBefore
+            pendingSave.fill(null)
+            surroundMode = false
+            subResolved = false // worked out anew from what direct play shows then
+            vm.say("Can't reach the server. The audio was not changed.")
+        } else fail(loadFailureText(e), unanswered = true)
+    }
+
     /**
      * Starts a direct stream session at [atMs] converting Plex audio stream [s] (null: the server's selected one) and carrying
      * the embedded subtitle [wantedSub], if any: a new session, its decision, then the stream; the session it replaces ends
@@ -933,10 +1013,13 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
      * server takes the part's selected streams). Meanwhile whatever plays plays on, and [position] reads [atMs].
      */
     fun startDirectStream(s: PlexStream?, atMs: Long, saveSub: Long? = null) {
+        clearFailure()
         // Never reached on a server that does not convert (streamFailed starts true there): should it be, the same as a refusal.
         if (!client.converts) { streamUnavailable(); return }
         val part = it.media.firstOrNull()?.parts?.firstOrNull()
-        val save = s?.takeIf { x -> x.id != convertedAudioId() }
+        val audioBefore = convertedAudio
+        if (s != null && s.id != convertedAudioId()) pendingSave[0] = s.id
+        if (saveSub != null) pendingSave[1] = saveSub
         if (s != null) convertedAudio = s.id
         if (!subResolved) { subResolved = true; wantedSub = startingSubtitle() }
         streamJob?.cancel()
@@ -970,11 +1053,20 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 }
                 if (pick != null) on = pick.twin.server
                 val want = pick?.let { p -> StreamSelection(p.audio.id, p.subtitle?.id) }
-                if (pick == null && (save != null || saveSub != null) && part != null) {
+                if (pick == null && part != null) {
                     // The server converts the part's selected stream, whatever audioStreamID says (the HLS transcode does).
-                    val saved = runCatching { client.setStreams(server, part.id, save?.id, saveSub) }.isSuccess
-                    ensureActive()
-                    if (!saved) Log.w(TAG, "direct stream streams not saved audio=${save?.id ?: "-"} subtitle=${saveSub ?: "-"} key=$epKey")
+                    while (pendingSave.any { x -> x != null }) {
+                        val e = runCatching { client.setStreams(server, part.id, pendingSave[0], pendingSave[1]) }.exceptionOrNull()
+                        ensureActive()
+                        if (e != null && requestFailure(e) == RequestFailure.NO_ANSWER) {
+                            // Started without it the server would convert the track selected before.
+                            if (!anotherTry("choice", e)) { streamUnanswered(e, audioBefore); return@launch }
+                            if (exiting || switching || loaded?.ratingKey != epKey) return@launch
+                            continue
+                        }
+                        if (e != null) Log.w(TAG, "direct stream streams not saved audio=${pendingSave[0] ?: "-"} subtitle=${pendingSave[1] ?: "-"} key=$epKey")
+                        pendingSave.fill(null)
+                    }
                 } else if (pick != null && want != null && plexHeedsIds == false) {
                     // Plex converts its part's selected streams, not the ids asked for (seen earlier in this title): the matching
                     // ones are selected there first, and put back once the session has started (ShelfViewModel.restorePlexStreams).
@@ -994,6 +1086,15 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     }
                     ensureActive()
                     if (exiting || switching || loaded?.ratingKey != epKey) return@launch
+                    // Never answered: nothing is decided. Asked again; Plex's copy of a Jellyfin title only twice (its own server may answer).
+                    val unanswered = answer.exceptionOrNull()?.takeIf { e -> requestFailure(e) == RequestFailure.NO_ANSWER }
+                    if (unanswered != null && (pick == null || netRetries < 2)) {
+                        if (!anotherTry("decision", unanswered)) { streamUnanswered(unanswered, audioBefore); return@launch }
+                        if (exiting || switching || loaded?.ratingKey != epKey) return@launch
+                        vm.stopTranscode(next, on)
+                        next = UUID.randomUUID().toString()
+                        continue
+                    }
                     plan = answer.getOrNull()
                     Log.i(
                         TAG,
@@ -1151,7 +1252,23 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
     DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) { if (playing) { netRetries = 0; freshTried = false } }
+            override fun onIsPlayingChanged(playing: Boolean) {
+                if (playing) { netRetries = 0; freshTried = false; triedItself[0] = false; clearFailure() }
+            }
+            /** The same stream again in a moment, longer each time. */
+            fun retrySoon() {
+                netRetries++
+                scope.launch {
+                    retrying = true
+                    try { delay(1500L * netRetries) } finally { retrying = false }
+                    // Left, another episode, or something else started it again meanwhile (a seek's new session, OK).
+                    if (exiting || switching || loaded?.ratingKey != epKey || streamTarget != null || player.playbackState != Player.STATE_IDLE) return@launch
+                    if (!onScreen()) { stoppedInBackground = true; return@launch } // goes on from here on the way back
+                    // The direct stream cannot carry on where it broke off: a new session from there. Either plays on
+                    // only if the film was not paused meanwhile: the player keeps that through the error.
+                    if (streaming) startDirectStream(convertedStream(), position()) else player.prepare()
+                }
+            }
             override fun onPlayerError(e: PlaybackException) {
                 Log.w(TAG, "playback error ${e.errorCodeName}", e)
                 // A session on its way replaces the stream on the player (its old session is being stopped): that stream's
@@ -1167,13 +1284,17 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     // The stereo downmix is the fallback of a surround pick (a stream the TV cannot play as it is): not this one.
                     val bestAudio = bestPlayableAudio(part, playableAudio, convertedStream()).takeUnless { surroundMode && !engine.downmix }
                     val fallback = if (surroundMode && !engine.downmix) "stereo downmix" else "transcode"
-                    val step = startFailureStep(refused.responseCode, freshTried, bestAudio != null)
-                    if (step != StartFailureStep.FRESH_SESSION && dropTwin("http=${refused.responseCode} body=$body")) return
+                    val step = startFailureStep(refused.responseCode, freshTried, bestAudio != null, triesLeft = netRetries < NET_TRIES)
+                    if (step != StartFailureStep.FRESH_SESSION && step != StartFailureStep.RETRY && dropTwin("http=${refused.responseCode} body=$body")) return
                     when (step) {
+                        StartFailureStep.RETRY -> {
+                            Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: asked again")
+                            retrySoon()
+                        }
                         StartFailureStep.FRESH_SESSION -> {
                             Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: new session, fresh decision")
                             freshTried = true
-                                                startDirectStream(convertedStream(), position())
+                            startDirectStream(convertedStream(), position())
                         }
                         StartFailureStep.DIRECT_PLAY -> {
                             Log.w(TAG, "direct stream start failed http=${refused.responseCode} body=$body key=$epKey: refused twice, direct play with audio stream=${bestAudio?.id} codec=${bestAudio?.codec} ch=${bestAudio?.channels}")
@@ -1189,22 +1310,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         }
                     }
                 } else if (e.errorCode in 2000..2999) {
-                    if (isRetryableNetworkError(e.errorCode, status) && netRetries < 4) {
-                        netRetries++
-                        scope.launch {
-                            delay(1500L * netRetries)
-                            // Left, another episode, or something else started it again meanwhile (a seek's new session, OK).
-                            if (exiting || switching || loaded?.ratingKey != epKey || streamTarget != null || player.playbackState != Player.STATE_IDLE) return@launch
-                            if (!onScreen()) { stoppedInBackground = true; return@launch } // goes on from here on the way back
-                            // The direct stream cannot carry on where it broke off: a new session from there. Either plays on
-                            // only if the film was not paused meanwhile: the player keeps that through the error.
-                            if (streaming) startDirectStream(convertedStream(), position()) else player.prepare()
-                        }
+                    if (isRetryableNetworkError(e.errorCode, status) && netRetries < NET_TRIES) {
+                        retrySoon()
                     } else {
-                        failed = true
                         // A refusal (4xx) is the server's answer, not a lost connection: retrying it only buffers for ever.
                         if (isRefusalStatus(status)) Log.w(TAG, "playback refused http=$status code=${e.errorCodeName} key=$epKey mode=${playMode()}: not retried")
-                        error = playbackFailureText(e.errorCode, status)
+                        fail(playbackFailureText(e.errorCode, status), unanswered = isRetryableNetworkError(e.errorCode, status))
                     }
                 } else if (!transcoding) {
                     val audioOut = e.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
@@ -1247,8 +1358,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         streamUnavailable()
                     }
                 } else {
-                    failed = true
-                    error = playbackFailureText(e.errorCode, status)
+                    fail(playbackFailureText(e.errorCode, status), unanswered = false)
                 }
             }
             override fun onTracksChanged(tracks: Tracks) {
@@ -1378,14 +1488,22 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // recompose the screen while the controls are hidden.
     val pos = remember(epKey) { mutableLongStateOf(0L) }
     var buffering by remember { mutableStateOf(true) }
+    /** Tells the server where the title stands; one it does not answer to is kept by the ViewModel (PlaybackReports). */
+    fun report(state: String, at: Long = position()) {
+        reportedAt[0] = at
+        vm.report(it, state, at, duration(), reportedStream())
+    }
+    /** A film that is not playing has moved since its last report (a seek while paused): no pause and no tick would tell. */
+    fun reportMove() {
+        if (exiting || switching || stoppedKey == epKey || !movedSinceReport(reportedAt[0], position())) return
+        report("paused")
+    }
     DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (switching || streamTarget != null) return // this episode's "stopped" is already on its way / a new session is loading (held, not paused)
-                scope.launch {
-                    val _ = runCatching { client.timeline(server, it, if (playing) "playing" else "paused", position(), duration(), reportedStream()) }
-                }
+                report(if (playing) "playing" else "paused")
             }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
@@ -1444,10 +1562,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
             if (!switching) {
                 pos.longValue = position()
                 if (++tick % 20 == 0 && player.isPlaying) {
-                    // Fire and forget: a slow server must not freeze the clock / skip-intro checks.
-                    val at = pos.longValue; val d = duration()
-                    val stream = reportedStream()
-                    scope.launch { val _ = runCatching { client.timeline(server, it, "playing", at, d, stream) } }
+                    report("playing", pos.longValue) // waits for nothing: a slow server must not freeze the clock / skip-intro checks
                 }
             }
             delay(500)
@@ -1460,19 +1575,33 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     var introSkipped by remember(epKey) { mutableStateOf(false) }
     // Derived: the screen only recomposes when a boundary is crossed, not on every position tick.
     val inIntro by remember(epKey) { derivedStateOf { showsSkipIntro(pos.longValue, intro, introSkipped) } }
-    var nextEpisode by remember(epKey) { mutableStateOf<PlexItem?>(null) }
-    LaunchedEffect(epKey) { if (it.isEpisode) nextEpisode = vm.nextEpisode(it) }
-    var previousEpisode by remember(epKey) { mutableStateOf<PlexItem?>(null) }
-    LaunchedEffect(epKey) { if (it.isEpisode) previousEpisode = vm.previousEpisode(it) }
-    // The episode strip's cards (null while loading, empty when there is nothing to show), once per episode and off the
-    // main thread: pressing Down never waits on the network.
-    var stripEntries by remember(epKey) { mutableStateOf<List<StripEntry>?>(null) }
-    LaunchedEffect(epKey) {
-        if (!it.isEpisode) return@LaunchedEffect
-        val entries = loadEpisodeStrip(vm, it)
-        stripEntries = entries
-        vm.loadEpisodeScores(entries.map { s -> s.item }) // the cards' IMDb scores, before the strip is opened
-    }
+    // The episodes beside this one and the strip's cards, once per episode and off the main thread: pressing Down never waits on
+    // the network. What the server did not answer (Found.Failed) is not "there is none": it is asked again (askNeighbours).
+    fun <T> unasked(): Found<T> = if (it.isEpisode) Found.Asking else Found.Known(null)
+    var next by remember(epKey) { mutableStateOf(unasked<PlexItem>()) }
+    var previous by remember(epKey) { mutableStateOf(unasked<PlexItem>()) }
+    var strip by remember(epKey) { mutableStateOf(unasked<List<StripEntry>>()) }
+    val nextEpisode by remember(epKey) { derivedStateOf { (next as? Found.Known)?.value } }
+    val previousEpisode by remember(epKey) { derivedStateOf { (previous as? Found.Known)?.value } }
+    /** Null while not known, empty when there is nothing to show. */
+    val stripEntries by remember(epKey) { derivedStateOf { (strip as? Found.Known)?.let { k -> k.value.orEmpty() } } }
+    val neighbourJob = remember(epKey) { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    /** Asks for what is not known of them; one question at a time, which a second caller joins. */
+    fun askNeighbours(): kotlinx.coroutines.Job = neighbourJob[0]?.takeIf { j -> j.isActive } ?: scope.launch {
+        kotlinx.coroutines.coroutineScope {
+            if (next !is Found.Known) launch { next = found { vm.nextEpisode(it) } }
+            if (previous !is Found.Known) launch { previous = found { vm.previousEpisode(it) } }
+            if (strip !is Found.Known) launch {
+                strip = found { loadEpisodeStrip(vm, it) }
+                stripEntries?.let { entries -> vm.loadEpisodeScores(entries.map { s -> s.item }) } // the cards' IMDb scores, before the strip is opened
+            }
+        }
+        if (listOf(next, previous, strip).any { f -> f is Found.Failed }) {
+            Log.w(TAG, "episodes not looked up key=$epKey next=${next !is Found.Failed} previous=${previous !is Found.Failed} strip=${strip !is Found.Failed}: asked again later")
+            vm.loadFailed()
+        }
+    }.also { j -> neighbourJob[0] = j }
+    LaunchedEffect(epKey) { if (it.isEpisode) askNeighbours() }
     var countdown by remember(epKey) { mutableStateOf<Int?>(null) }
     var dismissedNext by remember(epKey) { mutableStateOf(false) }
     /** What the end of the title (or credits in its middle) offers now. */
@@ -1480,6 +1609,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         derivedStateOf { endOffer(pos.longValue, duration(), it.markers, it.isEpisode, nextEpisode != null) }
     }
     val showNext by remember(epKey) { derivedStateOf { offer is EndOffer.NextEpisode && !dismissedNext } }
+    /** Where the next episode is offered, if there is one: the last moment to find out in time. */
+    val nearEnd by remember(epKey) { derivedStateOf { endOffer(pos.longValue, duration(), it.markers, it.isEpisode, hasNext = true) is EndOffer.NextEpisode } }
+    LaunchedEffect(epKey, nearEnd) { if (nearEnd && next is Found.Failed) askNeighbours() }
     /** Episodes in a row that started by themselves; any key in the player starts the count again. */
     var autoSwitches by remember { mutableIntStateOf(0) }
     val counting by remember(epKey) {
@@ -1497,6 +1629,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         val streamPending = streamJob?.isActive == true
         streamJob?.cancel()
         resumeAfterLoad = false // coming back starts paused, as it always did
+        reportMove() // a seek while paused, or one still loading: standby may be the last the server hears
         if ((player.playbackState != Player.STATE_IDLE || streamPending) && !exiting) { player.stop(); stoppedInBackground = true }
         // Nothing reads the direct stream meanwhile: its session ends now, a new one starts on the way back.
         if (streaming && !exiting) {
@@ -1508,6 +1641,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         if (stoppedInBackground) {
             stoppedInBackground = false
+            netRetries = 0 // the network may take a moment after a wake
             when {
                 // The direct stream (or one that was on its way: streamTarget) cannot resume: a new session from there.
                 streaming || streamTarget != null -> startDirectStream(convertedStream(), position())
@@ -1606,8 +1740,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         startPaused[0] = false
         failedSwitch = null
         stillWatching = false
-        failed = false
-        error = null // of a load that failed before: not the next episode's
+        clearFailure()
+        error = null // also of a load that failed before (failedSwitch): not the next episode's
         controls = false
         panel = false
         stripOpen = false
@@ -1643,6 +1777,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 Log.w(TAG, "title not loaded key=${next.ratingKey}: ${answer.exceptionOrNull()?.let(::safeError) ?: "no such item"}")
                 failedSwitch = next
                 error = loadFailureText(answer.exceptionOrNull())
+                offline[0] = answer.exceptionOrNull()?.let { e -> requestFailure(e) == RequestFailure.NO_ANSWER } == true
+                if (offline[0]) vm.loadFailed()
                 return@launch
             }
             loaded = n // per-episode state and effects restart from here
@@ -1701,6 +1837,36 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     // Home pressed during playback: leave like Back does.
     LaunchedEffect(vm.playerHomeRequests) { if (vm.playerHomeRequests != homeRequestsSeen) exit(home = true) }
 
+    /**
+     * The file is over (endStep decides). [byKey]: Play was pressed at the end, or the lookup it waited for was asked by one. A
+     * next episode that could not be looked up is asked for once more; then the screen says so, it never just leaves.
+     */
+    fun atEnd(byKey: Boolean, lookedUp: Boolean = false) {
+        val n = nextEpisode
+        when (endStep(wantsPlay(player.playWhenReady, resumeAfterLoad), next, if (byKey) 0 else autoSwitches)) {
+            EndStep.STAY -> Log.i(TAG, "end reached while paused key=$epKey: stays")
+            EndStep.LEAVE -> exit()
+            EndStep.LOOK_UP -> if (lookedUp) {
+                Log.w(TAG, "next episode unknown at the end key=$epKey")
+                endUnknown = true
+                fail(NEXT_UNKNOWN_TEXT, unanswered = true)
+            } else {
+                retrying = true // the spinner: the picture stands still meanwhile
+                scope.launch {
+                    try { askNeighbours().join() } finally { retrying = false }
+                    if (exiting || switching || loaded?.ratingKey != epKey || player.playbackState != Player.STATE_ENDED) return@launch
+                    atEnd(byKey, lookedUp = true)
+                }
+            }
+            EndStep.ASK -> {
+                Log.i(TAG, "still watching? key=$epKey after $autoSwitches episodes by themselves")
+                player.pause()
+                stillWatching = true
+            }
+            EndStep.NEXT -> n?.let { x -> if (byKey) switchTo(x) else autoSwitch(x) }
+        }
+    }
+
     // End of the title: the next episode, or out the way Back goes; nothing from a paused player (see endStep).
     DisposableEffect(player, epKey) {
         val l = object : Player.Listener {
@@ -1716,17 +1882,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         startDirectStream(convertedStream(), position())
                         return
                     }
-                    val n = nextEpisode
-                    when (endStep(wantsPlay(player.playWhenReady, resumeAfterLoad), n != null, autoSwitches)) {
-                        EndStep.STAY -> Log.i(TAG, "end reached while paused key=$epKey: stays")
-                        EndStep.LEAVE -> exit()
-                        EndStep.ASK -> {
-                            Log.i(TAG, "still watching? key=$epKey after $autoSwitches episodes by themselves")
-                            player.pause()
-                            stillWatching = true
-                        }
-                        EndStep.NEXT -> n?.let(::autoSwitch)
-                    }
+                    atEnd(byKey = false)
                 }
             }
         }
@@ -1866,9 +2022,14 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         if (transcoding && s.id == convertedAudioId()) return
         audioPick?.cancel()
         audioPick = scope.launch {
-            val saved = runCatching { client.setStreams(server, part.id, s.id, null) }.isSuccess
+            val saved = runCatching { client.setStreams(server, part.id, s.id, null) }
             ensureActive()
-            if (!saved) { Log.w(TAG, "audio pick not saved stream=${s.id} key=$epKey"); return@launch }
+            if (saved.isFailure) {
+                Log.w(TAG, "audio pick not saved stream=${s.id} key=$epKey")
+                vm.say(if (saved.exceptionOrNull()?.let(::requestFailure) == RequestFailure.NO_ANSWER) "Can't reach the server. The audio was not changed." else "The server refused this audio track.")
+                return@launch
+            }
+            pendingSave[0] = null // an earlier pick the server had yet to hear of
             if (exiting || switching || loaded?.ratingKey != epKey) return@launch
             convertedAudio = s.id
             vm.prefs.saveTrackChoice(it.titleOwnerKey, s.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) }, savedSubtitleChoice(player))
@@ -1939,7 +2100,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     } finally {
                         l?.let { x -> player.removeListener(x) }
                     }
-                    rememberTracks(vm, it, player, scope, picked, audioPicked = picked == C.TRACK_TYPE_AUDIO && !transcoding)
+                    rememberTracks(vm, it, player, scope, picked, converted = if (transcoding) convertedStream() else null, converting = transcoding)
                 }
             }
             // While converting, the audio rows are the file's own streams (none listed: the player's, as before). The ones the
@@ -1974,10 +2135,32 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     val actedAt = remember { longArrayOf(android.os.SystemClock.uptimeMillis()) }
     fun acted() { actedAt[0] = android.os.SystemClock.uptimeMillis() }
 
+    /** The stream again from [atMs], after a failure: a server's stream as a new session, direct play's own as it is. */
+    fun restartAt(atMs: Long) {
+        clearFailure()
+        netRetries = 0
+        if (streaming || streamTarget != null) { startDirectStream(convertedStream(), atMs); return }
+        if (transcoding) player.setMediaItem(mediaItemFor(direct = false, startMs = atMs), 0L)
+        else if (atMs != position()) player.seekTo(atMs)
+        player.prepare()
+    }
+
+    /** The report of a seek while paused, once it has settled. */
+    val moveJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+
     fun seekTo(targetMs: Long, mode: SeekMode = SeekMode.NEAREST) {
         val target = targetMs.coerceIn(0L, duration().coerceAtLeast(0L))
         stillWatching = false
-        if (streaming || streamJob?.isActive == true) {
+        netRetries = 0 // somebody is there: a full set of tries again
+        moveJob[0]?.cancel()
+        if (!wantsPlay(player.playWhenReady, resumeAfterLoad)) moveJob[0] = scope.launch {
+            delay(1500)
+            if (loaded?.ratingKey == epKey && !wantsPlay(player.playWhenReady, resumeAfterLoad)) reportMove()
+        }
+        if (failed) {
+            // The player stands still with an error: a seek is a try from there, playing or paused as before.
+            restartAt(target)
+        } else if (streaming || streamJob?.isActive == true) {
             // The direct stream cannot seek (one on its way would start where it was going): a new session from the target.
             startDirectStream(convertedStream(), target)
         } else if (transcoding) {
@@ -2010,24 +2193,49 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
         player.play()
     }
 
-    /** OK (or Play) on an error: the same stream at the same position, which the player kept through it; a server's stream starts anew there. */
-    fun tryAgain() {
-        failed = false; netRetries = 0; error = null
+    /** OK (or Play) on an error ([byKey]), or the server answering again: what failed, from where it stood. */
+    fun tryAgain(byKey: Boolean) {
+        if (byKey) triedItself[0] = false
         player.playWhenReady = true // before a new session, which takes the wish over (startDirectStream)
-        if (streaming) { startDirectStream(convertedStream(), position()); return }
-        if (transcoding) player.setMediaItem(mediaItemFor(direct = false, startMs = position()), 0L)
-        player.prepare()
+        if (endUnknown) { clearFailure(); atEnd(byKey) } else restartAt(position())
+    }
+
+    // The server answers again (ViewModel.serverBack): what it did not answer is asked for now, and a film the error stopped goes on.
+    LaunchedEffect(player, epKey) {
+        snapshotFlow { vm.serverBack }.drop(1).collect {
+            if (loaded?.ratingKey != epKey || exiting) return@collect
+            if (listOf(next, previous, strip).any { f -> f is Found.Failed }) askNeighbours()
+            val switchFailed = failedSwitch
+            val wants = if (switchFailed != null) !startPaused[0] else wantsPlay(player.playWhenReady, resumeAfterLoad)
+            if ((!failed && switchFailed == null) || !triesByItself(offline[0], wants, onScreen(), triedItself[0])) return@collect
+            Log.i(TAG, "server answers again key=$epKey: tried again")
+            triedItself[0] = true
+            if (switchFailed != null) switchTo(switchFailed) else tryAgain(byKey = false)
+        }
+    }
+
+    /** The next or the previous episode, from a media key: looked up first when the server had not answered. */
+    fun goTo(following: Boolean) {
+        val known = if (following) next else previous
+        if (known is Found.Known) { known.value?.let(::switchTo); return }
+        scope.launch {
+            askNeighbours().join()
+            if (exiting || switching || loaded?.ratingKey != epKey || !onScreen()) return@launch
+            val found = if (following) next else previous
+            if (found is Found.Known) found.value?.let(::switchTo)
+            else vm.say("Can't reach the server to find the ${if (following) "next" else "previous"} episode.")
+        }
     }
 
     /** Play or pause, as asked for by a key: what is meant, whether or not the player is moving at this moment. */
     fun setPlay(on: Boolean) {
         when {
             !on -> { resumeAfterLoad = false; player.pause() }
-            failed -> tryAgain()
+            failed -> tryAgain(byKey = true)
             // The player holds the last frame for the session on its way: only the wish changes.
             streaming && streamTarget != null -> resumeAfterLoad = true
             // The end was reached while paused, or the question is up: Play goes on.
-            player.playbackState == Player.STATE_ENDED -> { val n = nextEpisode; if (n != null) switchTo(n) else exit() }
+            player.playbackState == Player.STATE_ENDED -> { player.playWhenReady = true; atEnd(byKey = true) }
             else -> resume()
         }
     }
@@ -2095,16 +2303,12 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 if (e.key !in BACK_KEYS) {
                     if (switching) {
                         // The next episode is loading: a media key only decides whether it will play or wait paused.
-                        if (press) when (e.key) {
-                            Key.MediaPause -> startPaused[0] = true
-                            Key.MediaPlay -> startPaused[0] = false
-                            Key.MediaPlayPause -> startPaused[0] = !startPaused[0]
-                        }
+                        if (press) startPaused[0] = startPausedAfter(e.key, startPaused[0])
                         return@onPreviewKeyEvent e.key !in VOLUME_KEYS
                     }
                     failedSwitch?.let { n ->
                         // It did not load: OK asks again. The episode before is over and reported: nothing starts it again.
-                        if (press && (e.key in OK_KEYS || e.key == Key.MediaPlay || e.key == Key.MediaPlayPause)) { acted(); switchTo(n) }
+                        if (press && (e.key in OK_KEYS || e.key == Key.MediaPlay || e.key == Key.MediaPlayPause)) { acted(); triedItself[0] = false; switchTo(n) }
                         return@onPreviewKeyEvent e.key !in VOLUME_KEYS
                     }
                 }
@@ -2137,7 +2341,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 }
                 lastInput = System.currentTimeMillis()
                 if (failed && e.key in OK_KEYS) {
-                    if (press && !quickSecondOk(android.os.SystemClock.uptimeMillis(), actedAt[0])) { acted(); tryAgain() }
+                    if (press && !quickSecondOk(android.os.SystemClock.uptimeMillis(), actedAt[0])) { acted(); tryAgain(byKey = true) }
                     return@onPreviewKeyEvent true
                 }
                 // What was on screen before this key; any key brings a paused picture's controls back, unless it hides them again below.
@@ -2172,8 +2376,8 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.MediaPause -> { setPlay(false); controls = true }
                     Key.DirectionLeft, Key.MediaRewind -> scrub(e, -1)
                     Key.DirectionRight, Key.MediaFastForward -> scrub(e, 1)
-                    Key.MediaNext -> if (press) nextEpisode?.let { n -> switchTo(n) }
-                    Key.MediaPrevious -> if (press) previousEpisode?.let { p -> switchTo(p) }
+                    Key.MediaNext -> if (press) goTo(following = true)
+                    Key.MediaPrevious -> if (press) goTo(following = false)
                     // Three layers: the panel above, the clean picture, the controls (and episodes) below.
                     // A held key moves one layer, not several.
                     Key.DirectionUp -> if (e.nativeKeyEvent.repeatCount == 0) {
@@ -2190,7 +2394,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                         when {
                             !shown -> controls = true
                             // An episode whose strip is still loading: nothing yet (no hiding on the way to it).
-                            it.isEpisode && entries == null -> Unit
+                            it.isEpisode && entries == null -> if (strip is Found.Failed) askNeighbours()
                             it.isEpisode && entries != null && entries.size > 1 -> { stripOpen = true; controls = true }
                             // A movie (or an episode alone in its season): hides the controls when nothing needs them.
                             else -> controls = !(controls && isPlaying && scrubTarget == null)
@@ -2199,7 +2403,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                     Key.Back, Key.Escape -> {
                         when {
                             scrubTarget != null -> scrubTarget = null
-                            stillWatching || failedSwitch != null -> exit()
+                            stillWatching || failedSwitch != null || endUnknown -> exit()
                             showNext -> dismissedNext = true
                             // Controls up (paused too): Back hides them; Back on the clean picture leaves.
                             shown -> { controls = false; if (!isPlaying) pausedHidden = true }
@@ -2259,7 +2463,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 }
             },
             update = { v ->
-                v.keepScreenOn = isPlaying || buffering
+                v.keepScreenOn = isPlaying || buffering || retrying
                 // A new direct stream session replaces the player's source: the last frame stays until the new first frame, not black.
                 v.setKeepContentOnPlayerReset(streaming)
                 v.subtitleView?.visibility = if (exiting) android.view.View.GONE else android.view.View.VISIBLE
@@ -2288,7 +2492,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
 
         var showSpinner by remember { mutableStateOf(false) }
         // A direct stream session still loading (streamTarget) counts as buffering: the held last frame gets the spinner.
-        val loadingStream = streamTarget != null
+        val loadingStream = (streamTarget != null && !failed) || retrying
         LaunchedEffect(buffering, switching, loadingStream) { if (buffering || switching || loadingStream) { delay(500); showSpinner = true } else showSpinner = false }
         // While the artwork covers the video, its own spinner shows instead.
         FadeVisibility(showSpinner && cover.gone, modifier = Modifier.align(Alignment.Center)) {
@@ -2393,10 +2597,17 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
     }
 }
 
-/** What went wrong and what OK does; below the title's logo while the artwork covers the picture ([overArt]). */
+/** What went wrong and what OK does, on the panel's plate (it may stand over a bright picture); below the title's logo while the artwork covers the picture ([overArt]). */
 @Composable
 private fun ErrorText(text: String?, overArt: Boolean, modifier: Modifier = Modifier) {
-    if (text != null) Text(text, color = Tok.Text, fontSize = 18.sp, modifier = modifier.padding(top = if (overArt) 260.dp else 0.dp))
+    val shown = remember { arrayOf("") } // still there while the plate fades away
+    if (text != null) shown[0] = text
+    FadeVisibility(text != null, modifier.padding(top = if (overArt) 260.dp else 0.dp)) {
+        Text(
+            shown[0], color = Tok.Text, fontSize = 18.sp,
+            modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xE6232325)).padding(horizontal = 24.dp, vertical = 14.dp),
+        )
+    }
 }
 
 /** The artwork cover: the title's backdrop and scrim (as Backdrop draws them), its logo or name, and a calm spinner. */
@@ -2828,31 +3039,30 @@ fun QualityBadges(badges: List<String>) {
 
 /**
  * Remember the chosen audio/subtitle languages for this show/movie (applies to its next episodes too; a track picked in the
- * panel, of type [picked], also as the stream: a subtitle always, audio when [audioPicked]) and save the matching streams
- * in Plex so other devices follow.
+ * panel, of type [picked], also as the stream) and save the stream picked in Plex so other devices follow. [converting]: the
+ * audio on the player is the server's conversion of [converted], not one of the file's streams.
  */
-private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer, scope: kotlinx.coroutines.CoroutineScope, picked: Int, audioPicked: Boolean) {
+private fun rememberTracks(vm: ShelfViewModel, item: PlexItem, player: ExoPlayer, scope: kotlinx.coroutines.CoroutineScope, picked: Int, converted: PlexStream?, converting: Boolean) {
     val params = player.trackSelectionParameters
     val subsOff = params.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
     var audio: androidx.media3.common.Format? = null
     for (g in player.currentTracks.groups) for (i in 0 until g.length) {
         if (g.type == C.TRACK_TYPE_AUDIO && g.isTrackSelected(i)) audio = g.getTrackFormat(i)
     }
-    vm.prefs.saveTrackChoice(item.titleOwnerKey, audio?.language, savedSubtitleChoice(player))
+    val audioLanguage = if (converted != null) converted.languageCode?.let { l -> androidx.media3.common.util.Util.normalizeLanguageCode(l) } else audio?.language
+    vm.prefs.saveTrackChoice(item.titleOwnerKey, audioLanguage, savedSubtitleChoice(player))
 
     val server = vm.server ?: return
     val part = item.media.firstOrNull()?.parts?.firstOrNull() ?: return
     val audioStream = audio?.let { f -> plexStreamFor(part, 2, f) }
-    val audioId = audioStream?.id
-    // Only a track chosen in the panel (an audio override) is a pick: a subtitle pick must not save what Media3 chose by itself,
-    // and while converting the player's audio is the server's, not one of the file's streams.
-    if (audioPicked && audioStream != null && params.overrides.values.any { o -> o.type == C.TRACK_TYPE_AUDIO }) {
+    // Only a track chosen in the panel (an audio override) is a pick: a subtitle pick must not save what Media3 chose by itself.
+    if (picked == C.TRACK_TYPE_AUDIO && !converting && audioStream != null && params.overrides.values.any { o -> o.type == C.TRACK_TYPE_AUDIO }) {
         vm.prefs.saveAudioPick(item.titleOwnerKey, AudioPick.of(audioStream))
     }
     val subtitle = if (subsOff) null else textTracks(player.currentTracks, part).firstOrNull { t -> t.selected }?.stream
     if (picked == C.TRACK_TYPE_TEXT && subtitle != null) vm.prefs.saveSubtitlePick(item.titleOwnerKey, SubtitlePick.of(subtitle))
-    val subId = if (subsOff) 0L else subtitle?.id
-    scope.launch { val _ = runCatching { vm.clientFor(server).setStreams(server, part.id, audioId, subId) } }
+    val save = streamsToSave(picked, converting, audioStream?.id, if (subsOff) 0L else subtitle?.id) ?: return
+    scope.launch { val _ = runCatching { vm.clientFor(server).setStreams(server, part.id, save.audio, save.subtitle) } }
 }
 
 /**

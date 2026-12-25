@@ -137,17 +137,31 @@ class DirectStreamTest {
     }
 
     @Test fun aRefusedStartIsStartedAgainOnceThenDirectPlayedThenFallsBackToTheServer() {
-        assertEquals(StartFailureStep.FRESH_SESSION, startFailureStep(400, freshTried = false, canDirectPlay = true))
-        assertEquals(StartFailureStep.FRESH_SESSION, startFailureStep(400, freshTried = false, canDirectPlay = false))
-        assertEquals(StartFailureStep.DIRECT_PLAY, startFailureStep(400, freshTried = true, canDirectPlay = true))
-        assertEquals(StartFailureStep.SERVER_FALLBACK, startFailureStep(400, freshTried = true, canDirectPlay = false))
+        assertEquals(StartFailureStep.FRESH_SESSION, startFailureStep(400, freshTried = false, canDirectPlay = true, triesLeft = true))
+        assertEquals(StartFailureStep.FRESH_SESSION, startFailureStep(400, freshTried = false, canDirectPlay = false, triesLeft = true))
+        assertEquals(StartFailureStep.DIRECT_PLAY, startFailureStep(400, freshTried = true, canDirectPlay = true, triesLeft = true))
+        assertEquals(StartFailureStep.SERVER_FALLBACK, startFailureStep(400, freshTried = true, canDirectPlay = false, triesLeft = true))
     }
 
     @Test fun otherStartFailuresKeepTheServerFallback() {
         for (fresh in listOf(false, true)) for (direct in listOf(false, true)) {
-            assertEquals(StartFailureStep.SERVER_FALLBACK, startFailureStep(500, fresh, direct))
-            assertEquals(StartFailureStep.SERVER_FALLBACK, startFailureStep(503, fresh, direct))
+            for (status in listOf(500, 503, 429)) {
+                assertEquals(StartFailureStep.RETRY, startFailureStep(status, fresh, direct, triesLeft = true)) // a moment's trouble costs nothing
+                assertEquals(StartFailureStep.SERVER_FALLBACK, startFailureStep(status, fresh, direct, triesLeft = false))
+            }
         }
+    }
+
+    @Test fun onlyTheTrackPickedIsSavedOnTheServer() {
+        val audio = androidx.media3.common.C.TRACK_TYPE_AUDIO
+        val text = androidx.media3.common.C.TRACK_TYPE_TEXT
+        // TrueHD converted by the server, Subtitles Off picked: nothing is said of the audio (it was the Commentary once).
+        assertEquals(StreamsToSave(null, 0), streamsToSave(text, converting = true, audio = 13, subtitle = 0))
+        assertEquals(StreamsToSave(null, 21), streamsToSave(text, converting = false, audio = 12, subtitle = 21))
+        assertEquals(StreamsToSave(12, null), streamsToSave(audio, converting = false, audio = 12, subtitle = 21))
+        assertNull(streamsToSave(audio, converting = true, audio = 13, subtitle = 21))
+        assertNull(streamsToSave(text, converting = false, audio = 12, subtitle = null)) // a track the server does not list
+        assertNull(streamsToSave(audio, converting = false, audio = null, subtitle = 0))
     }
 
     private fun audio(id: Long, codec: String, ch: Int, lang: String = "eng", selected: Boolean = false) =

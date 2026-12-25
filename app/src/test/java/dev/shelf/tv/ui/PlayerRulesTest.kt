@@ -1,5 +1,6 @@
 package dev.shelf.tv.ui
 
+import androidx.compose.ui.input.key.Key
 import androidx.media3.common.PlaybackException
 import dev.shelf.tv.plex.PlexHttpException
 import dev.shelf.tv.plex.PlexItem
@@ -157,12 +158,67 @@ class PlayerRulesTest {
     }
 
     @Test fun theEndOfTheFileGoesOnOnlyForSomebodyWatching() {
-        assertEquals(EndStep.NEXT, endStep(wantsPlay = true, hasNext = true, autoSwitches = 0))
-        assertEquals(EndStep.NEXT, endStep(wantsPlay = true, hasNext = true, autoSwitches = 2))
-        assertEquals(EndStep.ASK, endStep(wantsPlay = true, hasNext = true, autoSwitches = 3))
-        assertEquals(EndStep.LEAVE, endStep(wantsPlay = true, hasNext = false, autoSwitches = 0))
-        assertEquals(EndStep.LEAVE, endStep(wantsPlay = true, hasNext = false, autoSwitches = 3)) // nothing to ask about
-        for (next in listOf(true, false)) assertEquals(EndStep.STAY, endStep(wantsPlay = false, hasNext = next, autoSwitches = 0))
+        val there = Found.Known("E2")
+        val none = Found.Known(null)
+        assertEquals(EndStep.NEXT, endStep(wantsPlay = true, there, autoSwitches = 0))
+        assertEquals(EndStep.NEXT, endStep(wantsPlay = true, there, autoSwitches = 2))
+        assertEquals(EndStep.ASK, endStep(wantsPlay = true, there, autoSwitches = 3))
+        assertEquals(EndStep.LEAVE, endStep(wantsPlay = true, none, autoSwitches = 0))
+        assertEquals(EndStep.LEAVE, endStep(wantsPlay = true, none, autoSwitches = 3)) // nothing to ask about
+        for (next in listOf(there, none, Found.Failed, Found.Asking)) assertEquals(EndStep.STAY, endStep(wantsPlay = false, next, autoSwitches = 0))
+    }
+
+    @Test fun anEpisodeThatCouldNotBeLookedUpIsNotTheLastOne() {
+        for (n in listOf(0, 3)) for (next in listOf(Found.Failed, Found.Asking)) assertEquals(EndStep.LOOK_UP, endStep(wantsPlay = true, next, n))
+    }
+
+    // ---------- what a failed request means ----------
+
+    @Test fun onlyAnAnswerIsARefusal() {
+        for (e in listOf(PlexHttpException(400, "x"), PlexHttpException(401, "x"), PlexHttpException(404, "x"), kotlinx.serialization.SerializationException("x"), IllegalArgumentException())) {
+            assertEquals("$e", RequestFailure.REFUSED, requestFailure(e))
+        }
+        for (e in listOf(PlexHttpException(500, "x"), PlexHttpException(503, "x"), PlexHttpException(429, "x"), PlexHttpException(408, "x"),
+            IOException("down"), java.net.SocketTimeoutException(), java.net.UnknownHostException("h"), java.net.ConnectException())) {
+            assertEquals("$e", RequestFailure.NO_ANSWER, requestFailure(e))
+        }
+        assertEquals(RequestFailure.CANCELLED, requestFailure(kotlinx.coroutines.CancellationException()))
+    }
+
+    @Test fun aLookupKeepsFailedApartFromNone() = kotlinx.coroutines.runBlocking {
+        assertEquals(Found.Known("E2"), found { "E2" })
+        assertEquals(Found.Known(null), found<String> { null })
+        assertEquals(Found.Failed, found<String> { throw PlexHttpException(503, "x") })
+        assertEquals(Found.Failed, found<String> { throw IOException() })
+        assertEquals(Found.Known(null), found<String> { throw PlexHttpException(404, "x") })
+        val gone = try { found<String> { throw kotlinx.coroutines.CancellationException("left") }; false } catch (_: kotlinx.coroutines.CancellationException) { true }
+        assertTrue(gone)
+    }
+
+    @Test fun theServersReturnTriesOnceForAFilmMeantToPlay() {
+        assertTrue(triesByItself(offline = true, wantsPlay = true, onScreen = true, tried = false))
+        assertFalse(triesByItself(offline = false, wantsPlay = true, onScreen = true, tried = false)) // refused, or the TV can't play it
+        assertFalse(triesByItself(offline = true, wantsPlay = false, onScreen = true, tried = false)) // paused
+        assertFalse(triesByItself(offline = true, wantsPlay = true, onScreen = false, tried = false)) // standby
+        assertFalse(triesByItself(offline = true, wantsPlay = true, onScreen = true, tried = true))
+    }
+
+    // ---------- the start ----------
+
+    @Test fun fromTheBeginningIsUsedUpByTheFirstStart() {
+        assertEquals(0L, startPosition(fromStart = true, first = true, savedMs = 54_000))
+        assertEquals(54_000L, startPosition(fromStart = true, first = false, savedMs = 54_000)) // Next, then Previous
+        assertEquals(54_000L, startPosition(fromStart = false, first = true, savedMs = 54_000))
+        assertEquals(0L, startPosition(fromStart = false, first = true, savedMs = null))
+    }
+
+    @Test fun mediaKeysDecideWhetherALoadingTitleWaitsPaused() {
+        assertTrue(startPausedAfter(Key.MediaPause, was = false) && startPausedAfter(Key.MediaPause, was = true))
+        assertFalse(startPausedAfter(Key.MediaPlay, was = true))
+        assertTrue(startPausedAfter(Key.MediaPlayPause, was = false))
+        assertFalse(startPausedAfter(Key.MediaPlayPause, was = true))
+        assertTrue(startPausedAfter(Key.DirectionCenter, was = true))
+        assertFalse(startPausedAfter(Key.DirectionLeft, was = false))
     }
 
     // ---------- keys ----------

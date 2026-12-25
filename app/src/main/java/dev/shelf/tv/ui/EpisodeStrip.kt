@@ -22,7 +22,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import dev.shelf.tv.plex.PlexItem
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /** One card of the player's episode strip: the episode and its label ("E3 · Title", "S6 · E1 · Title" from another season). */
@@ -37,41 +36,36 @@ private val STRIP_CARD_HEIGHT = 144.dp
 /**
  * The current season in order, for the strip under the player's progress bar. At a season's edge the neighbouring
  * season's last/first episode joins it, the same boundaries as [ShelfViewModel.previousEpisode]/[ShelfViewModel.nextEpisode]
- * (Specials are never stepped into backwards). Empty when there is nothing to show; the requests run off the main thread.
+ * (Specials are never stepped into backwards). Empty when there is nothing to show; throws when the server did not answer
+ * (see [found]); the requests run off the main thread.
  */
 internal suspend fun loadEpisodeStrip(vm: ShelfViewModel, ep: PlexItem): List<StripEntry> {
-    val s = vm.server ?: return emptyList()
+    val s = vm.server ?: throw java.io.IOException("no server")
     val seasonKey = ep.parentRatingKey ?: return emptyList()
     val c = vm.clientFor(s)
-    return try {
-        val eps = c.children(s, seasonKey).filter { e -> e.isEpisode }
-        if (eps.none { e -> e.ratingKey == ep.ratingKey }) return emptyList()
-        val at = ep.index ?: 0
-        val atStart = eps.none { e -> (e.index ?: 0) < at }
-        val atEnd = eps.none { e -> (e.index ?: 0) > at }
-        val seasonNo = ep.parentIndex ?: 0
-        var before: StripEntry? = null
-        var after: StripEntry? = null
-        val showKey = ep.grandparentRatingKey
-        if ((atStart || atEnd) && showKey != null) {
-            val seasons = c.children(s, showKey).filter { e -> e.isSeason }
-            if (atStart) {
-                seasons.filter { e -> (e.index ?: 0) > 0 }.lastOrNull { e -> (e.index ?: 0) < seasonNo }?.let { prev ->
-                    c.children(s, prev.ratingKey).lastOrNull { e -> e.isEpisode }?.let { e -> before = StripEntry(e, otherSeasonLabel(prev, e)) }
-                }
-            }
-            if (atEnd) {
-                seasons.firstOrNull { e -> (e.index ?: 0) > seasonNo }?.let { next ->
-                    c.children(s, next.ratingKey).firstOrNull { e -> e.isEpisode }?.let { e -> after = StripEntry(e, otherSeasonLabel(next, e)) }
-                }
+    val eps = c.children(s, seasonKey).filter { e -> e.isEpisode }
+    if (eps.none { e -> e.ratingKey == ep.ratingKey }) return emptyList()
+    val at = ep.index ?: 0
+    val atStart = eps.none { e -> (e.index ?: 0) < at }
+    val atEnd = eps.none { e -> (e.index ?: 0) > at }
+    val seasonNo = ep.parentIndex ?: 0
+    var before: StripEntry? = null
+    var after: StripEntry? = null
+    val showKey = ep.grandparentRatingKey
+    if ((atStart || atEnd) && showKey != null) {
+        val seasons = c.children(s, showKey).filter { e -> e.isSeason }
+        if (atStart) {
+            seasons.filter { e -> (e.index ?: 0) > 0 }.lastOrNull { e -> (e.index ?: 0) < seasonNo }?.let { prev ->
+                c.children(s, prev.ratingKey).lastOrNull { e -> e.isEpisode }?.let { e -> before = StripEntry(e, otherSeasonLabel(prev, e)) }
             }
         }
-        listOfNotNull(before) + eps.map { e -> StripEntry(e, listOfNotNull(e.index?.let { n -> "E$n" }, e.title).joinToString(" · ")) } + listOfNotNull(after)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        emptyList()
+        if (atEnd) {
+            seasons.firstOrNull { e -> (e.index ?: 0) > seasonNo }?.let { next ->
+                c.children(s, next.ratingKey).firstOrNull { e -> e.isEpisode }?.let { e -> after = StripEntry(e, otherSeasonLabel(next, e)) }
+            }
+        }
     }
+    return listOfNotNull(before) + eps.map { e -> StripEntry(e, listOfNotNull(e.index?.let { n -> "E$n" }, e.title).joinToString(" · ")) } + listOfNotNull(after)
 }
 
 private fun otherSeasonLabel(season: PlexItem, e: PlexItem): String =

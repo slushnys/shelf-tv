@@ -36,7 +36,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/TrailerScreen.kt` | keys and overlay over a trailer watched with sound (the backdrop's own player plays it) |
 | `ui/DetailScreen.kt` | title page |
 | `ui/PlayerScreen.kt` | player UI and logic |
-| `ui/PlayerRules.kt` | the player's decisions as pure functions (where a skip may land, what credits offer, the countdown, the end of the file, hold-to-seek, `finished`, error texts); unit tested |
+| `ui/PlayerRules.kt` | the player's decisions as pure functions (where a skip may land, what credits offer, the countdown, the end of the file, hold-to-seek, `finished`, error texts, and `requestFailure`: the one place that tells a server that did not answer from one that refused); unit tested |
+| `ui/PlaybackReports.kt` | playback reports to the server: the newest of each title it did not answer to is kept and sent when it answers again; tested against a pretend server |
 | `ui/DirectStream.kt` | pure helpers of the direct stream (embedded subtitle choice, which subtitle stream a player track is, stream offsets, decision key, multichannel-PCM test); unit tested |
 | `ui/PlayEngine.kt` | builds every player and preloads the stream a title page's Play would start (one `DefaultPreloadManager` shared with the player); direct-play MediaItem and track-choice helpers; the data source factories |
 | `ui/Components.kt` | Backdrop, TrailerVideo, cards, AppTile, TopBar, Clock |

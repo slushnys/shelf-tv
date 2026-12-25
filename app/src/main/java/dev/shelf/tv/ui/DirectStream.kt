@@ -150,16 +150,22 @@ internal fun isRetryableNetworkError(errorCode: Int, httpStatus: Int?): Boolean 
 
 /** What follows a direct stream session whose start.mkv the server answered with an HTTP error. */
 internal enum class StartFailureStep {
+    /** The same again in a moment: a server in trouble (5xx, 429) has not refused the title. */
+    RETRY,
     /** A new session with a fresh decision, once the failed one is stopped (a 4xx the first time). */
     FRESH_SESSION,
     /** Direct play again at the same position, with the best audio track the TV plays as it is (a 4xx twice). */
     DIRECT_PLAY,
-    /** The step the title was already on: the stereo downmix or the HLS transcode (not a 4xx, or no track to fall back to). */
+    /** The step the title was already on: the stereo downmix or the HLS transcode (trouble that lasts through every try, or no track to fall back to). */
     SERVER_FALLBACK,
 }
 
-/** The step after a start failure with [httpStatus]; [freshTried]: the fresh session was already tried; [canDirectPlay]: a playable audio track exists. */
-internal fun startFailureStep(httpStatus: Int, freshTried: Boolean, canDirectPlay: Boolean): StartFailureStep = when {
+/**
+ * The step after a start failure with [httpStatus]; [freshTried]: the fresh session was already tried; [canDirectPlay]: a
+ * playable audio track exists; [triesLeft]: the network retries are not used up.
+ */
+internal fun startFailureStep(httpStatus: Int, freshTried: Boolean, canDirectPlay: Boolean, triesLeft: Boolean): StartFailureStep = when {
+    isNoAnswerStatus(httpStatus) && triesLeft -> StartFailureStep.RETRY
     !isRefusalStatus(httpStatus) -> StartFailureStep.SERVER_FALLBACK
     !freshTried -> StartFailureStep.FRESH_SESSION
     canDirectPlay -> StartFailureStep.DIRECT_PLAY
@@ -177,6 +183,20 @@ internal fun bestPlayableAudio(part: PlexPart?, playable: Set<Long>?, like: Plex
     return part?.streams.orEmpty()
         .filter { s -> s.streamType == 2 && s.id in playable && (lang == null || normLanguage(s.languageCode) == lang) }
         .maxWithOrNull(compareBy<PlexStream>({ s -> s.channels ?: 0 }, { s -> s.selected }))
+}
+
+/** The audio and subtitle stream ids to save on the server's part after a pick in the panel; null: nothing. */
+internal data class StreamsToSave(val audio: Long?, val subtitle: Long?)
+
+/**
+ * What a pick of track type [picked] saves on the server: that type's stream alone. The other one is what the player happens
+ * to play, never a choice; and while the server converts, the audio on the player ([audio]) is its own conversion, whose
+ * format says nothing of which track of the file it came from. [subtitle]: 0 for subtitles off.
+ */
+internal fun streamsToSave(picked: Int, converting: Boolean, audio: Long?, subtitle: Long?): StreamsToSave? = when (picked) {
+    C.TRACK_TYPE_AUDIO -> audio?.takeIf { !converting }?.let { a -> StreamsToSave(a, null) }
+    C.TRACK_TYPE_TEXT -> subtitle?.let { x -> StreamsToSave(null, x) }
+    else -> null
 }
 
 // ---------- what plays, and who sends it (the badges, the panel, the stats line) ----------

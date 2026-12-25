@@ -2,6 +2,7 @@
 
 package dev.shelf.tv.ui
 
+import androidx.compose.ui.input.key.Key
 import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.SeekParameters
 import dev.shelf.tv.plex.PlexHttpException
@@ -102,15 +103,53 @@ private const val EPISODES_UNASKED = 3
 
 internal fun asksStillWatching(autoSwitches: Int): Boolean = autoSwitches >= EPISODES_UNASKED
 
-/** What the end of the file does. */
-internal enum class EndStep { STAY, LEAVE, ASK, NEXT }
+/**
+ * What a lookup at the server has brought: [Known] is its answer (null: there is none), [Failed] that it could not be asked.
+ * The two are never the same: a next episode that could not be looked up is not a last episode.
+ */
+internal sealed interface Found<out T> {
+    data object Asking : Found<Nothing>
+    data object Failed : Found<Nothing>
+    data class Known<T>(val value: T?) : Found<T>
+}
 
-/** Paused: nothing. No next episode: out. Else the next one, unless nobody seems to be watching ([asksStillWatching]). */
-internal fun endStep(wantsPlay: Boolean, hasNext: Boolean, autoSwitches: Int): EndStep = when {
+/** The answer of [ask]; a refusal ("no such season") is an answer too: there is none. */
+internal suspend fun <T> found(ask: suspend () -> T?): Found<T> = try {
+    Found.Known(ask())
+} catch (e: Exception) {
+    when (requestFailure(e)) {
+        RequestFailure.CANCELLED -> throw e
+        RequestFailure.NO_ANSWER -> Found.Failed
+        RequestFailure.REFUSED -> Found.Known(null)
+    }
+}
+
+/** What the end of the file does. */
+internal enum class EndStep { STAY, LEAVE, LOOK_UP, ASK, NEXT }
+
+/**
+ * Paused: nothing. The next episode not known: it is looked up first. None: out. Else the next one, unless nobody seems to be
+ * watching ([asksStillWatching]).
+ */
+internal fun endStep(wantsPlay: Boolean, next: Found<*>, autoSwitches: Int): EndStep = when {
     !wantsPlay -> EndStep.STAY
-    !hasNext -> EndStep.LEAVE
+    next !is Found.Known -> EndStep.LOOK_UP
+    next.value == null -> EndStep.LEAVE
     asksStillWatching(autoSwitches) -> EndStep.ASK
     else -> EndStep.NEXT
+}
+
+// ---------------------------------------------------------------- the start
+
+/** Where a title starts: "from the beginning" is asked for once, for the [first] start; its saved position counts ever after (Next, then Previous). */
+internal fun startPosition(fromStart: Boolean, first: Boolean, savedMs: Long?): Long = if (fromStart && first) 0L else savedMs ?: 0L
+
+/** Whether a title still loading will wait paused after media key [key] ([was] before it). */
+internal fun startPausedAfter(key: Key, was: Boolean): Boolean = when (key) {
+    Key.MediaPause -> true
+    Key.MediaPlay -> false
+    Key.MediaPlayPause -> !was
+    else -> was
 }
 
 // ---------------------------------------------------------------- keys
@@ -156,6 +195,36 @@ internal fun steadyEnd(shownMs: Long, nowEndsMs: Long): Long = if (abs(nowEndsMs
 
 // ---------------------------------------------------------------- failures
 
+/** What a request that threw means. */
+internal enum class RequestFailure {
+    /** Its caller is gone: nothing. */
+    CANCELLED,
+    /** The server was not reached, or could not answer now (5xx, 408, 429): nothing is decided, it is asked again. */
+    NO_ANSWER,
+    /** The server answered, and the answer is no (or nothing Shelf can read): asking again brings the same. */
+    REFUSED,
+}
+
+/** An HTTP status that is no answer to the question: the server is in trouble, or wants to be asked later. */
+internal fun isNoAnswerStatus(status: Int): Boolean = status >= 500 || status == 408 || status == 429
+
+/** The one place that tells a failure of the network or the server from its refusal: only a refusal may change how a title plays. */
+internal fun requestFailure(e: Throwable): RequestFailure = when {
+    e is kotlinx.coroutines.CancellationException -> RequestFailure.CANCELLED
+    e is PlexHttpException -> if (isNoAnswerStatus(e.code)) RequestFailure.NO_ANSWER else RequestFailure.REFUSED
+    e is java.io.IOException -> RequestFailure.NO_ANSWER
+    else -> RequestFailure.REFUSED
+}
+
+/** How often a stream is asked for again before the error shows. */
+internal const val NET_TRIES = 4
+
+/**
+ * The server answers again: whether what failed is tried again without a key. Once ([tried]), only what failed for want of an
+ * answer, and only for a film meant to play, on screen.
+ */
+internal fun triesByItself(offline: Boolean, wantsPlay: Boolean, onScreen: Boolean, tried: Boolean): Boolean = offline && wantsPlay && onScreen && !tried
+
 private const val AGAIN = "Press OK to try again."
 
 /** What the screen says about playback that broke off: what the server answered ([status]), or that it was not reached. No error codes (the log has them). */
@@ -174,6 +243,9 @@ internal fun loadFailureText(e: Throwable?): String = when (e) {
     is java.io.IOException -> "Can't reach the server. $AGAIN"
     else -> "Couldn't load this title. $AGAIN"
 }
+
+/** The end of an episode whose next one could not be looked up. */
+internal const val NEXT_UNKNOWN_TEXT = "Can't reach the server to find the next episode. $AGAIN"
 
 private fun statusText(status: Int): String = when {
     status == 404 || status == 410 -> "The server can't find this title. $AGAIN"
