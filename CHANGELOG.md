@@ -19,7 +19,15 @@ Verification levels used below:
   - Sign In to Plex Again (Settings, Watchlist; there only while plex.tv refuses the sign-in): read, never walked, it needs a real account.
   - fluency of the Watchlist row with 20-30 titles.
 - **Watchlist, known limits:** a Plex library matched by legacy agents (no `plex://` guids) is not recognised as holding a title, so Download is offered (Seerr then answers that it is there); a requested show asks for no further season until Seerr has finished the first; a Jellyfin library's titles cannot be added from their menu (no Plex id), only through Search or the phone.
-- **Home with the server away and nothing saved:** the line that says so is scrolled out of view by the first focus on Apps (1.7.0 too).
+- **1.9.0, still to check on the TV** (`adb logcat -s ShelfPlayer`, `-s Shelf`):
+  - with the remote: hold Right and Left through a film and an episode (speed, stopping near a target; revert `scrubSpeed` if it feels wrong); the tab bar's 0.9 s rest before a tab opens; two Backs to leave two screens (0.3 s apart or more).
+  - with sound: a start, a seek, pause and resume, an episode switch (nothing of the tunneled start changed on purpose, but none of it ran with sound).
+  - a title with markers: Skip Intro (`seek skip key=... to=...ms`, the pill does not return), Skip Credits to a scene after them, the countdown that holds while paused; "Still watching?" after 3 episodes by themselves (`still watching? key=...`).
+  - a subtitle picked ("English (Full)") comes back on resume and on the next episode (`start subtitle stream=... saved pick selected here`).
+  - the server switched off: "Up Next - Plex is not answering. Showing what was here at ..." after 5 s, gone by itself; a grid and a title page that load again; a TrueHD title through a wake with late Wi-Fi (`direct stream decision not answered ... asked again`, no "Converted by Plex"); `report sent late`.
+  - Sign Out asks first (on the real account: press Cancel).
+- **Left from the 1.9.0 review:** two libraries of one kind (two movie libraries) are shown one after the other in a grid, so its A-Z order is false across them; owed playback reports live in memory only (lost if Shelf is killed before the server answers); a server that answers Home but keeps failing one part makes Home ask every minute while in use.
+- **Proposed, not built (2026-12-25):** the full description of a title (the summary is cut after 3-4 lines and cannot be opened); cast and related titles under a title page; chapters; a subtitle delay and an audio delay in the player; a media session (voice "pause", a phone's remote); a letter jump and an Unwatched filter in the grids; a muted background trailer with baked-in black bars shows a hard edge behind the tab bar; following Plex's relay back to the local address; "↑ Audio & Subtitles" is shown with the controls up, where Up first hides them (one press more than the hint says).
 - **1.7.0, first on the TV:** install the released build and check the crash log; a real Jellyfin sign-in (Media Server → "Jellyfin: Enter the server's address"; picking the server found uses the saved sign-in while it works); a Plex film and its TrueHD track (E-AC3 7.1, badge "Audio converted by Plex, E-AC3 7.1"); hold a seek through a long Jellyfin title (thumbnails, no crash).
 - **A Jellyfin server that moves to another address is not followed:** Shelf shows "Could not reach Jellyfin" until the server is picked again in Settings → Media Server, which asks for a new sign-in there.
 - **Jellyfin under a base path** (a reverse proxy, `https://host/jellyfin`): `readsInParallel` and `isDirectStreamPath` match only `/Videos/…` at the root, so direct play reads over one connection and a refused direct stream is not recognised as a refusal. Found by reading, not tried.
@@ -113,6 +121,76 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.9.0] - 2026-12-25
+
+A review of the whole experience: three cold readings of the code (player, screens, state), measurements and a walk on the TV, then a cold review of the merged result on the emulator. What they proved is fixed here. Nothing new is asked of the servers; no setting was added.
+
+### Fixed: focus and screens
+- **Show page: Right to a season not opened yet, then Down at once, left nothing focused**; every arrow key was dead and only Back worked (reproduced on the TV). A list that changes under the focus now hands it on (`KeepFocus`, `focusAfterChange`): seasons, a page's buttons, every Home row, the grids, search results.
+- **Show page: after the episodes the title stayed cut off at the top** (reproduced on the TV). Focus on the buttons brings the header back into view; a scrolled page that is left takes its title with it.
+- Down into a season's episodes lands on the episode Play names, not on the card under the pill; a page opened anew starts on Play, on the season with the next episode (found on the TV: it entered the season visited last time).
+- **A pass along the tab bar to Search or Settings no longer opens Movies and TV Shows on the way**: a tab opens after 0.9 s on its pill, or at once on OK or Down. Back from Settings returns to the tab the pass began from.
+- **Back goes to the top first** on a Home or a grid that is scrolled down; the next Back does what Back did.
+- After Mark as Watched the focus no longer jumps to the row's first tile a second later (`refocusAfterRefresh` is gone): it moves only when its tile has left, then to the neighbour. A title watched to its end hands the focus to the first Up Next card, where the show's next episode comes.
+- A title page's Play is there from the first frame (a show's had no button until its data came, and keys went to the hidden Home); the second half of a double OK on a poster no longer starts the film.
+- **Marking a whole show or season asks first** ("Mark all 72 episodes as watched?", Cancel first), from the page and the hold-OK menu.
+- The title's logo is there in a page's first frame when Home already showed it (the text title flashed over it); its fade no longer recomposes per frame.
+- New titles at the front of Up Next or Recently Added no longer arrive off the left edge of a row that rests at its start.
+- Search: the keyboard's Search key hides the keyboard and lands on the first result.
+- An app tile's move mode ends when the tile loses the focus (HOME left it wiggling).
+
+### Fixed: player
+- **Skip Intro could land before the intro's end and loop**; the step back after a long pause could land ahead. A skip takes a keyframe from 1 s before to 4 s after its target, else the exact place; its pill does not return. `SeekMode` in `ui/PlayerRules.kt`.
+- **The Next Episode countdown ran on while paused or in standby** and started the next episode. It counts only while the film plays on screen. Nothing starts from a paused player, on a wake, or after a fallback (they forced play).
+- **Credits**: every credits marker is used, with its end. Skip Credits goes to the marker's end when film follows it (a scene after the credits was skipped). The countdown runs only in final credits with nothing after them. **An episode without a credits marker is no longer cut about 20 s before its end**: "Next Episode" is offered in its last 30 s and the switch comes at the end of the file. After Back on the pill the end still goes to the next episode.
+- **Pause means pause while loading**: OK and Play/Pause went by "is it moving now" and started a buffering film instead of pausing it. A held OK counts once.
+- Keys pressed while the player leaves do nothing (OK restarted the sound under Home's fade).
+- **The subtitle track picked comes back**, not just its language (`SubtitlePick` beside `AudioPick`); the saved audio pick no longer trusts a stream id alone (on Jellyfin the id is the place in the file).
+- A title left in its final credits is not brought to the front of Up Next for a second; on Jellyfin it is marked watched, so the show's next episode comes.
+- Errors: a message of a failed load no longer stays over the next episode; OK tries a failed load again; direct play tells a refused file (401, 403, 404) at once instead of "Can't reach the server" after half a minute (`ParallelHttpDataSource` now throws the status); no error-code names on screen.
+- An episode switch keeps the next episode's prefetched metadata (`reportStopped` cleared all of it first).
+- **Hold-to-seek is driven by time, not by key repeats**: it starts at 60 s of film a second and reaches max(120, length / 20) after 3 s; it stops 30 s before the end. It was 200 to 2400 s a second: a 2-hour film in about 4 s. A tap stays 10 s. To be judged with the remote: `scrubSpeed`.
+- Sidecar subtitles are listed while the server converts the sound.
+
+### Added
+- **"Ends at 02:26"** beside the remaining time.
+- **"Still watching?"** after 3 episodes that started by themselves with no key pressed: the film waits at its end; OK goes on, Back leaves.
+- **Home says when the server does not answer**, after 5 s: "Up Next - Plex is not answering. Showing what was here at 21:40." Settings, Account says the same. "Nothing in progress" only once Home was really read.
+
+### Fixed: state
+- **One failed library read removed its Home row and saved the loss** for the next start. A part that fails keeps what was shown, such a reading is not saved and is asked for again (`ui/HomeRules.kt`). Jellyfin's Next Up and Plex's hub the same.
+- **A grid or a title page that failed to load loads again by itself** when the server answers (it stayed on its error until the tab was left); a library of which only the first pages came says "The rest did not load" instead of passing for the whole.
+- After any failed refresh Home is asked for again (4 s, 8 s ... a minute), only while Shelf is in use; a 503 or 401 was never retried. Wi-Fi coming up between two tries is used at once, at the saved address first.
+- "None" (no logo, no score, no trailer) is asked again after a day; a failed lookup is not kept as "none". Trailer addresses are dropped with the server they belong to.
+- Another Plex server standing in: the rows and caches of the first are cleared, and its Home is never saved as the own server's.
+- Plex's live updates: one refresh when the socket opens again, a deletion counts, a running refresh is no longer cancelled by each event.
+- App pins survive an app that is updating or an input that is not listed at that moment; the pinned apps are on screen at a cold start before the other packages are read.
+- **Screensaver**: clock and title move at every slide and are dimmer (they stood on the same pixels of an OLED for hours); a picture that fails to load no longer cuts the screen to black.
+- The spotlight of a grid title is no longer replaced by an Up Next title at every refresh.
+
+### Fixed after the cold review of the merged result
+- **A film whose sound the server converts (TrueHD) fell to a full re-encode for its whole length** when the decision request got no answer once (a wake with the network 3 s late, a seek during an outage). No answer (IOException, timeout, 5xx, 408, 429) is asked again and ends in an error with OK; only a real refusal starts a fallback (`requestFailure`). An audio or subtitle choice that did not reach Plex is sent again.
+- **The last position was sent once and lost if that failed**; a seek while paused was never reported. The newest report of a title that got no answer is kept and sent when the server answers again (`ui/PlaybackReports.kt`; in memory only), and Play in between starts from it.
+- One failed season read at an episode's start meant no Next Episode until its end, and the player then left for Home. "Failed" is kept apart from "none" and asked again (server back, Next, Down, the last stretch, the end of the file).
+- Picking a subtitle while the server converts the sound could select another audio track of that language on Plex (a commentary), for other Plex apps too: a pick now saves only its own kind.
+- A player error stayed when the server was back, and over a film that a seek had started again. Every start of a stream ends it, one try comes by itself when the server answers, and the text stands on a dark plate.
+- Pause pressed while the first title loads is honoured. "Play from Beginning", then Next, then Previous no longer starts the first episode at zero again.
+- **A quick double Back lost the place** (my "Back goes to the top first" made it): on the place come back to, a second Back within 0.7 s does nothing; with a further screen to close only a bounce under 0.3 s is dropped.
+- **A quick double OK on "Choose Apps" removed an app**; on "Connect Plex" it pressed "Skip for Now". Every screen opened or closed by a press ignores the second half (`strayOk`).
+- **With nothing in Up Next, what Home says was scrolled out of sight** (server away, signed out, "Could not reach Plex" with its Retry): the line stays in view and its button has the focus. This closes the open item "Home with the server away and nothing saved".
+- Search keeps its results when a repeat of the same words fails, and asks again when the server is back or on the Search key.
+- A show page says "Plex did not answer" when that is why a season is empty or Play has nothing.
+- **Sign Out asks first** (Cancel first), for both servers.
+- Down from the Movies or TV Shows pill lands on the active sort, not on another one.
+
+### Verification
+- Built (R8), lint without errors, 308 unit tests (the new rules as pure functions: `PlayerRules`, `PlaybackReports`, `HomeRules`, `FocusRules`, `SubtitlePick`, `AppPins`; some against a pretended server on 127.0.0.1).
+- On the Android TV emulator against pretended Plex servers, by the engineers (before and after each focus fix) and by a cold review of the merged result (its 14 proved faults: 13 fixed above and repeated there by the engineer, or unit tested; see Open items for the one left).
+- **On the TV (installed, release build 1.9.0, 2026-12-25, silent: `debug.shelf.noaudio=1`), crash log empty:** cold start `Displayed +817ms` with the apps in the first frame; Dune from Up Next: `start kind=play ... ready=384 preload=hit:home`, pause, taps forward and back, "Ends at", standby and wake (paused at the same place), a seek while paused saved, keys during the exit do nothing; Rick and Morty S5E9 (no markers on this server): "Next Episode" with no countdown in the last 30 s, a paused end starts nothing, left at 94 percent: Home comes back on the next episode's card, first and focused; show page: Down lands on the next episode, Up brings the title back, Right then Down at once keeps the focus, opened again it enters the season with the next episode; the tab bar pass to Settings and Back; Back to the top; a double Back from a page keeps the tile; a double OK on Choose Apps unpins nothing; the screensaver's texts move between slides.
+- User data after the tests: S5E9 was marked unwatched again from its menu (Up Next is in its first order); Dune's saved position is 2 s earlier than before.
+- **Not on the TV:** anything with sound (tunneling, passthrough, the sound gate); hold-to-seek with the real remote; Skip Intro and a credits countdown (no title with markers was at hand); "Still watching?"; the subtitle pick coming back; the server away, late Wi-Fi, a 503, a late report; Sign Out's question (never pressed on the real account); Jellyfin at run time; Search.
+- Commits f997db3 to the release commit, on top of 1.8.0.
 
 ## [1.8.0] - 2026-12-24
 
