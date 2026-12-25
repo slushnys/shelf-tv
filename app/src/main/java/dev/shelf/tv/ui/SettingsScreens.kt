@@ -377,9 +377,7 @@ fun SettingsScreen(vm: ShelfViewModel) {
                             ) { vm.retry() }
                         }
                         item {
-                            SettingRow("Sign Out", login?.url?.substringAfter("://"), Modifier.remembersFocus("jfsignout", mem)) {
-                                mem.pending = FocusMemory.DEFAULT; vm.signOut()
-                            }
+                            SettingRow("Sign Out", login?.url?.substringAfter("://"), Modifier.remembersFocus("jfsignout", mem)) { vm.askSignOut("jfsignout", "jfconnect") }
                         }
                     }
                     else -> item {
@@ -411,8 +409,8 @@ fun SettingsScreen(vm: ShelfViewModel) {
                         ) { vm.selectServer(s); vm.back() }
                     }
                     item {
-                        // The rows above go away with the account: the screen's default row (Connect Plex) takes the focus they leave.
-                        SettingRow("Sign Out", null, Modifier.remembersFocus("signout", mem)) { mem.pending = FocusMemory.DEFAULT; vm.signOut() }
+                        // The rows above go away with the account: Connect Plex takes the focus they leave.
+                        SettingRow("Sign Out", null, Modifier.remembersFocus("signout", mem)) { vm.askSignOut("signout", "connect") }
                     }
                 }
                 else -> item {

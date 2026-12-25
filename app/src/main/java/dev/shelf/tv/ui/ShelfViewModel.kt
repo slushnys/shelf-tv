@@ -1130,6 +1130,19 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (screen == Screen.Login || screen == Screen.ServerPick) back()
     }
 
+    /** Sign Out on Settings' row [tile] asks first: what goes with it needs a phone to come back. Then the row [after] takes the focus. */
+    fun askSignOut(tile: String, after: String) {
+        val jf = prefs.activeBackend == ServerKind.JELLYFIN
+        openChoices(
+            PlexItem(ratingKey = "sign-out", title = if (jf) "Sign Out of Jellyfin" else "Sign Out of Plex"),
+            listOf(
+                MenuAction("Cancel") { menuFor = null },
+                MenuAction("Sign Out") { menuFor = null; focus.gone(focus.current, tile, after); signOut() },
+            ),
+            signOutQuestion(jf, downloads = watchlist.session != null),
+        )
+    }
+
     fun signOut() {
         connectJob?.cancel()
         if (prefs.activeBackend == ServerKind.JELLYFIN) {

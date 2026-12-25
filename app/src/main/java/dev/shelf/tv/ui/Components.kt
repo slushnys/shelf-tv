@@ -1125,6 +1125,11 @@ fun markAllQuestion(item: PlexItem, watched: Boolean): String {
     return "Mark $which as ${if (watched) "watched" else "unwatched"}?"
 }
 
+/** What is said before a sign-out: what goes from the TV, and what coming back takes. [downloads]: Seerr is signed in with the same account. */
+fun signOutQuestion(jellyfin: Boolean, downloads: Boolean): String =
+    if (jellyfin) "Home is emptied. Signing in again takes the Jellyfin app on a phone or computer, or your password."
+    else "Home and the Watchlist are emptied" + (if (downloads) ", and Downloads disconnected" else "") + ". Signing in again takes a phone or computer."
+
 fun formatMinutes(mins: Int): String = when {
     mins >= 60 && mins % 60 == 0 -> "${mins / 60} h"
     mins >= 60 -> "${mins / 60} h ${mins % 60} min"
