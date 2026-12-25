@@ -84,7 +84,7 @@ sealed interface PlexState {
 }
 
 /** What [query] found: in the library, and online beyond it. */
-class SearchResults(val query: String, val library: List<PlexItem>, val online: List<PlexItem>)
+class SearchResults(val query: String, val library: List<PlexItem>, val online: List<PlexItem>, /** Everything asked did answer. */ val whole: Boolean = true)
 
 /** The Jellyfin sign-in screen's steps. */
 sealed interface JellyfinSignIn {
