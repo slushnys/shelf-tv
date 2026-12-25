@@ -136,9 +136,14 @@ class FocusRulesTest {
     }
 
     @Test fun `the second half of a double Back does nothing`() {
-        for (after in listOf(0L, 100L, 300L, 450L)) assertTrue(strayBack(after))
-        assertFalse(strayBack(800))
-        assertFalse(strayBack(null)) // nothing was closed: Back in a grid, twice, goes up and then to Home
+        // On the place come back to (nothing more to close): the second Back would go to the top or to the Home tab.
+        for (after in listOf(0L, 100L, 300L, 450L)) assertTrue(strayBack(after, closes = false))
+        assertFalse(strayBack(800, closes = false))
+        assertFalse(strayBack(null, closes = false)) // nothing was closed: Back in a grid, twice, goes up and then to Home
+        // With a further screen to close: only a bounce is dropped, two Backs to leave two screens count.
+        for (after in listOf(0L, 100L, 250L)) assertTrue(strayBack(after, closes = true))
+        for (after in listOf(300L, 450L, 800L)) assertFalse(strayBack(after, closes = true))
+        assertFalse(strayBack(null, closes = true))
     }
 
     @Test fun `every closing starts the wait, an opening ends it`() {

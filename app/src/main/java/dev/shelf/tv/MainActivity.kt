@@ -278,7 +278,7 @@ private fun Root(vm: ShelfViewModel) {
         val now = SystemClock.uptimeMillis()
         arrival.at(vm.stack.size, vm.screen, now) // a screen that went since the last frame
         when {
-            strayBack(arrival.sinceLeft(now)) -> Unit
+            strayBack(arrival.sinceLeft(now), closes = vm.menuFor != null || vm.screen == Screen.Trailer || vm.stack.size > 1) -> Unit
             vm.menuFor != null -> { vm.menuFor = null; arrival.left(now) }
             vm.screen == Screen.Trailer -> { vm.closeTrailer(); arrival.at(vm.stack.size, vm.screen, now); arrival.left(now) }
             vm.back() -> arrival.at(vm.stack.size, vm.screen, now)

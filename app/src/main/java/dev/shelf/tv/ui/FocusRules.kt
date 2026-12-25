@@ -72,11 +72,17 @@ fun tabOfTile(key: String?): Int? = key?.takeIf { it.startsWith("tab") }?.drop(3
 /** Back goes to the top of the list first: when the person is [below] its top row and not on the tile it would land on ([landing]). */
 fun backGoesUp(place: String?, landing: String?, below: Boolean): Boolean = below && place != null && landing != null && place != landing
 
+/** Two Backs this close are one press that bounced; further apart they can be meant, to leave two screens. */
+const val BACK_BOUNCE_MS = 300L
+
 /**
  * A Back that counts for nothing: the second half of a quick double one, [sinceLeftMs] after what closed a screen, a menu or a
- * question (null: nothing was closed). It was meant for what is gone, not for the place the person comes back to.
+ * question (null: nothing was closed). One that would close a further screen ([closes]) is only a bounce within
+ * [BACK_BOUNCE_MS]: two Backs to leave two screens are a habit. One that would move the place the person has just come back
+ * to (to the top of the list, to the Home tab) waits as long as a double OK does: it was meant for what is gone.
  */
-fun strayBack(sinceLeftMs: Long?): Boolean = sinceLeftMs != null && sinceLeftMs < DOUBLE_PRESS_MS
+fun strayBack(sinceLeftMs: Long?, closes: Boolean): Boolean =
+    sinceLeftMs != null && sinceLeftMs < (if (closes) BACK_BOUNCE_MS else DOUBLE_PRESS_MS)
 
 // ---------------------------------------------------------------- where Home lands
 
