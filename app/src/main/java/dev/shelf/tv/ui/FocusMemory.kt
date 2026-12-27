@@ -75,20 +75,37 @@ class FocusMemory {
     fun focused(key: String) {
         last[current] = key
         moved.remove("$current|$key")
+        left.remove(current)
     }
 
     /** The tile [screen] lands on the next time it is entered. */
-    fun remember(screen: String, key: String) { last[screen] = key }
+    fun remember(screen: String, key: String) { last[screen] = key; left.remove(screen) }
 
     /** [screen] opens on its default tile the next time, not on the one it was left on. */
-    fun forget(screen: String) { last.remove(screen) }
+    fun forget(screen: String) { last.remove(screen); left.remove(screen) }
 
     /** Tiles that left their screen, and which took their place (an overlay that closes later still names the old one). */
     private val moved = HashMap<String, String>()
 
+    /** Per screen the tile the person was on when it left: a neighbour only holds its place until the focus comes to one. */
+    private val left = HashMap<String, String>()
+
     fun gone(screen: String, key: String, successor: String) {
         moved["$screen|$key"] = successor
-        if (last[screen] == key) last[screen] = successor
+        if (last[screen] != key) return
+        last[screen] = successor
+        left.putIfAbsent(screen, key)
+    }
+
+    /**
+     * The tiles of [screen] changed. One that left while another screen lay over it (removed from the Watchlist on its own page)
+     * and [isThere] again is the person's place as before: they come back to where they went from, not to the neighbour.
+     */
+    fun returned(screen: String, isThere: (String) -> Boolean) {
+        if (screen == current) return // the focus is on the neighbour, or on its way there: it stays
+        val key = left[screen]?.takeIf(isThere) ?: return
+        moved.remove("$screen|$key")
+        remember(screen, key)
     }
 
     /** [key] of the current screen, or what took its place (which may have left in its turn). */
@@ -218,7 +235,9 @@ fun FocusFallback(memory: FocusMemory) {
  * default tile; one that takes over counts as landed on by itself ([FocusMemory.untouched]), not as the person's choice.
  */
 @Composable
-fun KeepFocus(vm: ShelfViewModel, rows: List<FocusRow>, landing: String? = null, finished: () -> String? = { null }) {
+fun KeepFocus(
+    vm: ShelfViewModel, rows: List<FocusRow>, landing: String? = null, finished: () -> String? = { null }, watching: () -> String? = { null },
+) {
     val mem = vm.focus
     val screen = LocalFocusScope.current
     val before = remember { arrayOf(rows) }
@@ -227,8 +246,9 @@ fun KeepFocus(vm: ShelfViewModel, rows: List<FocusRow>, landing: String? = null,
     val was = before[0]
     if (was != rows) {
         before[0] = rows
+        mem.returned(screen) { key -> rows.any { key in it.keys } }
         val place = mem.place(screen)
-        val next = place?.let { focusAfterChange(was, it, rows, finished()) }
+        val next = place?.let { focusAfterChange(was, it, rows, finished(), watching()) }
         if (place != null && next != null) {
             mem.gone(screen, place, next)
             moveTo[0] = next

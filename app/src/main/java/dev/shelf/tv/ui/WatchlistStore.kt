@@ -318,7 +318,6 @@ class WatchlistStore(
     private var matchAgain = false
 
     fun heldItem(key: String): PlexItem? = held[key]?.item
-    val heldItems: List<PlexItem> get() = held.values.mapNotNull { it.item }
 
     /** The list's title a library item is, if it is on the list. */
     fun listedAs(item: PlexItem): PlexItem? {
@@ -470,18 +469,6 @@ class WatchlistStore(
         null
     }
 
-    private fun words(e: Throwable, base: String, signingIn: Boolean = false): String {
-        val at = "Seerr at ${hostOf(base)}"
-        return when {
-            e is SeerrException && e.words?.contains("Plex login is disabled", ignoreCase = true) == true -> "$at does not allow signing in with Plex."
-            e is SeerrException && signingIn && e.code == 403 -> "$at does not let this Plex account sign in."
-            e is SeerrException && e.words != null -> "$at: ${e.words}"
-            e is SeerrException -> "$at answered HTTP ${e.code}."
-            e is kotlinx.serialization.SerializationException || e is IllegalArgumentException -> "$at sent an answer Shelf cannot read."
-            else -> "$at did not answer."
-        }
-    }
-
     private suspend fun signIn(base: String, token: String): SeerrSession =
         seerr.signIn(base, token).also { session = it; prefs.seerrSession = it; infoAt = null; autoAt = null }
 
@@ -503,7 +490,7 @@ class WatchlistStore(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "seerr sign-in: ${safeError(e)}")
-            seerrError = words(e, base, signingIn = true)
+            seerrError = seerrFailure(hostOf(base), e, signingIn = true)
             false
         } finally {
             connecting = false
@@ -609,7 +596,8 @@ class WatchlistStore(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                say(words(e, base))
+                Log.w(TAG, "seerr settings: ${safeError(e)}")
+                say(seerrFailure(hostOf(base), e))
             }
         }
     }
@@ -841,7 +829,7 @@ class WatchlistStore(
                 202 -> {
                     readSeerr(t.isShow, tmdb)
                     if (seerrState(media[mediaKey]?.info, moreSeasons = false) == DownloadState.CanAsk) {
-                        fail(key, t.title, answer.message ?: "Seerr had nothing left to request.")
+                        fail(key, t.title, seerrWords(answer.message) ?: "Seerr had nothing left to request.")
                     }
                 }
                 // Asked for before (409) or made now: it is on its way. Seerr's next answer refines it.
@@ -851,7 +839,7 @@ class WatchlistStore(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "seerr request $type tmdb=$tmdb: ${safeError(e)}")
-            fail(key, t.title, words(e, base, signingIn))
+            fail(key, t.title, seerrFailure(hostOf(base), e, signingIn))
         }
     }
 
@@ -867,7 +855,7 @@ class WatchlistStore(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "seerr title tmdb=$tmdb: ${safeError(e)}")
-            readFailed[key] = session?.base?.let { words(e, it) } ?: "Seerr did not answer."
+            readFailed[key] = session?.base?.let { seerrFailure(hostOf(it), e) } ?: "Seerr did not answer."
         }
     }
 
@@ -895,7 +883,7 @@ class WatchlistStore(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "seerr seasons tmdb=$tmdb: ${safeError(e)}")
-            fail(key, t.title, words(e, base, signingIn))
+            fail(key, t.title, seerrFailure(hostOf(base), e, signingIn))
             null
         }
     }

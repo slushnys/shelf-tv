@@ -32,6 +32,23 @@ class FocusRulesTest {
         assertEquals("app1", focusAfterChange(home(listOf("e5")), "e5", home(emptyList()), finished = "e5")) // a film, the only card
     }
 
+    @Test fun `after an episode ran into the next one the show's new card has the focus, wherever it comes in`() {
+        fun cw(vararg cards: Pair<String, String?>) =
+            listOf(FocusRow("cw", cards.map { it.first }, shows = cards.mapNotNull { (k, s) -> s?.let { k to it } }.toMap()), row("apps", "app1"))
+        val before = cw("a" to "A", "b1" to "B", "c1" to "C", "film" to null)
+        val after = cw("b2" to "B", "a" to "A", "c1" to "C", "film" to null)
+        assertEquals("b2", focusAfterChange(before, "b1", after, watching = "B"))
+        assertEquals("b2", focusAfterChange(before, "b1", after, finished = "b1", watching = "B"))
+        assertEquals("b2", focusAfterChange(before, "b1", cw("a" to "A", "c1" to "C", "b2" to "B"), finished = "b1", watching = "B")) // not only in front
+        assertEquals("c1", focusAfterChange(before, "b1", after)) // marked from the menu: the person stays where they are
+        assertEquals("film", focusAfterChange(before, "c1", cw("b2" to "B", "a" to "A", "film" to null), watching = "B")) // another show's card
+        assertNull(focusAfterChange(before, "a", after, watching = "B")) // the person is on another card
+        // The show's last episode: nothing follows it, the row's rules for a card that left hold.
+        val over = cw("a" to "A", "c1" to "C", "film" to null)
+        assertEquals("a", focusAfterChange(before, "b1", over, finished = "b1", watching = "B"))
+        assertEquals("c1", focusAfterChange(before, "b1", over, watching = "B"))
+    }
+
     @Test fun `the only card of a row hands it to the row below`() {
         assertEquals("app1", focusAfterChange(home(listOf("a")), "a", home(emptyList())))
     }

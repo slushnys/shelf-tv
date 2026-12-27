@@ -9,6 +9,7 @@ import dev.shelf.tv.server.UpNext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
@@ -81,11 +82,53 @@ class HomeRulesTest {
         assertTrue(savesHome(whole, jellyfin, "own")) // the Plex choice says nothing about a Jellyfin server
     }
 
-    @Test fun theHeroStaysOnAGridTitle() {
-        val known = listOf(item("a"))
-        assertFalse(spotlightGone(homeTabOpen = false, known, "gridTitle"))
-        assertTrue(spotlightGone(homeTabOpen = true, known, "gridTitle"))
-        assertFalse(spotlightGone(homeTabOpen = true, known, "a"))
+    private fun film(key: String, at: Long? = null) = PlexItem(ratingKey = key, type = "movie", title = key, viewOffset = at)
+    private fun episode(key: String, show: String, at: Long? = null) =
+        PlexItem(ratingKey = key, type = "episode", title = key, grandparentRatingKey = show, viewOffset = at)
+
+    @Test fun theHeroShowsATitleOfHome() {
+        val titles = listOf("a", "b", "c").associateWith { film(it) }
+        fun hero(place: String?, before: String?) = homeHero(place, before, landing = film("first"), titles::get)?.ratingKey
+        assertEquals("b", hero(place = "b", before = "a"))
+        assertEquals("a", hero(place = "app1", before = "a")) // on an app, a pill, Search: the title they came from
+        assertEquals("first", hero(place = "wl-find", before = "gone")) // the last title of its row was removed
+        assertEquals("first", hero(place = "tab0", before = null))
+        assertEquals("first", hero(place = null, before = "a")) // HOME: on the way to the first tile
+        assertNull(homeHero("app1", null, null, titles::get)) // Home has no title at all
+    }
+
+    @Test fun theHeroIsReplacedOnlyWhereItIsNotHomes() {
+        val fuller = film("a").copy(summary = "read on its page")
+        assertSame(fuller, heroAfter(homeInFront = true, shown = fuller, wanted = film("a"))) // the same title: nothing loads again
+        assertEquals("a", heroAfter(homeInFront = true, shown = film("found"), wanted = film("a"))?.ratingKey)
+        assertEquals("grid", heroAfter(homeInFront = false, shown = film("grid"), wanted = film("a"))?.ratingKey) // the grid's own, or Search's
+        assertNull(heroAfter(homeInFront = true, shown = film("grid"), wanted = null))
+    }
+
+    @Test fun upNextAfterThePlayerIsWhatTheServerWillSend() {
+        val row = listOf(film("m", at = 5), episode("a1", "A"), episode("b1", "B", at = 90), film("n"))
+        fun after(item: PlexItem, many: Boolean = false, from: List<PlexItem> = row) =
+            upNextAfterPlaying(from, item, 40, many).map { it.ratingKey to it.viewOffset }
+        val rest = listOf("m" to 5L, "a1" to null, "n" to null)
+        assertEquals(listOf("b1" to 40L) + rest, after(episode("b1", "B"))) // the title itself
+        assertEquals(listOf("b2" to 40L) + rest, after(episode("b2", "B"))) // it ran into the next one, or into several
+        assertEquals(listOf("b7" to 40L) + rest, after(episode("b7", "B"))) // picked from the strip
+        assertEquals(row, upNextAfterPlaying(row, episode("z1", "Z"), 40, false)) // neither is in the row: the refresh brings it
+        assertEquals(row, upNextAfterPlaying(row, film("B"), 40, false))
+        // The refresh came first, or the answer is older than the player's end: the same row either way.
+        val once = upNextAfterPlaying(row, episode("b2", "B"), 40, false)
+        assertEquals(once, upNextAfterPlaying(once, episode("b2", "B"), 40, false))
+        // Jellyfin keeps the other episodes that are in progress, not one that had only been next.
+        assertEquals(listOf("b2" to 40L, "m" to 5L, "a1" to null, "b1" to 90L, "n" to null), after(episode("b2", "B"), many = true))
+        assertEquals(listOf("a2" to 40L, "m" to 5L, "b1" to 90L, "n" to null), after(episode("a2", "A"), many = true))
+    }
+
+    @Test fun theCardOfATitleIsItsOwnElseItsShows() {
+        val row = listOf(episode("b1", "B"), episode("b2", "B"), film("m"))
+        assertEquals("b2", upNextCard(row, episode("b2", "B"))?.ratingKey)
+        assertEquals("b1", upNextCard(row, episode("b9", "B"))?.ratingKey)
+        assertNull(upNextCard(row, film("x")))
+        assertNull(upNextCard(row, episode("x", "X")))
     }
 
     // ---------- asking again ----------
@@ -196,11 +239,11 @@ class HomeRulesTest {
     }
 
     @Test fun aPartOfALibraryIsNeverShownAsAllOfIt() {
-        assertEquals(GridNote(), gridNote(complete = true, partial = false, previous = true, error = "HTTP 500"))
-        assertEquals(GridNote(), gridNote(complete = false, partial = true, previous = false, error = null)) // the rest is on its way
-        assertTrue(gridNote(complete = false, partial = true, previous = true, error = "HTTP 500").under!!.startsWith("The rest did not load"))
-        assertTrue(gridNote(complete = false, partial = false, previous = true, error = "HTTP 500").beside!!.startsWith("This order did not load"))
-        assertEquals("Couldn't load library: HTTP 500", gridNote(complete = false, partial = false, previous = false, error = "HTTP 500").under)
-        assertEquals("Loading…", gridNote(complete = false, partial = false, previous = false, error = null).under)
+        assertEquals(GridNote(), gridNote(complete = true, partial = false, previous = true, failed = true))
+        assertEquals(GridNote(), gridNote(complete = false, partial = true, previous = false, failed = false)) // the rest is on its way
+        assertTrue(gridNote(complete = false, partial = true, previous = true, failed = true).under!!.startsWith("The rest did not load"))
+        assertTrue(gridNote(complete = false, partial = false, previous = true, failed = true).beside!!.startsWith("This order did not load"))
+        assertEquals("The library did not load. Shelf loads it when the server answers again.", gridNote(complete = false, partial = false, previous = false, failed = true).under)
+        assertEquals("Loading…", gridNote(complete = false, partial = false, previous = false, failed = false).under)
     }
 }

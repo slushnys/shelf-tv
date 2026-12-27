@@ -35,8 +35,14 @@ class SearchRulesTest {
         assertEquals(SpeechStep(null, line = NOTHING_HEARD), step(started, SpeechEvent.Final("  ")))
     }
 
-    @Test fun anErrorIsOneLineAndNoWords() {
-        fun line(error: Int, permitted: Boolean = true) = step(heard, SpeechEvent.Failed(error), permitted)
+    @Test fun wordsThatWereHeardAreSearchedWhateverEndsTheListening() {
+        for (error in 0..15) assertEquals("error $error", SpeechStep(null, search = "the mat"), step(heard, SpeechEvent.Failed(error)))
+        assertEquals(SpeechStep(null, search = "the mat"), step(heard, SpeechEvent.Failed(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS), permitted = false))
+        assertEquals(SpeechStep(null, line = NOTHING_HEARD), step(Listening(ready = true, heard = " "), SpeechEvent.Failed(SpeechRecognizer.ERROR_NO_MATCH)))
+    }
+
+    @Test fun anErrorBeforeAnyWordIsOneLine() {
+        fun line(error: Int, permitted: Boolean = true) = step(started, SpeechEvent.Failed(error), permitted)
             .also { assertNull(it.listening); assertNull(it.search) }.line
         assertEquals(NOTHING_HEARD, line(SpeechRecognizer.ERROR_NO_MATCH))
         assertEquals(NOTHING_HEARD, line(SpeechRecognizer.ERROR_SPEECH_TIMEOUT))

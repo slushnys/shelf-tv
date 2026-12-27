@@ -451,13 +451,36 @@ private fun KeepHomeFocus(vm: ShelfViewModel, asks: Boolean, landing: String) {
     val rows = remember(vm.continueWatching, asks, vm.pinned, listed, vm.recent) {
         buildList {
             // The line that stands in for an empty Up Next is the same row: its button hands the focus to the cards that arrive.
-            add(FocusRow("cw", vm.continueWatching.map { "cw" + it.ratingKey }.ifEmpty { if (asks) listOf(STATUS_BUTTON) else emptyList() }))
+            add(
+                FocusRow(
+                    "cw", vm.continueWatching.map { "cw" + it.ratingKey }.ifEmpty { if (asks) listOf(STATUS_BUTTON) else emptyList() },
+                    shows = vm.continueWatching.mapNotNull { e -> showOf(e)?.let { "cw" + e.ratingKey to it } }.toMap(),
+                ),
+            )
             add(FocusRow("apps", vm.pinned.map { "app" + it.packageName }, entry = vm.pinned.firstOrNull()?.let { "app" + it.packageName } ?: ADD_APP))
             if (listed != null) add(FocusRow("watchlist", listed.map { watchlistTile(it.ratingKey) }, entry = FIND_TILE))
             vm.recent.forEach { shelf -> add(FocusRow("recent" + shelf.section.key, shelf.items.map { "r" + shelf.section.key + it.ratingKey })) }
         }
     }
-    KeepFocus(vm, rows, landing) { vm.finishedUpNextTile()?.let { "cw" + it } }
+    KeepFocus(vm, rows, landing, finished = { vm.finishedUpNextTile()?.let { "cw" + it } }, watching = { vm.watchedShow })
+}
+
+/**
+ * The hero never shows a title that is not on Home: Back from Search or from another tab to a tile without a title (the
+ * Search button, a pill, an app) and a title that leaves its row without another taking the focus bring Home's own back.
+ */
+@Composable
+private fun HomeHeroStays(vm: ShelfViewModel) {
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            val front = vm.screen == Screen.Home && vm.tab == 0
+            listOf(front, vm.spotlight?.ratingKey, vm.continueWatching, vm.recent, if (vm.watchlist.visible) vm.watchlist.items else null)
+        }.collectLatest {
+            // KeepFocus hands the focus on in the composition that follows a change: only then is the person's place known.
+            repeat(2) { withFrameNanos { } }
+            vm.showHomeTitle()
+        }
+    }
 }
 
 @Composable
@@ -480,6 +503,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop, onMoveEnded: () -> Unit) {
     val asks = statusAsks(state) || (retrying && state == PlexState.Connecting)
     val landing = homeLanding(vm.continueWatching.firstOrNull()?.let { "cw" + it.ratingKey }, asks, vm.pinned.firstOrNull()?.let { "app" + it.packageName })
     KeepHomeFocus(vm, asks, landing)
+    HomeHeroStays(vm)
     val landed = remember { arrayOf(landing) }
     LaunchedEffect(landing) {
         val was = landed[0]
@@ -588,7 +612,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop, onMoveEnded: () -> Unit) {
                                 "cw" + item.ratingKey, mem,
                                 isDefault = landing == "cw" + item.ratingKey,
                             ).onPlayKey(vm) { vm.open(item) },
-                            onFocus = { vm.spotlight = item },
+                            onFocus = { vm.onHomeTile("cw" + item.ratingKey, item) },
                             onClick = { vm.open(item) },
                             onLongClick = { vm.openMenu(item, okPlays = !item.isShow && !item.isSeason) },
                         )
@@ -636,7 +660,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop, onMoveEnded: () -> Unit) {
                             item = item,
                             imageUrl = vm.image(item.poster, 300, 450),
                             modifier = Modifier.remembersFocus("r" + shelf.section.key + item.ratingKey, mem).onPlayKey(vm) { vm.open(item) },
-                            onFocus = { vm.spotlight = item },
+                            onFocus = { vm.onHomeTile("r" + shelf.section.key + item.ratingKey, item) },
                             onClick = { vm.details(item) },
                             onLongClick = { vm.openMenu(item, okPlays = false) },
                         )
@@ -656,7 +680,10 @@ private fun AddTile(modifier: Modifier = Modifier, itemModifier: Modifier = Modi
             onClick = onClick,
             modifier = modifier.width(200.dp).height(112.dp),
             shape = CardDefaults.shape(Tok.CardShape),
-            colors = CardDefaults.colors(containerColor = Tok.Pill, focusedContainerColor = androidx.compose.ui.graphics.Color.White),
+            colors = CardDefaults.colors(
+                containerColor = Tok.Pill, contentColor = Tok.Text2,
+                focusedContainerColor = androidx.compose.ui.graphics.Color.White, focusedContentColor = androidx.compose.ui.graphics.Color.Black,
+            ),
             scale = CardDefaults.scale(focusedScale = 1.1f, pressedScale = 0.95f),
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -706,7 +733,7 @@ private fun PlexStatus(vm: ShelfViewModel, retrying: Boolean, isDefault: Boolean
     val (msg, action) = when (state) {
         is PlexState.Ready -> emptyUpNextLine(vm.health, name, troubleText(vm)) to null
         PlexState.Connecting, PlexState.Unknown -> "Connecting to $name…" to if (retrying) ("Retry" to { }) else null
-        is PlexState.Error -> "$name: ${state.message}" to ("Retry" to { onRetry(); vm.retry() })
+        is PlexState.Error -> state.message to ("Retry" to { onRetry(); vm.retry() })
         // No server ever chosen (the first run's list was left): back to the list, not straight to a Plex link.
         else -> if (vm.firstRun) "Connect Plex or Jellyfin to see what you're watching." to ("Choose a Server" to { vm.push(Screen.ServerPick) })
         else "Connect $name to see what you're watching." to ("Connect $name" to { if (jf) vm.typeJellyfinAddress() else vm.push(Screen.Login) })
@@ -747,7 +774,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
     var partial by remember(cacheKey, serverId) { mutableStateOf<List<PlexItem>?>(null) }
     val items = cached ?: partial ?: lastShown[0]
     val gridAdded = rememberAddedKeys(items ?: emptyList()) { "g" + it.ratingKey }
-    var error by remember(cacheKey, serverId) { mutableStateOf<String?>(null) }
+    var failed by remember(cacheKey, serverId) { mutableStateOf(false) }
     val mem = vm.focus
     val context = LocalContext.current
     val prefetch = remember { ImagePrefetcher(context) }
@@ -767,12 +794,12 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
             if (vm.libraryCache[cacheKey] != all) vm.libraryCache[cacheKey] = all
             vm.libraryLoads[cacheKey] = load
             partial = null
-            error = null
+            failed = false
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = dev.shelf.tv.server.safeError(e) // the status or the kind: never a message that quotes the server's answer
-            android.util.Log.w("Shelf", "library $cacheKey: $error after ${partial?.size ?: 0} titles")
+            failed = true
+            android.util.Log.w("Shelf", "library $cacheKey: ${dev.shelf.tv.server.safeError(e)} after ${partial?.size ?: 0} titles")
             vm.loadFailed()
         }
     }
@@ -811,7 +838,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
     KeepFocus(vm, remember(tiles, sort) { listOf(FocusRow("sorts", SORTS.map { "sort" + it.second }, "sort$sort"), FocusRow("grid", tiles)) })
     // A refresh may bring the grid in another order: the poster the person is on stays in view. (Item 0 is the sorts.)
     LaunchedEffect(tiles) {
-        val at = tiles.indexOf(mem.place() ?: return@LaunchedEffect)
+        val at = tiles.indexOf(mem.place(Screen.Home.toString()) ?: return@LaunchedEffect) // also under the page opened from it
         if (at < 0) return@LaunchedEffect
         androidx.compose.runtime.withFrameNanos { }
         if (grid.layoutInfo.visibleItemsInfo.none { it.index == at + 1 }) grid.scrollToItem(at + 1)
@@ -827,9 +854,15 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
         }
     }
 
+    // The hero shows a title of this grid, as Home's shows one of Home: also back from Search, on a tile without a title.
+    val here = LocalTilesFocusable.current // not the tab that fades out
+    val lastTile = remember(type) { arrayOfNulls<String>(1) }
     LaunchedEffect(items) {
         val first = items?.firstOrNull() ?: return@LaunchedEffect
-        if (items.none { it.ratingKey == vm.spotlight?.ratingKey }) vm.spotlight = first
+        snapshotFlow { vm.screen == Screen.Home && here() }.collect { front ->
+            if (!front || items.any { it.ratingKey == vm.spotlight?.ratingKey }) return@collect
+            vm.spotlight = homeHero(mem.place(Screen.Home.toString()), lastTile[0], first) { tile -> items.firstOrNull { "g" + it.ratingKey == tile } }
+        }
     }
 
     // Posters of the next two rows load before they scroll in (sizes taken from the laid-out cells), a row's worth at once: one by
@@ -856,7 +889,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
 
     // The sorts are entered on the one that holds, from the bar and from the posters: an OK on another changes the saved order.
     val sortFocus = rememberRowFocus("sort$sort", always = true)
-    val note = gridNote(complete = cached != null, partial = partial != null, previous = lastShown[0] != null, error = error)
+    val note = gridNote(complete = cached != null, partial = partial != null, previous = lastShown[0] != null, failed = failed)
     Column(Modifier.fillMaxSize()) {
     // Same top anchor as Home, so the title doesn't move between tabs; shorter, to fit the grid.
     SpotlightHero(vm, LIBRARY_HERO_HEIGHT, summaryLines = 2)
@@ -900,7 +933,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
                     width = null,
                     modifier = motion(gridAdded, "g" + item.ratingKey).remembersFocus("g" + item.ratingKey, mem, isDefault = item == items.first())
                         .onPlayKey(vm) { vm.open(item) },
-                    onFocus = { vm.spotlight = item },
+                    onFocus = { lastTile[0] = "g" + item.ratingKey; vm.spotlight = item },
                     onClick = { vm.details(item) },
                     onLongClick = { vm.openMenu(item, okPlays = false) },
                 )
@@ -909,8 +942,8 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
         if (vm.server != null) note.under?.let { said ->
             item("note", span = { GridItemSpan(maxLineSpan) }) {
                 // Before the libraries themselves are known there is nothing to load: what Home says of the server stands here too.
-                val trouble = if (items == null && error == null) troubleText(vm) else null
-                Text(trouble ?: said, color = if (error != null || trouble != null) Tok.Text2 else Tok.Text3, fontSize = 17.sp)
+                val trouble = if (items == null && !failed) troubleText(vm) else null
+                Text(trouble ?: said, color = if (failed || trouble != null) Tok.Text2 else Tok.Text3, fontSize = 17.sp)
             }
         }
     }

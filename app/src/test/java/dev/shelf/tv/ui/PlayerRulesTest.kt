@@ -297,15 +297,24 @@ class PlayerRulesTest {
 
     @Test fun aFailureSaysWhatIsTrueAndNamesNoCode() {
         val http = PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
-        assertEquals("The server refused the request (HTTP 403). Press OK to try again.", playbackFailureText(http, 403))
+        assertEquals("The server refused to play this. Press OK to try again.", playbackFailureText(http, 403))
         assertEquals("The server can't find this title. Press OK to try again.", playbackFailureText(http, 404))
-        assertEquals("The server has a problem (HTTP 503). Press OK to try again.", playbackFailureText(http, 503))
+        assertEquals("The server has a problem. Press OK to try again.", playbackFailureText(http, 503))
         assertEquals("Can't reach the server. Press OK to try again.", playbackFailureText(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, null))
         assertEquals("The TV can't play this file. Press OK to try again.", playbackFailureText(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, null))
-        assertEquals("The server refused the request (HTTP 401). Press OK to try again.", loadFailureText(PlexHttpException(401, "x")))
+        assertEquals("The server refused to play this. Press OK to try again.", loadFailureText(PlexHttpException(401, "x")))
         assertEquals("Can't reach the server. Press OK to try again.", loadFailureText(IOException("timeout")))
         assertEquals("The server doesn't have this title. Press OK to try again.", loadFailureText(null))
         assertEquals("Couldn't load this title. Press OK to try again.", loadFailureText(IllegalStateException()))
         for (code in 1000..7001) assertFalse(playbackFailureText(code, null).contains("ERROR_"))
+        for (status in 400..599) assertFalse(playbackFailureText(http, status).contains(Regex("HTTP|\\d")))
+    }
+
+    @Test fun aServerThatCouldNotBeAskedIsSaidWithoutACode() {
+        assertEquals("Can't reach Plex. Check the network.", connectFailureText("Plex", java.net.SocketTimeoutException("failed to connect to /10.0.0.2")))
+        assertEquals("Can't reach Jellyfin. Check that it is on.", connectFailureText("Jellyfin", IOException("timeout"), "Check that it is on."))
+        assertEquals("Plex has a problem. Try again in a moment.", connectFailureText("Plex", PlexHttpException(502, "x")))
+        assertEquals("Plex refused the request. Try again later.", connectFailureText("Plex", PlexHttpException(403, "x")))
+        assertEquals("plex.tv sent an answer Shelf cannot read. Try again later.", connectFailureText("plex.tv", IllegalStateException("token=x")))
     }
 }

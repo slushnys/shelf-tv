@@ -56,6 +56,32 @@ class FocusMemoryTest {
         assertEquals("a", m.resolve("b")) // round in a circle: it ends
     }
 
+    @Test fun `a tile that is back when the page over it closes is the place again`() {
+        val home = Screen.Home.toString()
+        fun FocusMemory.returned(vararg tiles: String) = returned(home) { it in tiles }
+        val m = onTile("wl:a")
+        m.enter(Screen.Detail("a"))
+        m.gone(home, "wl:a", "wl:b"); m.gone(home, "wl:b", "wl:c") // removed, and its neighbour too
+        m.returned("wl:c"); assertEquals("wl:c", m.place(home)) // not back yet
+        m.returned("wl:a", "wl:c"); assertEquals("wl:a", m.place(home))
+        m.gone(home, "wl:a", "wl:c"); m.returned("wl:a", "wl:c") // and once more
+        assertEquals("wl:a", m.place(home))
+        m.enter(Screen.Home)
+        assertEquals("wl:a", m.resolve("wl:a"))
+    }
+
+    @Test fun `a tile that comes back pulls no focus that went on`() {
+        val home = Screen.Home.toString()
+        val m = onTile("wl:a")
+        m.gone(home, "wl:a", "wl:b")
+        m.returned(home) { true }; assertEquals("wl:b", m.place()) // the person is on Home, the focus on its way to the neighbour
+        m.focused("wl:b")
+        m.enter(Screen.Detail("b")); m.returned(home) { true }
+        assertEquals("wl:b", m.place(home)) // they opened the neighbour since
+        m.gone(home, "wl:b", "wl:c"); m.remember(home, "wl:d") // a trailer went on to another title
+        m.returned(home) { true }; assertEquals("wl:d", m.place(home))
+    }
+
     @Test fun `a screen whose tiles all went has no place`() {
         val m = onTile("a")
         m.gone(m.current, "a", FocusMemory.DEFAULT)

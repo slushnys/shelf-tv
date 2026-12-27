@@ -131,7 +131,7 @@ fun serverImageUrl(server: PlexServer, path: String?, width: Int, height: Int, p
     if (server.isJellyfin) jellyfinImageUrl(server, path, width, height, png) else plexImageUrl(server, path, width, height, png)
 
 /**
- * [e] as a log line's or the screen's reason: the HTTP status, or the exception's kind (with a short network message).
+ * [e] as a log line's reason (the screen says it in words: connectFailureText, loadFailureText, seerrFailure): the HTTP status, or the exception's kind (with a short network message).
  * Never a decoder's message: kotlinx-serialization quotes the JSON it read, which can be a sign-in answer with its token.
  */
 fun safeError(e: Throwable): String = when (e) {

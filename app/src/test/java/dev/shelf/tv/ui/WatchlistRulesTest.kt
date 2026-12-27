@@ -249,4 +249,21 @@ class WatchlistRulesTest {
         )
         assertEquals(listOf("pd:b", "pd:c", "pd:d"), keys(catalogNotInLibrary(library, online)))
     }
+
+    @Test fun seerrsFailureIsSaidInWordsNotInCodes() {
+        fun said(code: Int, words: String? = null, signingIn: Boolean = false) = seerrFailure("nas", dev.shelf.tv.seerr.SeerrException(code, words), signingIn)
+        assertEquals("Seerr at nas refused the request. Look in Seerr, or try again later.", said(404))
+        assertEquals("Seerr at nas has a problem. Try again later.", said(502))
+        assertEquals("Seerr at nas: Movie quota exceeded.", said(403, "Movie quota exceeded."))
+        assertEquals("Seerr at nas does not let this Plex account sign in.", said(403, "Access denied.", signingIn = true))
+        assertEquals("Seerr at nas does not allow signing in with Plex.", said(500, "Plex login is disabled", signingIn = true))
+        for (raw in listOf(
+            "Request failed with status code 502", "connect ECONNREFUSED 10.0.0.2:7878", "TypeError: x is undefined",
+            "HTTP 500", "Unable to read http://radarr:7878/api", "{\"a\":1}", "", "  ",
+        )) assertEquals(raw, "Seerr at nas has a problem. Try again later.", said(500, raw))
+        assertEquals("Seerr at nas did not answer. Check that it is on.", seerrFailure("nas", java.net.ConnectException("refused")))
+        assertEquals("Seerr at nas sent an answer Shelf cannot read.", seerrFailure("nas", IllegalArgumentException("{token}")))
+        assertEquals("No seasons available to request", seerrWords("No seasons available to request"))
+        assertEquals("You have asked for 100 films", seerrWords("You have asked for 100 films"))
+    }
 }

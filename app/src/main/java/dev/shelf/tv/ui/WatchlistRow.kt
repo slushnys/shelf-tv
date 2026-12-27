@@ -59,7 +59,7 @@ fun WatchlistRow(vm: ShelfViewModel, state: LazyListState, modifier: Modifier = 
                     .remembersFocus(watchlistTile(title.ratingKey), mem)
                     .onPlayKey(vm) { vm.open(shown) }
                     .onFocusChanged { focused = it.isFocused },
-                onFocus = { vm.spotlight = shown },
+                onFocus = { vm.onHomeTile(watchlistTile(title.ratingKey), shown) },
                 onClick = { vm.details(shown) },
                 onLongClick = { vm.openMenu(shown, okPlays = false) },
             )
@@ -79,7 +79,7 @@ fun WatchlistRow(vm: ShelfViewModel, state: LazyListState, modifier: Modifier = 
                 )
                 if (empty) {
                     Spacer(Modifier.height(8.dp))
-                    Text("Add movies in the Plex app on your phone and they show up here. Or press OK and say a title.", color = Tok.Text3, fontSize = 15.sp)
+                    Text("Add movies in the Plex app on your phone and they show up here. Or press OK to search.", color = Tok.Text3, fontSize = 15.sp)
                 }
             }
         }
@@ -93,7 +93,9 @@ private fun FindTile(modifier: Modifier, itemModifier: Modifier, onClick: () -> 
         onClick = onClick,
         modifier = itemModifier.then(modifier).width(150.dp).height(225.dp),
         shape = CardDefaults.shape(Tok.CardShape),
-        colors = CardDefaults.colors(containerColor = Tok.Pill, focusedContainerColor = Color.White),
+        colors = CardDefaults.colors(
+            containerColor = Tok.Pill, contentColor = Tok.Text2, focusedContainerColor = Color.White, focusedContentColor = Color.Black,
+        ),
         scale = CardDefaults.scale(focusedScale = 1.06f, pressedScale = 0.95f),
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

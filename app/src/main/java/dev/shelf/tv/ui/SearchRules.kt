@@ -42,7 +42,9 @@ const val VOICE_QUIET_MS = 12_000L
 const val NOTHING_HEARD = "Nothing heard. Press Speak and try again."
 const val VOICE_OFFLINE = "Voice search has no connection. Check the network."
 const val VOICE_BUSY = "The speech service is busy. Try again in a moment."
-const val MIC_NOT_ALLOWED = "Allow the microphone for Shelf in the TV's Settings, under Apps. The keyboard's microphone still works."
+/** Android asks again after a first no or Back, but never after a refusal for good, and Shelf cannot always tell which it was: true for both. */
+const val MIC_NOT_ALLOWED =
+    "Speak needs the microphone: press it again, or allow it in the TV's Settings, under Apps. The keyboard's microphone still works."
 const val MIC_REFUSED = "The TV's speech service may not use the microphone. The keyboard's microphone still works."
 const val MIC_FAILED = "The microphone could not be opened."
 const val VOICE_SILENT = "The speech service did not answer. Press Speak to try again."
@@ -59,7 +61,8 @@ fun speechStep(now: Listening, event: SpeechEvent, permitted: Boolean): SpeechSt
         // A final answer without words after words were heard: those are what was on screen, and they are searched.
         is SpeechEvent.Final -> over(event.words.ifBlank { now.heard }, NOTHING_HEARD)
         SpeechEvent.Silent -> over(now.heard, VOICE_SILENT)
-        is SpeechEvent.Failed -> SpeechStep(null, line = speechError(event.error, permitted))
+        // Words that were on screen are never thrown away: only the person's own Stop, Back or leaving does that.
+        is SpeechEvent.Failed -> over(now.heard, speechError(event.error, permitted))
     }
 }
 

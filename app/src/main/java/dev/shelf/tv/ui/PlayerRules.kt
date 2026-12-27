@@ -249,6 +249,16 @@ internal const val NEXT_UNKNOWN_TEXT = "Can't reach the server to find the next 
 
 private fun statusText(status: Int): String = when {
     status == 404 || status == 410 -> "The server can't find this title. $AGAIN"
-    isRefusalStatus(status) -> "The server refused the request (HTTP $status). $AGAIN"
-    else -> "The server has a problem (HTTP $status). $AGAIN"
+    isRefusalStatus(status) -> "The server refused to play this. $AGAIN"
+    else -> "The server has a problem. $AGAIN"
+}
+
+/**
+ * What Home, Settings and the sign-in screens say when [who] ("Plex", "plex.tv", "Jellyfin") could not be asked. [check]: what
+ * to look at when nothing answered. The log has the status and the exception (safeError), the screen never does.
+ */
+internal fun connectFailureText(who: String, e: Throwable, check: String = "Check the network."): String = when {
+    e is PlexHttpException -> if (isNoAnswerStatus(e.code)) "$who has a problem. Try again in a moment." else "$who refused the request. Try again later."
+    e is java.io.IOException -> "Can't reach $who. $check"
+    else -> "$who sent an answer Shelf cannot read. Try again later."
 }

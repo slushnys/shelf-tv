@@ -6,9 +6,11 @@ package dev.shelf.tv.ui
 
 /**
  * A row of tiles (or a grid, or a line of buttons) as it is on screen, by focus key. [entry]: where the focus lands when it
- * comes in and no tile of the row was on before; null: nothing in it takes the focus.
+ * comes in and no tile of the row was on before; null: nothing in it takes the focus. [shows]: the show of each episode's tile.
  */
-data class FocusRow(val id: String, val keys: List<String>, val entry: String? = keys.firstOrNull())
+data class FocusRow(
+    val id: String, val keys: List<String>, val entry: String? = keys.firstOrNull(), val shows: Map<String, String> = emptyMap(),
+)
 
 /**
  * The neighbour that takes over from [gone] in its own row: a new tile in its very place (the next episode of the same show),
@@ -30,13 +32,19 @@ fun focusAfterRemoval(before: List<String>, gone: String, now: List<String>): St
  * The one answer to "the list under the focus changed": null = nothing to do ([place] is still there, or was never in these
  * rows: the person is somewhere else). Else the tile that takes over: a neighbour in the row, the row's entry when all of it is
  * new, the entry of the row below it, then of the one above, then the screen's default tile.
- * [finished]: the tile of a title just watched to its end. When it leaves, the first tile of its row takes over: the show's
- * next episode comes to the front of Up Next, and that is where the person goes on from.
+ * [watching]: the show the player played last. When the tile of one of its episodes leaves, the show's new tile takes over,
+ * wherever it comes in: the player went on to the next episode, and OK has to go on with that. [finished]: the tile of a title
+ * just watched to its end. When it leaves and no episode follows it, the first tile of its row takes over.
  */
-fun focusAfterChange(before: List<FocusRow>, place: String, now: List<FocusRow>, finished: String? = null): String? {
+fun focusAfterChange(
+    before: List<FocusRow>, place: String, now: List<FocusRow>, finished: String? = null, watching: String? = null,
+): String? {
     val at = before.indexOfFirst { place in it.keys }
     if (at < 0 || now.any { place in it.keys }) return null
     val byId = now.associateBy { it.id }
+    if (watching != null && before[at].shows[place] == watching) {
+        byId[before[at].id]?.let { row -> row.keys.firstOrNull { row.shows[it] == watching } }?.let { return it }
+    }
     if (place == finished) byId[before[at].id]?.keys?.firstOrNull()?.let { return it }
     byId[before[at].id]?.let { row -> (focusAfterRemoval(before[at].keys, place, row.keys) ?: row.entry)?.let { return it } }
     for (i in (at + 1 until before.size) + (at - 1 downTo 0)) byId[before[i].id]?.entry?.let { return it }

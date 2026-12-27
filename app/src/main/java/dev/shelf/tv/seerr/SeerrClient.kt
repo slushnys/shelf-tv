@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 data class SeerrSession(val base: String, val cookie: String, val userId: Int, val userName: String)
 
 /** An answer that is no success. [words] is what Seerr itself said, if it said anything. */
-class SeerrException(val code: Int, val words: String?) : IOException("HTTP $code")
+class SeerrException(val code: Int, val words: String?) : IOException("HTTP $code" + (words?.let { " ${it.take(80)}" } ?: ""))
 
 /** The answer to a request: its HTTP [code], the made request's [status] (1 pending, 2 approved) and Seerr's [message]. */
 class SeerrRequestAnswer(val code: Int, val status: Int?, val message: String?)

@@ -232,26 +232,37 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     var homeZoom by androidx.compose.runtime.mutableFloatStateOf(1f)
 
     /**
-     * Plex orders Up Next by last watched: move the title just watched to the front now (with
-     * its new position) so Home already shows the order the next refresh will bring.
+     * The player is left on [item] at [atMs], towards Home ([toHome]) or the page it was opened from: Up Next shows now what the
+     * refresh after the final report will bring (see [upNextAfterPlaying]), and Home's place goes along from the episode the
+     * player was opened on to the one it was left on. [finished] (PlayerRules.finished): the title is about to leave the row, so
+     * it is not brought to the front; the focus goes on when the refresh takes its card away ([focusAfterChange]).
+     * [reported]: the server was told of this position already.
      */
-    fun promoteInUpNext(item: PlexItem, atMs: Long) {
-        val i = continueWatching.indexOfFirst { it.ratingKey == item.ratingKey }
-        if (i < 0) return
-        val moved = continueWatching[i].copy(viewOffset = atMs)
-        continueWatching = listOf(moved) + continueWatching.filterIndexed { j, _ -> j != i }
+    fun leftInUpNext(item: PlexItem, atMs: Long, finished: Boolean, toHome: Boolean, reported: Boolean) {
+        val card = upNextCard(continueWatching, item) ?: return
+        if (finished) {
+            if (toHome) { finishedKey = card.ratingKey; finishedAt = android.os.SystemClock.uptimeMillis() }
+            return
+        }
+        if (!reported) untold = LeftAt(item, atMs)
+        val home = Screen.Home.toString()
+        val on = continueWatching.firstOrNull { "cw" + it.ratingKey == focus.place(home) }
+        if (on != null && showOf(on) != null && showOf(on) == showOf(item)) focus.remember(home, "cw" + item.ratingKey)
+        continueWatching = upNextAfterPlaying(continueWatching, item, atMs, manyOfAShow = server?.isJellyfin == true)
         upNextToStart++
     }
 
-    /**
-     * The player was left at the end of [item] (PlayerRules.finished): it is not brought to the front of Up Next, it is about
-     * to leave it. When the refresh takes its card away, the focus goes to the row's first card ([finishedUpNextTile]).
-     */
-    fun finishedInUpNext(item: PlexItem) {
-        if (continueWatching.none { it.ratingKey == item.ratingKey }) return
-        finishedKey = item.ratingKey
-        finishedAt = android.os.SystemClock.uptimeMillis()
+    /** Where the player was left, until the server knows it: an answer from before that is brought up to it ([refreshServer]). */
+    private class LeftAt(val item: PlexItem, val atMs: Long)
+    private var untold: LeftAt? = null
+
+    /** The server took the final report of [ratingKey]: what it says of Up Next from now on is right. */
+    private fun told(ratingKey: String) {
+        if (untold?.item?.ratingKey == ratingKey && reports.owedFor(ratingKey) == null) untold = null
     }
+
+    /** The show the player played last. Its tile in Up Next is followed from episode to episode, until the person marks something themselves. */
+    var watchedShow: String? = null; private set
 
     /** The Up Next title just watched to its end, for the refresh that follows the stop (it comes within seconds). */
     fun finishedUpNextTile(): String? = finishedKey?.takeIf { android.os.SystemClock.uptimeMillis() - finishedAt < 20_000 }
@@ -458,6 +469,31 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The item whose art currently fills the background. */
     var spotlight by mutableStateOf<PlexItem?>(null)
+
+    /** The last tile of Home with a title that had the focus: from an app or a pill Home still shows that title. */
+    private var homeTile: String? = null
+
+    /** The focus is on [tile] of Home, which stands for [item]. */
+    fun onHomeTile(tile: String, item: PlexItem) { homeTile = tile; spotlight = item }
+
+    /** The title of a tile of Home as its row has it now; null: the tile has none, or is gone. */
+    private fun titleOfTile(tile: String): PlexItem? =
+        continueWatching.firstOrNull { "cw" + it.ratingKey == tile }
+            ?: (if (watchlist.visible) watchlist.items.firstOrNull { watchlistTile(it.ratingKey) == tile } else null)
+                // Found in the library while the hero shows it: the same film, it does not come in anew for that.
+                ?.let { if (it.ratingKey == spotlight?.ratingKey) it else watchlist.heldItem(it.ratingKey) ?: it }
+            ?: recent.firstNotNullOfOrNull { shelf -> shelf.items.firstOrNull { "r" + shelf.section.key + it.ratingKey == tile } }
+
+    /**
+     * The hero shows a title of Home whenever Home is in front, or about to be under the player that leaves (see [homeHero]).
+     * [landing]: Home is on its way to its first tile, whatever tile it was left on.
+     */
+    fun showHomeTitle(landing: Boolean = false) {
+        val first = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull() ?: watchlist.items.firstOrNull()?.takeIf { watchlist.visible }
+        val wanted = homeHero(if (landing) null else focus.place(Screen.Home.toString()), homeTile, first, ::titleOfTile)
+        val next = heroAfter((screen == Screen.Home || playerExiting) && tab == 0, spotlight, wanted)
+        if (next !== spotlight) spotlight = next
+    }
 
     val server: PlexServer? get() = (plexState as? PlexState.Ready)?.server
 
@@ -766,7 +802,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     push(Screen.Login)
                 } else {
                     lookupFailed = true
-                    if (plexState !is PlexState.Ready) plexState = PlexState.Error("Could not reach Plex (${safeError(e)})")
+                    if (plexState !is PlexState.Ready) plexState = PlexState.Error(connectFailureText("Plex", e))
                     settleRetries()
                 }
             }
@@ -804,7 +840,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     push(Screen.JellyfinLogin)
                 } else {
                     lookupFailed = true
-                    if (plexState !is PlexState.Ready) plexState = PlexState.Error("Could not reach Jellyfin (${safeError(e)})")
+                    if (plexState !is PlexState.Ready) plexState = PlexState.Error(connectFailureText("Jellyfin", e, "Check that it is on."))
                     settleRetries()
                 }
             }
@@ -970,7 +1006,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 Log.w(TAG, "jellyfin sign-in: ${safeError(e)}")
                 val wrong = e is dev.shelf.tv.plex.PlexHttpException && e.code == 401
-                jfSignIn = at.copy(quickConnect = false, code = null, error = if (wrong) "Wrong user name or password" else "Could not sign in (${safeError(e)})")
+                jfSignIn = at.copy(quickConnect = false, code = null, error = if (wrong) "Wrong user name or password" else connectFailureText("Jellyfin", e, "Check that it is on."))
             }
         }
     }
@@ -1119,7 +1155,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 // The kind only: a PIN answer carries the account's token.
                 Log.w(TAG, "link: ${safeError(e)}")
-                show(PlexState.Error("Could not reach plex.tv (${safeError(e)})"))
+                show(PlexState.Error(connectFailureText("plex.tv", e)))
             }
         }
     }
@@ -1189,6 +1225,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         logos.clear(); imdbScores.clear(); episodeScores.clear(); logoRequests.clear(); metaQueue.clear()
         forgetLibraryTrailers()
         lastSearch = null
+        untold = null; watchedShow = null; finishedKey = null; homeTile = null
         engine?.drop()
         if (stack.any { it is Screen.Detail && !isCatalogKey(it.ratingKey) } || trailer?.item?.isCatalog == false) {
             menuFor = null
@@ -1236,10 +1273,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 // A failing request is thrown here and caught below instead of crashing the process (a launcher must
                 // survive a sleeping/offline server); one that fails for a part of Home only leaves that part as it was.
+                val left = untold
                 val answer = readHome(clientFor(s), s)
                 if (server?.id != s.id) return@launch // signed out or switched server meanwhile
                 val shown = HomeContent(continueWatching, recent, sections)
-                val home = homeAfter(shown, answer)
+                var home = homeAfter(shown, answer)
+                // Read before the server was told where the player was left: that comes first all the same, it must not go back and forth.
+                (untold ?: left)?.let { home = home.copy(upNext = upNextAfterPlaying(home.upNext, it.item, it.atMs, manyOfAShow = s.isJellyfin)) }
                 val changed = home != shown
                 continueWatching = home.upNext
                 sections = home.sections // the grids see by libraryStamp what to load anew, and show what they have until then
@@ -1254,8 +1294,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 watchlist.match() // the library may have gained what Seerr downloaded, and marks have moved
                 // Open screens reload on this: only when Home actually changed.
                 if (changed) dataVersion++
-                val known = continueWatching + recent.flatMap { it.items } + watchlist.items + watchlist.heldItems
-                if (spotlightGone(screen == Screen.Home && tab == 0, known, spotlight?.ratingKey)) spotlight = null
+                // A title Home no longer has is replaced once the focus has gone on (HomeHeroStays).
                 if (spotlight == null) spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1417,12 +1456,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Reports the final position (and what follows from it: [PlaybackReports.send]). One the server does not answer to is sent when it does. */
     fun reportStopped(item: PlexItem, atMs: Long, durationMs: Long) {
         val s = server ?: return
+        watchedShow = showOf(item)
         playableCache.remove(item.ratingKey) // its viewOffset is about to change; the next episode's prefetch stays good
         val r = reports.next(item, "stopped", atMs, durationMs)
         viewModelScope.launch {
             if (!reports.send(clientFor(s), s, r)) loadFailed()
             playableCache.remove(item.ratingKey) // one fetched again meanwhile (the player's Previous) may still have the old one
             delay(600)
+            told(item.ratingKey)
             refresh(force = true)
         }
     }
@@ -1432,16 +1473,16 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (owedJob?.isActive == true || reports.due().isEmpty()) return
         if (!foreground) { loadMissed = true; return }
         owedJob = viewModelScope.launch {
-            var sent = false
+            val sent = ArrayList<String>()
             for (r in reports.due()) {
                 val s = server ?: return@launch
                 if (reports.owedFor(r.item.ratingKey) != r) continue // a newer one came meanwhile
                 if (!reports.send(clientFor(s), s, r)) { loadFailed(); break }
                 Log.i("ShelfPlayer", "report sent late key=${r.item.ratingKey} state=${r.state} at=${r.atMs}ms")
                 playableCache.remove(r.item.ratingKey)
-                sent = true
+                sent += r.item.ratingKey
             }
-            if (sent) { delay(600); refresh(force = true) }
+            if (sent.isNotEmpty()) { delay(600); sent.forEach(::told); refresh(force = true) }
         }
     }
 
@@ -2095,6 +2136,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = server ?: return emptyList()
         fun act(block: suspend () -> Unit) {
             menuFor = null
+            watchedShow = null; untold = null // what is marked now counts, and the person stays where they are
             viewModelScope.launch {
                 runCatching { block() }
                     .onSuccess {

@@ -107,11 +107,45 @@ fun isStandIn(s: PlexServer, savedId: String?): Boolean = !s.isJellyfin && saved
 /** Only a whole Home of the user's own server is written for the next start: never a loss, never a stand-in's. */
 fun savesHome(answer: HomeAnswer, s: PlexServer, savedId: String?): Boolean = answer.complete && !isStandIn(s, savedId)
 
+// ---------------------------------------------------------------- the hero
+
 /**
- * The hero's title is replaced when Home no longer has it, and only while the Home tab is open: a title of the Movies or TV
- * Shows grid is in none of Home's rows, and the focus rests on it.
+ * The title Home's hero shows: the one of the tile the person is on ([place]; null: on the way to the tile Home lands on), else
+ * of the last tile with a title they were on ([before]: they went on to an app, a pill, Search), else [landing].
+ * [titleOf]: a tile's title, null for a tile without one and for one that is gone.
  */
-fun spotlightGone(homeTabOpen: Boolean, known: List<PlexItem>, key: String?): Boolean = homeTabOpen && known.none { it.ratingKey == key }
+fun homeHero(place: String?, before: String?, landing: PlexItem?, titleOf: (String) -> PlexItem?): PlexItem? =
+    if (place == null) landing else titleOf(place) ?: before?.let(titleOf) ?: landing
+
+/**
+ * The hero's title once Home's is [wanted]: replaced only while the Home tab is in front (a title of the Movies grid or of
+ * Search is in none of Home's rows, and the focus rests on it), and never by the same one, which may be known more fully.
+ */
+fun heroAfter(homeInFront: Boolean, shown: PlexItem?, wanted: PlexItem?): PlexItem? =
+    if (!homeInFront || shown?.ratingKey == wanted?.ratingKey) shown else wanted
+
+// ---------------------------------------------------------------- Up Next after the player
+
+/** The show [item] is an episode of. */
+fun showOf(item: PlexItem): String? = if (item.isEpisode) item.grandparentRatingKey else null
+
+/** The card of [upNext] that stands for [item]: its own, else its show's (the player went on from the episode the row still has). */
+fun upNextCard(upNext: List<PlexItem>, item: PlexItem): PlexItem? =
+    upNext.firstOrNull { it.ratingKey == item.ratingKey } ?: showOf(item)?.let { show -> upNext.firstOrNull { showOf(it) == show } }
+
+/**
+ * [upNext] as the server sends it once it knows that [item] was left at [atMs]: last watched, so first, and in the place of its
+ * show's card. A title that has no card there gets none: it comes with the refresh. [manyOfAShow]: the server (Jellyfin) keeps
+ * every episode that is in progress, not only the show's last.
+ */
+fun upNextAfterPlaying(upNext: List<PlexItem>, item: PlexItem, atMs: Long, manyOfAShow: Boolean): List<PlexItem> {
+    val card = upNextCard(upNext, item) ?: return upNext
+    val first = (if (card.ratingKey == item.ratingKey) card else item).copy(viewOffset = atMs)
+    val show = showOf(item)
+    return listOf(first) + upNext.filter {
+        it.ratingKey != item.ratingKey && (show == null || showOf(it) != show || (manyOfAShow && (it.viewOffset ?: 0L) > 0L))
+    }
+}
 
 // ---------------------------------------------------------------- asking again
 
@@ -255,12 +289,12 @@ data class GridNote(val beside: String? = null, val under: String? = null)
 
 /**
  * [complete]: the whole library in this order is on screen; [partial]: only its first pages; [previous]: the order shown
- * before. [error]: why the last load ended early, null while it runs or after it succeeded.
+ * before. [failed]: the last load ended early; false while it runs or after it succeeded. Why is the log's.
  */
-fun gridNote(complete: Boolean, partial: Boolean, previous: Boolean, error: String?): GridNote = when {
+fun gridNote(complete: Boolean, partial: Boolean, previous: Boolean, failed: Boolean): GridNote = when {
     complete -> GridNote()
-    error == null -> GridNote(under = if (partial || previous) null else "Loading…")
-    partial -> GridNote(under = "The rest did not load ($error). Shelf loads it when the server answers again.")
+    !failed -> GridNote(under = if (partial || previous) null else "Loading…")
+    partial -> GridNote(under = "The rest did not load. Shelf loads it when the server answers again.")
     previous -> GridNote(beside = "This order did not load. The titles are in the order from before.")
-    else -> GridNote(under = "Couldn't load library: $error")
+    else -> GridNote(under = "The library did not load. Shelf loads it when the server answers again.")
 }

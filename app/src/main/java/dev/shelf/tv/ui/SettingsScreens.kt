@@ -587,7 +587,7 @@ fun SettingsScreen(vm: ShelfViewModel) {
                 item {
                     val time = remember(c.time) { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(c.time)) }
                     // OK writes the whole stack trace to logcat (adb logcat -s Shelf).
-                    SettingRow("Last Crash", "$time (Shelf ${c.version}) - ${c.firstLine.take(120)}", Modifier.remembersFocus("crash", mem)) {
+                    SettingRow("Last Crash", "Shelf ${c.version} stopped by itself on $time. OK writes the details to the log.", Modifier.remembersFocus("crash", mem)) {
                         dev.shelf.tv.data.CrashLog.log(c)
                     }
                 }

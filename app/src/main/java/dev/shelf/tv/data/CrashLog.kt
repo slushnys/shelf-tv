@@ -22,7 +22,6 @@ object CrashLog {
     private const val EARLY_MS = 15_000L
 
     class Report(val time: Long, val version: String, val thread: String, val uptimeMs: Long, val trace: String) {
-        val firstLine: String get() = trace.lineSequence().firstOrNull().orEmpty()
         val early: Boolean get() = uptimeMs < EARLY_MS
     }
 

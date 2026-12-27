@@ -1,6 +1,7 @@
 package dev.shelf.tv.ui
 
 import dev.shelf.tv.plex.PlexItem
+import dev.shelf.tv.seerr.SeerrException
 import dev.shelf.tv.seerr.AutoRequest
 import dev.shelf.tv.seerr.SeerrDownload
 import dev.shelf.tv.seerr.SeerrMediaInfo
@@ -191,6 +192,31 @@ fun autoRequestLine(auto: AutoRequest): String {
 fun freeSpace(bytes: Long): String {
     val gb = bytes / (1L shl 30)
     return if (gb < 1000) "$gb GB" else String.format(Locale.US, "%.1f TB", bytes / (1L shl 40).toDouble())
+}
+
+/**
+ * Seerr's own [words] as the screen may say them ("Movie quota exceeded."), or null for none and for what only a log should
+ * have: a status, an exception's name, a system error, an address ("Request failed with status code 502", "connect ECONNREFUSED ...").
+ */
+fun seerrWords(words: String?): String? = words?.takeIf { it.isNotBlank() && !technical.containsMatchIn(it) }
+
+private val technical = Regex("(?i:\\b(?:status|code|http)\\b\\D{0,8}\\d{3})|\\bE[A-Z]{4,}\\b|\\w(?:Error|Exception)\\b|://|[{<]")
+
+/** What the screen says when Seerr at [host] did not do what it was asked. The log has the status. */
+fun seerrFailure(host: String, e: Throwable, signingIn: Boolean = false): String {
+    val at = "Seerr at $host"
+    if (e !is SeerrException) {
+        return if (e is kotlinx.serialization.SerializationException || e is IllegalArgumentException) "$at sent an answer Shelf cannot read."
+        else "$at did not answer. Check that it is on."
+    }
+    val said = seerrWords(e.words)
+    return when {
+        said?.contains("Plex login is disabled", ignoreCase = true) == true -> "$at does not allow signing in with Plex."
+        signingIn && e.code == 403 -> "$at does not let this Plex account sign in."
+        said != null -> "$at: $said"
+        isNoAnswerStatus(e.code) -> "$at has a problem. Try again later."
+        else -> "$at refused the request. Look in Seerr, or try again later."
+    }
 }
 
 /** The one line under the buttons. [autoRequest]: [autoRequestLine] when it is on for this kind of title, else null. */
