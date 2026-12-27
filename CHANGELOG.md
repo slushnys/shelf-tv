@@ -147,7 +147,7 @@ Trailers from YouTube play inside Shelf, and searching by voice takes one press.
 - Built (R8), lint without errors, 324 unit tests (new: `SearchRulesTest`, `TrailerRulesTest`).
 - An independent review of each half found six faults, all fixed: an earlier search took the focus from Stop while Speak listened again; a trailer's sound went on for the length of the screen's fade; a second press made elsewhere was lost while the first waited; Seerr was not asked again after a failure; the YouTube app could open over another one; music playing before hid an advertisement.
 - On the Android TV emulator (Android 14, WebView 113) against pretended servers and with a public trailer: the trailer from the page and from the menu, pause, skips, double and held OK, its end, HOME, standby, another app in front, quick Backs while it loads, error 150, no network, the page's process killed, no WebView; sound gone 0.15 s after Back. Speak with a stand-in speech service: words, seven error codes, silence, Stop, Back, HOME, standby, the permission given, refused and refused for good; the field typed over, cleared and corrected with a real (`uinput`) D-pad. The screen's lock with a film playing, paused, left, and after another app in front, before the fix (stays) and after (goes).
-- **Not on the TV yet.**
+- On the TV (installed 2026-12-27, 19:09): starts in 0.8 s, Home comes up as it was, crash log empty, the screen is no longer kept on. A YouTube trailer, Speak with a voice and the screensaver over a paused film are not tried there yet (see `[Unreleased]`).
 - On top of 1.9.1 (fba39e0): `voice-search` (c389c72, 9a534af), `trailer-in-shelf` (8d9270c).
 
 ## [1.9.1] - 2026-12-27
