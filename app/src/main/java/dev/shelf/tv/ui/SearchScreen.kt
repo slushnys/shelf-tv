@@ -173,9 +173,9 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
     val query = field.text
     /** The person has moved the cursor since entering the field. */
     val placed = remember { booleanArrayOf(false) }
-    /** When the field was entered or OK'd, which brings the keyboard up; the selection it took from the field on its way up. */
+    /** When the field was entered or OK'd, which brings the keyboard up; the field as it was before that took its selection. */
     val asked = remember { longArrayOf(0L) }
-    var taken by remember { mutableStateOf<TextRange?>(null) }
+    var taken by remember { mutableStateOf<TextFieldValue?>(null) }
     val kept = remember { vm.lastSearch?.takeIf { it.query == query.trim() } }
     /** What is on screen for its words (its server's: another server's titles are not this one's). */
     val serverId = vm.server?.id
@@ -194,9 +194,9 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
     val mem = vm.focus
     // A frame later, as a change of its own: the keyboard is told of it.
     LaunchedEffect(taken) {
-        val selection = taken ?: return@LaunchedEffect
+        val before = taken ?: return@LaunchedEffect
         withFrameNanos { }
-        if (fieldFocused && field.selection == TextRange(field.text.length)) field = field.copy(selection = selection)
+        if (fieldFocused && field.text == before.text && field.selection == TextRange(field.text.length)) field = field.copy(selection = before.selection)
         taken = null
     }
 
@@ -245,6 +245,8 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
     }
     val voice = remember { VoiceListener(ctx) { heard(it) } }
     val listening = voice.listening
+    /** Listens for new words. An earlier search may still be on its way: its answer no longer takes the focus, which is on Stop now. */
+    fun listen() { finishedOn = null; voice.start() }
     val voiceScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { heard(it) }
     }
@@ -255,7 +257,7 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
     }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     LaunchedEffect(allowed, lifecycle) {
-        if (allowed && lifecycle.isAtLeast(Lifecycle.State.RESUMED)) { allowed = false; voice.start() }
+        if (allowed && lifecycle.isAtLeast(Lifecycle.State.RESUMED)) { allowed = false; listen() }
     }
     // Nothing listens while the person is elsewhere: HOME, standby, another app or screen. Nothing starts by itself after.
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { voice.stop() }
@@ -377,7 +379,7 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
                                 onValueChange = {
                                     if (voice.listening == null) {
                                         if (it.text != field.text) { finishedOn = null; voice.line = null }
-                                        if (keyboardTookSelection(field, it, SystemClock.uptimeMillis() - asked[0])) taken = field.selection
+                                        if (keyboardTookSelection(field, it, SystemClock.uptimeMillis() - asked[0])) taken = field
                                         field = it
                                     }
                                 },
@@ -439,7 +441,7 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
                                 speech?.way != SpeakWay.SERVICE -> otherScreen()
                                 voice.listening != null -> if (settled()) voice.stop()
                                 !voice.permitted() -> { voice.line = null; askForMic.launch(Manifest.permission.RECORD_AUDIO) }
-                                else -> { keyboard?.hide(); voice.start() }
+                                else -> { keyboard?.hide(); listen() }
                             }
                         }
                     }

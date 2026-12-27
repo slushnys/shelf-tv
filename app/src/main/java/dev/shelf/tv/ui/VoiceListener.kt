@@ -17,6 +17,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+/** From the cancel of a listening to letting its recogniser go. */
+private const val RELEASE_MS = 500L
+
 /**
  * Speak's listening, inside Shelf, through the TV's default speech service: a recogniser is made for one press and released
  * as soon as that listening is over, so the microphone is never left open. The audio is the service's; Shelf gets words.
@@ -69,13 +72,14 @@ internal class VoiceListener(private val context: Context, private val onWords: 
         level = 0f
         val gone = recognizer ?: return
         recognizer = null
-        // Cancel closes the microphone and is sent from the main queue; destroy() at once would unbind over it.
+        // Cancel closes the microphone. destroy() waits a moment: at once, or alone, it unbinds before the cancel is there, and
+        // the service ends without having been told (seen on Android 14). On Android 12 the service stays bound after either.
         runCatching { gone.cancel() }.onFailure { Log.w("Shelf", "voice: cancel ${it.javaClass.simpleName}") }
-        Handler(Looper.getMainLooper()).post {
+        Handler(Looper.getMainLooper()).postDelayed({
             // Some services throw on the unbind.
             runCatching { gone.destroy() }.onFailure { Log.w("Shelf", "voice: release ${it.javaClass.simpleName}") }
             Log.i("Shelf", "voice: released")
-        }
+        }, RELEASE_MS)
     }
 
     fun take(event: SpeechEvent) {
