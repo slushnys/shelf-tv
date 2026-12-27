@@ -47,7 +47,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/PlayEngine.kt` | builds every player and preloads the stream a title page's Play would start (one `DefaultPreloadManager` shared with the player); direct-play MediaItem and track-choice helpers; the data source factories |
 | `ui/Components.kt` | Backdrop, TrailerVideo, cards, AppTile, TopBar, Clock |
 | `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile). Which tile the user is on: `place()`, not `lastKey()` (focus passes through the tab bar while a menu closes). `KeepFocus`: a list that can change under the focus hands it on. `keepsColumn` (a held Up or Down in a grid) and `onPlayKey` (the remote's Play on a tile or a page) |
-| `ui/FocusRules.kt` | the focus and key decisions as pure functions (who takes over from a tile that left, when a row goes to its start, when a pill opens its tab, what Back does first, which OK counts for nothing, when a held key waits in a grid); unit tested |
+| `ui/FocusRules.kt` | the focus and key decisions as pure functions (who takes over from a tile that left, when the focus is lost, when a row goes to its start, when a pill opens its tab, what Back does first, which OK counts for nothing, when a held key waits in a grid); unit tested |
 | `ui/Scrolling.kt` | BringIntoView springs, `Glide` easing |
 | `ui/Motion.kt` | sheen effect, `fadeWithoutBuffer`, `FadeVisibility`, list-item fade-in (`rememberAddedKeys`, `fadeInIfAdded`) |
 | `seerr/` | SeerrClient (Seerr's API, sign-in with the Plex account) and its models |
@@ -105,12 +105,12 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - With a real remote Compose's text field takes Left, Right and OK for itself; adb's keys are a virtual device and do not show that. Test the field with a `uinput` D-pad; on the TV (Android 12) with `hid` and a consumer-page descriptor (Menu Up, Down, Left, Right, Pick). A HID keyboard would hide the on-screen one.
 
 ## Rules of the focus
-- Something on screen always has the focus. A list, row or line of buttons that can change under it gets a `KeepFocus` (one per screen or tab, outside the lazy item that may leave).
+- Something on screen always has the focus. A list, row or line of buttons that can change under it gets a `KeepFocus` (one per screen or tab, outside the lazy item that may leave). The root's safety net (`focusLost`) also takes it off Home's tile when the screen on top has not: the root swallows the arrows and OK meanwhile.
 - The focus moves only when the person moves it, or when its tile has left: then to a neighbour (`focusAfterChange`), never to the screen's first tile.
 - After the player the focus is on the show's card in Up Next, however many episodes ran: `leftInUpNext` (ShelfViewModel) shows at once what the server will send (`upNextAfterPlaying`) and holds an older answer to it until the final report is in; a refresh that comes while the player is still up follows the show (`watching` in `focusAfterChange`). A title marked from the menu is not followed: the person stays where they are.
 - A tile that left while a page lay over it and is back when the page closes has the focus again (`FocusMemory.returned`).
 - Home's hero shows a title of Home whenever Home is in front (`homeHero`, `HomeHeroStays`): a tile of Home with a title tells its focus with `onHomeTile`, never by setting `spotlight` alone.
-- Asking for the default tile (`pending = DEFAULT`) also brings Home or a grid to its top (`DefaultTileInView`).
+- Asking for the default tile (`pending = DEFAULT`) brings its screen to the top (`DefaultTileInView`). A lazy list or grid whose default tile can be scrolled out of view needs one: it comes back at the scroll it was left at (`SaveableStateProvider`), a tile out of view is not composed, and nobody answers (1.10.1: Search left scrolled down opened dead, every time).
 - A title page opened anew starts on Play at its top; one come back to is as it was left (`HeroHandoff.anew`, from `Arrival`).
 - Home lands on `homeLanding`: Up Next, else the button of the line in its place, else the first app. While that line is there Home stays at its very top for Apps (`homeScroll`), so it can be read. A focus nobody moved follows when the landing changes (`followsLanding`).
 - A held Up or Down in a grid waits while the row it goes to is not laid out (`keepsColumn`): the lazy grid builds such a row one tile at a time, the last one first, and the focus took that one. Only a held key's repeats wait, never a single press.

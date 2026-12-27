@@ -425,18 +425,19 @@ internal suspend fun LazyListState.keepInView(key: Any, at: Int) {
 class BackToTop { var go: () -> Boolean = { false } }
 
 /**
- * The tile the screen lands on by default can only take the focus once it is on screen. Whatever asks for it (HOME, Back from
- * below, a remembered tile that is gone) brings the tab to its top with [toTop]: a glide, or a cut on a tab that was just built.
+ * The tile a screen lands on by default can only take the focus once it is on screen, and a lazy list or grid comes back at the
+ * scroll it was left at. Whatever asks for that tile (a screen opened anew, HOME, Back from below, a remembered tile that is
+ * gone) brings the screen to its top with [toTop]: a glide, or a cut on a screen or tab that was just built.
  */
 @Composable
-private fun DefaultTileInView(vm: ShelfViewModel, toTop: suspend (glide: Boolean) -> Unit) {
+internal fun DefaultTileInView(vm: ShelfViewModel, toTop: suspend (glide: Boolean) -> Unit) {
     val mem = vm.focus
     val here = LocalTilesFocusable.current // the tab that fades out keeps its place
-    val home = Screen.Home.toString()
+    val screen = LocalFocusScope.current
     LaunchedEffect(Unit) {
         var fresh = true
         // Collected, not restarted: the glide goes on when the tile has taken the focus.
-        snapshotFlow { (mem.current == home && mem.pending == FocusMemory.DEFAULT) to vm.homeReset }.collect { (asked, _) ->
+        snapshotFlow { (mem.current == screen && mem.pending == FocusMemory.DEFAULT) to vm.homeReset }.collect { (asked, _) ->
             val glide = !fresh
             fresh = false
             if (asked && here()) launch { toTop(glide) }

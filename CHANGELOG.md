@@ -10,6 +10,10 @@ Verification levels used below:
 
 ## [Unreleased]
 
+### Fixed
+- **A screen left scrolled down no longer opens dead.** In 1.10.1 Search (Find a Movie, the magnifier, the remote's Search key) that had been left below its first rows opened with its old results and no focus: every key but Back did nothing, each time, until Shelf restarted. A list or grid comes back at the scroll it was left at, so Speak was not there to take the focus. Search opened anew now starts at its top; one come back to is as it was left, as before. Settings, the Media Server list and Choose Apps go to their top the same way when the row or app left on is gone (an uninstalled app).
+- The root's safety net also steps in when a screen on top has not taken the focus from Home's tile, instead of only when nothing has it.
+
 ### Open items
 - **1.8.0, still to check on the TV** (installed and walked there in silent mode, see its Verification; `adb logcat -s Shelf`):
   - the first Download: `seerr: signed in, auto-request movies=off shows=off` (on: turn it off in Settings first, or every title added downloads). Undo within 5 s sends nothing; a real one: `seerr request movie tmdb=<id>: 201`, then the percent and Play by themselves. Seerr keeps the Plex token Shelf signs in with. A show with seasons already there or requested: the shape of `requests[].seasons[]` is assumed.

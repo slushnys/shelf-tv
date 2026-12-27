@@ -26,6 +26,8 @@ import androidx.tv.material3.darkColorScheme
 import dev.shelf.tv.ui.Backdrop
 import dev.shelf.tv.ui.DetailScreen
 import dev.shelf.tv.ui.FocusFallback
+import dev.shelf.tv.ui.focusCovered
+import dev.shelf.tv.ui.focusLost
 import dev.shelf.tv.ui.HomeTab
 import dev.shelf.tv.ui.HomeTopBar
 import dev.shelf.tv.ui.Glide
@@ -301,14 +303,19 @@ private fun Root(vm: ShelfViewModel) {
 
     // Something on screen always has the focus. Back from a screensaver, standby or another app Compose's own pick can land
     // nowhere (a layer refusing entry), and so can a tile that leaves with nobody to hand the focus on: every key is dead then.
-    // The remembered tile gets it back, and when neither it nor the default one is there, whatever comes first. The player
-    // screen does the same for itself, the menu holds the focus by itself.
+    // They are as dead while a screen on top leaves it on Home's tile (focusLost). The remembered tile gets it, and when neither
+    // that nor the default one is there, whatever comes first in the top layer. The player screen does the same for itself,
+    // the menu holds the focus by itself.
     val windowInfo = LocalWindowInfo.current
     val anyFocus = remember { mutableStateOf(false) }
+    val homeFocused = remember { mutableStateOf(false) }
     val topLayer = remember { FocusRequester() }
     LaunchedEffect(windowInfo) {
-        snapshotFlow { windowInfo.isWindowFocused && !anyFocus.value && vm.screen !is Screen.Player && vm.menuFor == null }.collectLatest { lost ->
-            if (!lost) return@collectLatest
+        // The screen itself, not a yes: another one that opens meanwhile gets the whole of the waits.
+        snapshotFlow {
+            vm.screen.takeIf { focusLost(it, windowInfo.isWindowFocused, vm.menuFor != null, anyFocus.value, homeFocused.value) }
+        }.collectLatest { lost ->
+            if (lost == null) return@collectLatest
             delay(150) // Compose's own pick, and whoever hands the focus on, first
             if (vm.focus.pending == null) vm.focus.restore()
             delay(1_200) // the remembered tile, then the default one (FocusFallback)
@@ -321,7 +328,6 @@ private fun Root(vm: ShelfViewModel) {
     val lastMove = androidx.compose.runtime.remember { longArrayOf(0L) }
     /** The OK being pressed counts for nothing ([strayOk]). */
     val stray = remember { booleanArrayOf(false) }
-    val homeFocused = remember { booleanArrayOf(false) }
     Box(
         Modifier
             .fillMaxSize()
@@ -329,7 +335,7 @@ private fun Root(vm: ShelfViewModel) {
             // window background is already black; a second full-screen fill costs GPU time on TV
             .onPreviewKeyEvent { e ->
                 // Until a new screen has taken the focus it is still on Home's tile: the keys must not move or open what is covered.
-                val hidden = homeFocused[0] && vm.screen != Screen.Home
+                val hidden = focusCovered(vm.screen, homeFocused.value)
                 if (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter) {
                     // The player and the trailer decide for themselves; a menu's card does too (its question waits for a press of its own).
                     val guarded = vm.menuFor == null && vm.screen !is Screen.Player && vm.screen != Screen.Trailer
@@ -351,7 +357,7 @@ private fun Root(vm: ShelfViewModel) {
                         vm.push(Screen.Search); true
                     }
                     // Nor the page behind a menu that is about to take the focus.
-                    (e.key in DPad || (e.key in PLAY_KEYS && !vm.musicElsewhere())) && (hidden || (homeFocused[0] && vm.menuFor != null)) -> true
+                    (e.key in DPad || (e.key in PLAY_KEYS && !vm.musicElsewhere())) && (hidden || (homeFocused.value && vm.menuFor != null)) -> true
                     e.key in DPad -> {
                         val now = SystemClock.uptimeMillis()
                         val pill = tabOfTile(vm.focus.place())
@@ -400,7 +406,7 @@ private fun Root(vm: ShelfViewModel) {
                     }
                     // Evaluated when focus moves, so it always reflects the current top layer.
                     .focusProperties { onEnter = { if (vm.screen != Screen.Home) cancelFocusChange() } }
-                    .onFocusChanged { homeFocused[0] = it.hasFocus }
+                    .onFocusChanged { homeFocused.value = it.hasFocus }
                     .then(if (homeVisible) Modifier.focusRequester(topLayer) else Modifier)
                     .focusGroup()
             ) {

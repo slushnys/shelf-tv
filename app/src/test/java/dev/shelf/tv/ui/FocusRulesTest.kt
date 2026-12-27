@@ -254,6 +254,41 @@ class FocusRulesTest {
         assertNull(a.sinceChange(9_050))
     }
 
+    // ---------------------------------------------------------------- focus that no key reaches
+
+    private fun lost(
+        screen: Screen, windowFocused: Boolean = true, menu: Boolean = false, anyFocus: Boolean = true, homeFocused: Boolean = false,
+    ) = focusLost(screen, windowFocused, menu, anyFocus, homeFocused)
+
+    @Test fun `a screen that leaves the focus on Home's tile loses it`() {
+        for (screen in listOf(Screen.Search, Screen.Settings, Screen.ManageApps, Screen.ServerPick, Screen.Seerr, Screen.Detail("1"), Screen.Login, Screen.JellyfinLogin)) {
+            assertTrue("$screen", lost(screen, homeFocused = true))
+            assertFalse("$screen", lost(screen)) // it has taken it
+        }
+        assertFalse(lost(Screen.Home, homeFocused = true)) // Home's own tile is where it belongs
+    }
+
+    @Test fun `nothing with the focus is lost on every screen but the player`() {
+        for (screen in listOf(Screen.Home, Screen.Search, Screen.Trailer)) assertTrue("$screen", lost(screen, anyFocus = false))
+        assertFalse(lost(Screen.Player("1"), anyFocus = false))
+    }
+
+    @Test fun `what holds the focus itself is left alone`() {
+        assertFalse(lost(Screen.Player("1"), homeFocused = true))
+        assertFalse(lost(Screen.Trailer, homeFocused = true))
+        assertFalse(lost(Screen.Search, menu = true, homeFocused = true))
+        assertFalse(lost(Screen.Home, menu = true, anyFocus = false))
+        // Another window is in front (a screensaver, the microphone's question).
+        assertFalse(lost(Screen.Search, windowFocused = false, homeFocused = true))
+        assertFalse(lost(Screen.Home, windowFocused = false, anyFocus = false))
+    }
+
+    @Test fun `keys do nothing on the tile a screen covers`() {
+        assertTrue(focusCovered(Screen.Search, homeFocused = true))
+        assertFalse(focusCovered(Screen.Search, homeFocused = false))
+        assertFalse(focusCovered(Screen.Home, homeFocused = true))
+    }
+
     // ---------------------------------------------------------------- what is said and asked
 
     @Test fun `only an answer says there are no episodes`() {

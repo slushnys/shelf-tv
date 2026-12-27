@@ -67,6 +67,24 @@ fun rowGoesToStart(was: String?, first: String?, atStart: Boolean, place: String
 fun gridWaitsFor(at: Int, step: Int, count: Int, laidOut: (Int) -> Boolean): Int? =
     (at + step).takeIf { at >= 0 && it in 0 until count && !laidOut(it) }
 
+// ---------------------------------------------------------------- focus that no key reaches
+
+/**
+ * The focus is still on a tile of Home ([homeFocused]) while [screen] lies over it: a screen that has just opened and not taken
+ * it yet. The keys must not move or open what is covered, so until it has, they do nothing but Back.
+ */
+fun focusCovered(screen: Screen, homeFocused: Boolean): Boolean = homeFocused && screen != Screen.Home
+
+/**
+ * The root's safety net has to give the focus to something on [screen], the one on top: nothing has it ([anyFocus] false), or
+ * it is covered ([focusCovered]) and stays there. Not while the window is in the background, and not in what holds the focus
+ * itself: the player, an open menu ([menu]), the trailer over Home. A screen that opens normally takes it long before the net
+ * does anything.
+ */
+fun focusLost(screen: Screen, windowFocused: Boolean, menu: Boolean, anyFocus: Boolean, homeFocused: Boolean): Boolean =
+    windowFocused && !menu && screen !is Screen.Player &&
+        (!anyFocus || (screen != Screen.Trailer && focusCovered(screen, homeFocused)))
+
 // ---------------------------------------------------------------- the tab bar
 
 /** A pill holding the focus this long opens its tab; one the focus only passes over on the way to Settings opens nothing. */

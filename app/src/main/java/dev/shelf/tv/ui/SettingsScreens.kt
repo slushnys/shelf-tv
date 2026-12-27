@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -135,9 +137,12 @@ fun ServerPickScreen(vm: ShelfViewModel) {
         vm,
         listOf(FocusRow("servers", found.orEmpty().map { f -> "found" + f.kind + f.id } + listOfNotNull("jfaddr", "plexacct", "rescan".takeIf { found != null }, "skipsrv".takeIf { firstRun }), "jfaddr")),
     )
+    val page = rememberLazyListState()
+    DefaultTileInView(vm) { glide -> if (glide) page.animateScrollToItem(0) else page.scrollToItem(0) }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
-            Modifier.fillMaxSize().padding(horizontal = 220.dp),
+            state = page,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 220.dp),
             contentPadding = PaddingValues(top = 70.dp, bottom = 60.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -353,9 +358,12 @@ fun SettingsScreen(vm: ShelfViewModel) {
     val list = vm.watchlist
     // Where Seerr stands, as the rows below say it: asked when Settings opens.
     LaunchedEffect(Unit) { list.probe(); list.loadInfo(force = true) }
+    val page = rememberLazyListState()
+    DefaultTileInView(vm) { glide -> if (glide) page.animateScrollToItem(0) else page.scrollToItem(0) }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
-            Modifier.fillMaxSize().padding(horizontal = 220.dp),
+            state = page,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 220.dp),
             contentPadding = PaddingValues(top = 70.dp, bottom = 60.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -725,8 +733,11 @@ fun SeerrScreen(vm: ShelfViewModel) {
 @Composable
 fun ManageAppsScreen(vm: ShelfViewModel) {
     val mem = vm.focus
+    val grid = rememberLazyGridState()
+    DefaultTileInView(vm) { glide -> if (glide) grid.animateScrollToItem(0) else grid.scrollToItem(0) }
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
+            state = grid,
             columns = GridCells.Fixed(4),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = Tok.Edge, end = Tok.Edge, top = 60.dp, bottom = 60.dp),

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -314,6 +315,9 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
     }
 
     KeepFocus(vm, remember(results, online) { listOf(FocusRow("field", listOf("search-field")), FocusRow("results", (results.orEmpty() + online.orEmpty()).map { "q" + it.ratingKey })) })
+    // The field and Speak stand in the grid's first row: opened anew, it starts there, wherever it was left.
+    val grid = rememberLazyGridState()
+    DefaultTileInView(vm) { glide -> if (glide) grid.animateScrollToItem(0) else grid.scrollToItem(0) }
     val keyboard = LocalSoftwareKeyboardController.current
     val firstTile = remember { FocusRequester() }
     val firstKey = (results?.firstOrNull() ?: online?.firstOrNull())?.ratingKey
@@ -329,6 +333,7 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
         },
     ) {
         LazyVerticalGrid(
+            state = grid,
             columns = GridCells.Fixed(6),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = Tok.Edge, end = Tok.Edge, top = 48.dp, bottom = 60.dp),
