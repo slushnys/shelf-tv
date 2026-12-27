@@ -100,11 +100,11 @@ class SeerrClient {
         get(s, "/media?filter=$filter&take=100&sort=modified", SeerrMediaList.serializer()).results
 
     /**
-     * Asks for a title in the default quality (no 4K, profile or server is named: that is the owner's choice). A 403 throws
-     * (signed out, not permitted, quota, blocklist: [SeerrException.words]).
+     * Asks for a title in the default quality (no 4K or profile is named: that is the owner's choice). [serverId] only where
+     * Seerr has no default server ([requestServer]). A 403 throws (signed out, not permitted, quota, blocklist: [SeerrException.words]).
      */
-    suspend fun request(s: SeerrSession, show: Boolean, tmdb: Int, seasons: List<Int>?, tvdb: Int?): SeerrRequestAnswer {
-        val answer = call(s.base, "/request", s.cookie, "POST", requestBody(show, tmdb, seasons, tvdb))
+    suspend fun request(s: SeerrSession, show: Boolean, tmdb: Int, seasons: List<Int>?, tvdb: Int?, serverId: Int? = null): SeerrRequestAnswer {
+        val answer = call(s.base, "/request", s.cookie, "POST", requestBody(show, tmdb, seasons, tvdb, serverId))
         if (answer.code != 409 && answer.code !in 200..299) throw SeerrException(answer.code, words(answer.body))
         val status = runCatching {
             ((json.parseToJsonElement(answer.body) as? JsonObject)?.get("status") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
@@ -128,12 +128,16 @@ class SeerrClient {
         get(s, "/service/$kind/$id", SeerrServiceDetail.serializer())
 }
 
-fun requestBody(show: Boolean, tmdb: Int, seasons: List<Int>?, tvdb: Int?): String = buildJsonObject {
+fun requestBody(show: Boolean, tmdb: Int, seasons: List<Int>?, tvdb: Int?, serverId: Int? = null): String = buildJsonObject {
     put("mediaType", if (show) "tv" else "movie")
     put("mediaId", tmdb)
     if (show) {
         if (seasons != null) put("seasons", JsonArray(seasons.map { JsonPrimitive(it) })) else put("seasons", "all")
         if (tvdb != null) put("tvdbId", tvdb)
+    }
+    if (serverId != null) {
+        put("is4k", false)
+        put("serverId", serverId)
     }
 }.toString()
 

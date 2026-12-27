@@ -67,6 +67,7 @@ class WatchlistStoreTest {
     @Volatile private var requestReply = Reply(201, """{"id":1,"status":2}""")
     @Volatile private var autoMovies = false
     @Volatile private var movieReply = Reply(body = "{}")
+    @Volatile private var services = Reply(body = "[]")
 
     private lateinit var fake: FakeHttp
     private val prefs = Prefs(StorePrefs())
@@ -97,7 +98,7 @@ class WatchlistStoreTest {
             path.startsWith("/api/v1/media") -> Reply(body = """{"results":[]}""")
             path.startsWith("/api/v1/movie/") -> movieReply
             path.startsWith("/api/v1/user/") -> Reply(body = """{"watchlistSyncMovies":$autoMovies,"watchlistSyncTv":false}""")
-            path.startsWith("/api/v1/service/") -> Reply(body = "[]")
+            path.startsWith("/api/v1/service/") -> services
             else -> Reply(404)
         }
     }
@@ -219,6 +220,27 @@ class WatchlistStoreTest {
         assertTrue(requests().single().body.contains(""""mediaType":"movie""""))
         assertEquals("said where no page shows the countdown", "Film a downloads in 1 seconds. Hold OK on it to undo.", said.first())
         assertFalse("too late to undo", w.store.undo("pd:a"))
+    }
+
+    @Test fun withoutADefaultServerTheRequestNamesTheOnlyOne() = test { w ->
+        services = Reply(body = """[{"id":0,"is4k":false,"isDefault":false},{"id":1,"is4k":true,"isDefault":true}]""")
+        loaded(w.store)
+        w.store.press("pd:a")
+        until("sent") { w.store.downloadState("pd:a") == DownloadState.Requested }
+        assertTrue(requests().single().body, requests().single().body.contains(""""serverId":0"""))
+    }
+
+    @Test fun aRequestSeerrWouldSendNowhereIsNotMade() = test { w ->
+        services = Reply(body = """[{"id":0},{"id":1}]""")
+        loaded(w.store)
+        w.store.press("pd:a")
+        until("said") { w.store.downloadState("pd:a") is DownloadState.Failed }
+        assertEquals(DownloadState.Failed(undecidedLine(show = false)), w.store.downloadState("pd:a"))
+        services = Reply(500) // not known where it would go: not asked either
+        delay(800)
+        w.store.press("pd:a")
+        until("said again") { (w.store.downloadState("pd:a") as? DownloadState.Failed)?.message?.contains("has a problem") == true }
+        assertTrue(requests().isEmpty())
     }
 
     @Test fun undoSendsNothing() = test(countdownMs = 1500) { w ->

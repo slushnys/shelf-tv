@@ -10,6 +10,9 @@ Verification levels used below:
 
 ## [Unreleased]
 
+### Fixed
+- **Download when Seerr has no default server.** Seerr approves a request that names no server and then sends it nowhere when no Radarr (or Sonarr) is its "Default Server": the title stayed "Requested" for ever. Shelf now names the server when there is only one that fits, and says where to choose one when there are several (`requestServer`). Naming a server counts in Seerr only for an account that may manage requests or use advanced ones; for another account a default has to be set.
+
 ### Open items
 - **1.8.0, still to check on the TV** (installed and walked there in silent mode, see its Verification; `adb logcat -s Shelf`):
   - the first Download: `seerr: signed in, auto-request movies=off shows=off` (on: turn it off in Settings first, or every title added downloads). Undo within 5 s sends nothing; a real one: `seerr request movie tmdb=<id>: 201`, then the percent and Play by themselves. Seerr keeps the Plex token Shelf signs in with. A show with seasons already there or requested: the shape of `requests[].seasons[]` is assumed.

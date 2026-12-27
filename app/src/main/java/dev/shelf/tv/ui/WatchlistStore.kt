@@ -574,7 +574,7 @@ class WatchlistStore(
         infoAt = now()
         for ((show, kind) in listOf(false to "radarr", true to "sonarr")) {
             try {
-                val service = withSession { seerr.services(it, kind) }.firstOrNull { it.isDefault && !it.is4k } ?: continue
+                val service = withSession { seerr.services(it, kind) }.let(::requestService) ?: continue
                 val detail = withSession { seerr.service(it, kind, service.id) }
                 val profile = detail.profiles.firstOrNull { it.id == service.activeProfileId }?.name ?: continue
                 qualities[show] = SeerrQuality(profile, detail.rootFolders.firstOrNull { it.path == service.activeDirectory }?.freeSpace)
@@ -814,7 +814,10 @@ class WatchlistStore(
                 signingIn = false
                 scope.launch { loadInfo() }
             }
-            val answer = withSession { seerr.request(it, t.isShow, tmdb, seasons, t.externalNumber("tvdb")) }
+            // Read for every request: without this answer it could be taken and never sent on.
+            val to = requestServer(withSession { seerr.services(it, if (t.isShow) "sonarr" else "radarr") })
+            if (to == RequestServer.Undecided) return fail(key, t.title, undecidedLine(t.isShow))
+            val answer = withSession { seerr.request(it, t.isShow, tmdb, seasons, t.externalNumber("tvdb"), (to as? RequestServer.Only)?.id) }
             Log.i(TAG, "seerr request $type tmdb=$tmdb: ${answer.code}")
             readFailed.remove(key)
             val mediaKey = "$type:$tmdb"

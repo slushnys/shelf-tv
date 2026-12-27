@@ -56,5 +56,6 @@ class SeerrClientTest {
         assertEquals("""{"mediaType":"movie","mediaId":5}""", requestBody(show = false, tmdb = 5, seasons = null, tvdb = 7))
         assertEquals("""{"mediaType":"tv","mediaId":5,"seasons":[1,2],"tvdbId":7}""", requestBody(show = true, tmdb = 5, seasons = listOf(1, 2), tvdb = 7))
         assertEquals("""{"mediaType":"tv","mediaId":5,"seasons":"all"}""", requestBody(show = true, tmdb = 5, seasons = null, tvdb = null))
+        assertEquals("""{"mediaType":"movie","mediaId":5,"is4k":false,"serverId":0}""", requestBody(show = false, tmdb = 5, seasons = null, tvdb = null, serverId = 0))
     }
 }
