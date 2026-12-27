@@ -19,7 +19,7 @@ Verification levels used below:
   - Sign In to Plex Again (Settings, Watchlist; there only while plex.tv refuses the sign-in): read, never walked, it needs a real account.
   - fluency of the Watchlist row with 20-30 titles.
 - **Watchlist, known limits:** a Plex library matched by legacy agents (no `plex://` guids) is not recognised as holding a title, so Download is offered (Seerr then answers that it is there); a requested show asks for no further season until Seerr has finished the first; a Jellyfin library's titles cannot be added from their menu (no Plex id), only through Search or the phone.
-- **1.10.1, first on the TV:** install, crash log; then with the remote: a series from the second or third card of Up Next through two episodes, Back: the focus is on that show's next episode.
+- **1.10.1, still to check on the TV with the remote:** a series from the second or third card of Up Next through two episodes, Back: the focus is on that show's next episode.
 - **1.10.0, still to check on the TV** (`adb logcat -s Shelf`; the rest of it was checked there on 2026-12-27, see its Verification):
   - Speak with a voice (lines `voice:`): "While using the app" on the first press, a title spoken without touching the remote's microphone key is searched, a second one replaces it; the keyboard's and the remote's microphone replace the selected words too; Back or HOME while it listens. The TV's speech service has never answered Shelf itself yet: `voice: listening` with no `ready` or `error` after it would mean it does not.
   - a film with sound right after a YouTube trailer (`passthrough=yes tunneling=yes` as before); a trailer that starts with an advertisement.
@@ -149,7 +149,8 @@ What a cold review of 1.10.0 found, walked by somebody who did not know what had
 - Built (R8), lint without errors, 333 unit tests.
 - On the Android TV emulator against pretended servers, before and after: the focus after the next episode 0 of 3, then 6 of 6; Next, a refresh that fails or comes 7 s late, from the show's page, left in the credits 3 of 3 each; the strip, three episodes in a row, from Search, HOME, a report sent late, the last episode once each. Remove and Add 0 of 3, then 6 of 6. The hero 0 of 3 in each of its three cases, then 6 of 6. Speak's errors 7, 6 and 2 after a word: searched.
 - An independent reading of the change: nothing wrong with Plex; three rare cases in which Up Next is off for the seconds until the refresh (see `[Unreleased]`). The next episode, Remove and Add, the hero after Search and Speak's "no match" walked once more on the release's own debug build, crash log empty.
-- Jellyfin: unit tests only. **Not on the TV yet.**
+- On the TV (installed 2026-12-27, 21:12): Home comes up whole with Up Next in order and the film's place kept, no lock on the screen, crash log empty. None of the fixes was walked there.
+- Jellyfin: unit tests only.
 
 ## [1.10.0] - 2026-12-27
 
