@@ -255,7 +255,7 @@ fun Modifier.introRise(vm: ShelfViewModel, index: Int): Modifier {
 @Composable
 private fun SpotlightHero(vm: ShelfViewModel, height: Dp, summaryLines: Int) {
     val spot = vm.spotlight
-    Hero(spot, height = if (spot == null) 24.dp else height, summaryLines = summaryLines, logo = vm::logo, imdb = vm::imdb)
+    Hero(spot, height = if (spot == null) 24.dp else height, summaryLines = summaryLines, logo = vm::logo, imdb = vm::imdb, watchedOnline = vm.watchlist::watchedOnline)
 }
 
 private const val HERO_OUT_MS = 110
@@ -268,6 +268,8 @@ fun Hero(
     summaryLines: Int = 3,
     logo: (PlexItem) -> String? = { null },
     imdb: (PlexItem) -> Double? = { null },
+    /** The Plex account has watched it: for a title that is not in the library. */
+    watchedOnline: (PlexItem) -> Boolean = { false },
 ) {
     Box(
         Modifier.fillMaxWidth().height(height).padding(start = Tok.Edge, end = Tok.Edge, top = HERO_TOP),
@@ -332,7 +334,7 @@ fun Hero(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                val meta = listOfNotNull(metaLine(it).takeIf { s -> s.isNotBlank() }, if (it.progress > 0f) remaining(it) else null)
+                val meta = listOfNotNull(metaLine(it, watched = watchedOnline(it)).takeIf { s -> s.isNotBlank() }, if (it.progress > 0f) remaining(it) else null)
                     .joinToString("  ·  ")
                 Box(stagger(1)) { MetaRow(imdb(it), meta) }
                 val summary = it.summary

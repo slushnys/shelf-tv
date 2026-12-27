@@ -10,9 +10,17 @@ import java.io.File
 @Serializable
 data class CachedDetail(val at: Long, val item: PlexItem)
 
-/** The Watchlist as last seen: the rows in order, and the details read for them. */
+/** Whether the account has watched an online title, and when it was asked. */
 @Serializable
-data class WatchlistSnapshot(val items: List<PlexItem> = emptyList(), val details: Map<String, CachedDetail> = emptyMap())
+data class CachedSeen(val at: Long, val seen: Boolean)
+
+/** The Watchlist as last seen: the rows in order, and the details and watched marks read for them. */
+@Serializable
+data class WatchlistSnapshot(
+    val items: List<PlexItem> = emptyList(),
+    val details: Map<String, CachedDetail> = emptyMap(),
+    val seen: Map<String, CachedSeen> = emptyMap(),
+)
 
 /** watchlist.json in [dir], beside Home's snapshot, so the row is there on the first frame. */
 class WatchlistCache(dir: File) {

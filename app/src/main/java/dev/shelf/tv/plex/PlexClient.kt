@@ -23,6 +23,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import dev.shelf.tv.server.DirectStreamPlan
+import dev.shelf.tv.server.FilmFiles
 import dev.shelf.tv.server.ScrubThumbs
 import dev.shelf.tv.server.UpNext
 import dev.shelf.tv.ui.RequestFailure
@@ -136,25 +137,48 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
                     probes.forEach { it.cancel() }
                     best
                 }
-                reachable?.let { PlexServer(res.clientIdentifier, res.name, it.uri.trimEnd('/'), token) }
+                reachable?.let { PlexServer(res.clientIdentifier, res.name, it.uri.trimEnd('/'), token, owned = res.owned) }
             }
         }.awaitAll().filterNotNull()
     }
 
     // ---------- plex.tv online: the Watchlist, its titles and its search (the account's token, never a server's) ----------
 
+    /** The online services take `includeUserState` where it was tried. When they fail with it and not without, it is not asked again. */
+    @Volatile private var asksStates = true
+
+    /** [ask] with the account's watched marks asked for beside what it reads; without them should the service not take that. */
+    private suspend fun <T> withStates(ask: suspend (extra: String) -> T): T {
+        if (!asksStates) return ask("")
+        return try {
+            ask("&includeUserState=1")
+        } catch (e: PlexHttpException) {
+            if (e.code == 401 || e.code == 429) throw e
+            withoutStates("HTTP ${e.code}", ask)
+        } catch (e: IllegalArgumentException) { // an answer that cannot be read
+            withoutStates("unreadable", ask)
+        }
+    }
+
+    private suspend fun <T> withoutStates(why: String, ask: suspend (extra: String) -> T): T = ask("").also {
+        asksStates = false
+        Log.i("Shelf", "watched online: the lists do not take the question ($why)")
+    }
+
     /**
      * The whole Watchlist, newest added first, a page at a time. [etag] (from a complete read, with no write since) goes with
      * the first page: unchanged, the answer is [WatchlistRead.Unchanged]. Any failing page throws: half a list is no list.
      */
-    suspend fun watchlist(accountToken: String, etag: String? = null): WatchlistRead {
+    suspend fun watchlist(accountToken: String, etag: String? = null): WatchlistRead = withStates { watchlist(accountToken, etag, it) }
+
+    private suspend fun watchlist(accountToken: String, etag: String?, extra: String): WatchlistRead {
         val items = LinkedHashMap<String, PlexItem>() // a change between pages can repeat a row
         var start = 0
         var skipped = 0
         var tag: String? = null
         while (start < WATCHLIST_MOST) {
             val url = PlexCloud.discover + "/library/sections/watchlist/all?sort=watchlistedAt:desc&includeGuids=1" +
-                "&X-Plex-Container-Start=$start&X-Plex-Container-Size=$WATCHLIST_PAGE"
+                "&X-Plex-Container-Start=$start&X-Plex-Container-Size=$WATCHLIST_PAGE$extra"
             val asked = if (start == 0) etag else null
             val req = Request.Builder().url(url).plexHeaders(accountToken)
                 .apply { if (asked != null) header("If-None-Match", asked) }.get().build()
@@ -178,18 +202,33 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
 
     /** One online title in full: summary, ratings, cast, logo, external ids. */
     suspend fun catalogItem(accountToken: String, id: String): PlexItem? {
-        val body = get("${PlexCloud.discover}/library/metadata/$id?includeGuids=1", accountToken)
-        return withContext(Dispatchers.Default) { parseCatalogPage(json, body).items.firstOrNull() }
+        return withStates {
+            val body = get("${PlexCloud.discover}/library/metadata/$id?includeGuids=1$it", accountToken)
+            withContext(Dispatchers.Default) { parseCatalogPage(json, body).items.firstOrNull() }
+        }
     }
 
     /** Movies and shows Plex knows that match [query], best first, the noise left out. */
     suspend fun catalogSearch(accountToken: String, query: String): List<PlexItem> {
-        val body = get(
-            "${PlexCloud.discover}/library/search?query=${uriEncode(query)}&limit=12&searchTypes=movies,tv" +
-                "&searchProviders=discover&includeMetadata=1",
-            accountToken,
-        )
-        return withContext(Dispatchers.Default) { parseCatalogSearch(json, body) }
+        return withStates {
+            val body = get(
+                "${PlexCloud.discover}/library/search?query=${uriEncode(query)}&limit=12&searchTypes=movies,tv" +
+                    "&searchProviders=discover&includeMetadata=1$it",
+                accountToken,
+            )
+            withContext(Dispatchers.Default) { parseCatalogSearch(json, body) }
+        }
+    }
+
+    /** The account has watched online title [id], on whatever server. Throws when it cannot say. */
+    suspend fun seenOnline(accountToken: String, id: String, show: Boolean): Boolean {
+        val body = get("${PlexCloud.metadata}/library/metadata/${uriEncode(id)}/userState", accountToken)
+        return parseUserState(json, body, show)
+    }
+
+    /** Marks online title [id] as watched on the account. */
+    suspend fun markSeenOnline(accountToken: String, id: String) {
+        get("${PlexCloud.metadata}/actions/scrobble?key=${uriEncode(id)}&identifier=com.plexapp.plugins.library", accountToken)
     }
 
     /** Puts title [id] on the Watchlist or takes it off. The same again changes nothing. */
@@ -337,6 +376,41 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
             .method(method, if (method == "GET") null else ByteArray(0).toRequestBody())
             .build()
         http.run(req) { res -> if (!res.isSuccessful) throw PlexHttpException(res.code, path) }
+    }
+
+    override suspend fun filmFiles(server: PlexServer, ratingKey: String): FilmFiles {
+        val body = try {
+            get("${server.baseUrl}/library/metadata/$ratingKey?checkFiles=1", server.token)
+        } catch (e: PlexHttpException) {
+            if (e.code == 404) return FilmFiles.NONE
+            throw e
+        }
+        fun JsonObject.text(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+        fun JsonElement?.objects() = (this as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+        val container = json.parseToJsonElement(body).jsonObject["MediaContainer"] as? JsonObject ?: throw IOException("no answer about the file")
+        val item = container["Metadata"].objects().firstOrNull() ?: return FilmFiles.NONE
+        val parts = item["Media"].objects().flatMap { it["Part"].objects() }
+        // A title in the trash has no file; else each part says whether its own is on the disk. One that does not say is asked for a byte.
+        val there = item.text("deletedAt") == null && parts.any { p ->
+            p.text("exists")?.let { it == "1" || it == "true" } ?: p.text("key")?.let { partAnswers(server, it) } ?: false
+        }
+        return FilmFiles(
+            listed = true, there = there, paths = parts.mapNotNull { it.text("file") },
+            section = item.text("librarySectionID") ?: container.text("librarySectionID"),
+        )
+    }
+
+    private suspend fun partAnswers(server: PlexServer, key: String): Boolean {
+        val req = Request.Builder().url(server.baseUrl + key).plexHeaders(server.token).header("Range", "bytes=0-0").get().build()
+        val code = http.run(req) { it.code }
+        if (code != 404 && code !in 200..299) throw PlexHttpException(code, key)
+        return code != 404
+    }
+
+    override suspend fun lookAgain(server: PlexServer, was: FilmFiles) {
+        val section = was.section ?: return
+        for (folder in was.paths.map { it.substringBeforeLast('/') }.filter { it.isNotEmpty() }.distinct())
+            send(server, "GET", "/library/sections/$section/refresh?path=" + uriEncode(folder))
     }
 
     override suspend fun markWatched(server: PlexServer, ratingKey: String) =

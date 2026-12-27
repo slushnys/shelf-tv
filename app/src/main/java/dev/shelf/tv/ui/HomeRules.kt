@@ -89,9 +89,9 @@ suspend fun readLibrary(
         while (start < total) {
             val page = c.allPage(s, sec, sort, start, if (start == 0) 70 else 500) // small first page: the grid shows fast
             if (!current()) throw java.io.IOException("another server is shown")
-            if (page.items.isEmpty()) break
+            if (page.rows == 0) break
             page.items.filterTo(out) { seen.add(it.ratingKey) }
-            start += page.items.size
+            start += page.rows
             total = page.total
             onPage(out.toList())
         }

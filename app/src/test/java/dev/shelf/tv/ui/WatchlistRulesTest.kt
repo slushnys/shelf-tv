@@ -54,6 +54,18 @@ class WatchlistRulesTest {
     private fun media(status: Int, vararg requests: Int, downloads: List<SeerrDownload> = emptyList()) =
         MediaAnswer(SeerrMediaInfo(status = status, downloadStatus = downloads, requests = requests.map { SeerrRequestInfo(it) }))
 
+    @Test fun aRequestNamesItsServerOnlyWhereSeerrHasNoDefault() {
+        fun s(id: Int, default: Boolean = false, k4: Boolean = false) = dev.shelf.tv.seerr.SeerrService(id, is4k = k4, isDefault = default)
+        assertEquals(RequestServer.Default, requestServer(listOf(s(0), s(1, default = true))))
+        assertEquals(RequestServer.Default, requestServer(emptyList()))
+        assertEquals("a 4K server takes no such request", RequestServer.Default, requestServer(listOf(s(3, default = true, k4 = true))))
+        assertEquals(RequestServer.Only(0), requestServer(listOf(s(0), s(1, default = true, k4 = true))))
+        assertEquals(RequestServer.Undecided, requestServer(listOf(s(0), s(1))))
+        assertEquals(0, requestService(listOf(s(0), s(1, k4 = true)))?.id)
+        assertEquals(1, requestService(listOf(s(0), s(1, default = true)))?.id)
+        assertEquals(null, requestService(listOf(s(0), s(1))))
+    }
+
     @Test fun everyCase() {
         assertEquals(DownloadState.InLibrary, state(held = true))
         assertEquals(DownloadState.Counting(3), state(countdown = 3))

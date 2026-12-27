@@ -7,6 +7,7 @@ import dev.shelf.tv.seerr.SeerrDownload
 import dev.shelf.tv.seerr.SeerrMediaInfo
 import dev.shelf.tv.seerr.SeerrQuality
 import dev.shelf.tv.seerr.SeerrSeason
+import dev.shelf.tv.seerr.SeerrService
 import dev.shelf.tv.seerr.SeerrVideo
 import dev.shelf.tv.server.sameName
 import java.time.LocalDate
@@ -101,6 +102,40 @@ fun downloadState(
     return told ?: DownloadState.Checking
 }
 
+/** The Radarr or Sonarr a request goes to. */
+sealed interface RequestServer {
+    /** Seerr's default server. None set up at all is the same request: Seerr says what is wrong. */
+    data object Default : RequestServer
+    /** No default, but only this one it could be. */
+    data class Only(val id: Int) : RequestServer
+    /** Several and none the default: the choice is the owner's. */
+    data object Undecided : RequestServer
+}
+
+/**
+ * Seerr sends a request that names no server to its default one. Without a default it approves the request and sends it
+ * nowhere, without a word: so it is named then ([RequestServer.Only]), or not asked at all ([RequestServer.Undecided]).
+ */
+fun requestServer(services: List<SeerrService>): RequestServer {
+    val fit = services.filter { !it.is4k }
+    return when {
+        fit.isEmpty() || fit.any { it.isDefault } -> RequestServer.Default
+        fit.size == 1 -> RequestServer.Only(fit[0].id)
+        else -> RequestServer.Undecided
+    }
+}
+
+/** The server whose quality the page names: the one a request goes to. */
+fun requestService(services: List<SeerrService>): SeerrService? = when (val to = requestServer(services)) {
+    RequestServer.Default -> services.firstOrNull { it.isDefault && !it.is4k }
+    is RequestServer.Only -> services.firstOrNull { it.id == to.id && !it.is4k }
+    RequestServer.Undecided -> null
+}
+
+fun undecidedLine(show: Boolean): String = (if (show) "Sonarr" else "Radarr").let { kind ->
+    "Seerr has several $kind servers and none is the default. Choose one in Seerr: Settings, Services, $kind, Default Server."
+}
+
 private const val REQUEST_PENDING = 1
 private const val REQUEST_APPROVED = 2
 private const val REQUEST_DECLINED = 3
@@ -127,10 +162,10 @@ fun seerrState(info: SeerrMediaInfo?, moreSeasons: Boolean): DownloadState {
             moreSeasons -> DownloadState.CanAsk
             else -> DownloadState.Downloaded
         }
-        // Unknown or deleted: the last request says what happens.
+        // Unknown or deleted: the last request says what happens. One approved before the title was deleted fetches nothing any more.
         else -> when (asked.lastOrNull()) {
             REQUEST_PENDING -> DownloadState.WaitingForApproval
-            REQUEST_APPROVED -> DownloadState.Requested
+            REQUEST_APPROVED -> if (info.status == 7) DownloadState.CanAsk else DownloadState.Requested
             REQUEST_DECLINED -> DownloadState.Failed("Seerr declined the last request for this.")
             REQUEST_FAILED -> DownloadState.Failed("Seerr could not hand this over. Look at the request in Seerr.")
             else -> DownloadState.CanAsk
@@ -251,6 +286,12 @@ fun statusLine(
     DownloadState.Checking -> if (libraryFailed) "$server did not answer. Shelf tries again." else if (detailsFailed) "plex.tv did not answer. Shelf tries again." else ""
     DownloadState.InLibrary -> ""
 }
+
+/** What Seerr's old request for a deleted title stands in the way of: a new one is refused while it is there. */
+const val OLD_REQUEST = "Seerr still has the old request for this. Delete that request in Seerr, then press Download again."
+
+/** A watched mark of an online title is asked for again after a day. */
+const val SEEN_TTL_MS = 24 * 3_600_000L
 
 /** The mark at a Watchlist tile's corner; null: none of its own (a held title shows the library's marks). */
 fun tileBadge(held: PlexItem?, state: DownloadState): String? = when {

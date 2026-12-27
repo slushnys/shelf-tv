@@ -45,6 +45,14 @@ class DirectStreamPlan(
 /** Up Next as the server gave it; [complete] false: a part of it could not be read (Jellyfin's Next Up), so a title missing here is not gone. */
 class UpNext(val items: List<PlexItem>, val complete: Boolean = true)
 
+/**
+ * What a server says of a film's files. [listed]: it still has the title; [there]: at least one of its files can be read
+ * now. [paths] of the files on the server, and the Plex library ([section]) it is in, for [MediaClient.lookAgain].
+ */
+class FilmFiles(val listed: Boolean, val there: Boolean, val paths: List<String> = emptyList(), val section: String? = null) {
+    companion object { val NONE = FilmFiles(listed = false, there = false) }
+}
+
 /** Scrub thumbnails of one part, whichever server made them (Plex's BIF, Jellyfin's trickplay tiles). */
 interface ScrubThumbs {
     val size: Int
@@ -91,6 +99,10 @@ interface MediaClient {
      * will do, where asking means listing the whole library.
      */
     suspend fun findHeld(server: PlexServer, titles: List<PlexItem>, maxAgeMs: Long = 0): Map<String, PlexItem>
+    /** Whether [ratingKey]'s files are there, read from the disk, not from what the library last knew. Throws when the server cannot say. */
+    suspend fun filmFiles(server: PlexServer, ratingKey: String): FilmFiles
+    /** Has the server look at the folders of a film that was deleted: it may not have noticed. */
+    suspend fun lookAgain(server: PlexServer, was: FilmFiles)
     suspend fun markWatched(server: PlexServer, ratingKey: String)
     suspend fun markUnwatched(server: PlexServer, ratingKey: String)
     /** False when [removeFromContinueWatching] could not take [item] out of the row (the menu then leaves the action out). */

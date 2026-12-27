@@ -158,6 +158,15 @@ class Prefs(private val sp: SharedPreferences) {
         get() = sp.getString("seerr_address", null)
         set(v) = sp.edit().putString("seerr_address", v).apply()
 
+    /**
+     * The films Shelf had deleted (ui/FilmDeletion.kt), as JSON. Written before the setter returns: Shelf may be gone the
+     * next moment, and the library still lists the film.
+     */
+    var deletedFilms: String?
+        get() = sp.getString("deleted_films", null)
+        @android.annotation.SuppressLint("ApplySharedPref")
+        set(v) { sp.edit().putString("deleted_films", v).commit() }
+
     /** Small network/buffer readout in the player. */
     var playbackStats: Boolean
         get() = sp.getBoolean("playback_stats", true)

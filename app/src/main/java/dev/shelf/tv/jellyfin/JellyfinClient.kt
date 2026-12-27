@@ -12,6 +12,7 @@ import dev.shelf.tv.plex.PlexStream
 import dev.shelf.tv.plex.TileSheets
 import dev.shelf.tv.plex.uriEncode
 import dev.shelf.tv.server.DirectStreamPlan
+import dev.shelf.tv.server.FilmFiles
 import dev.shelf.tv.server.MediaClient
 import dev.shelf.tv.server.ScrubThumbs
 import dev.shelf.tv.server.ServerKind
@@ -25,6 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -124,9 +126,11 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
         return json.decodeFromString(JfAuthResult.serializer(), text)
     }
 
-    /** Checks the saved sign-in: throws PlexHttpException(401) when the token is no longer valid. */
-    suspend fun validate(server: PlexServer) {
-        getText(server.baseUrl + "/Users/" + uriEncode(server.userId.orEmpty()), server.token, probeHttp)
+    /** Checks the saved sign-in: its user, as the server knows them now. Throws PlexHttpException(401) when the token is no longer valid. */
+    suspend fun validate(server: PlexServer): JfUser {
+        val body = getText(server.baseUrl + "/Users/" + uriEncode(server.userId.orEmpty()), server.token, probeHttp)
+        // The answer itself is the check: one that cannot be read only says nothing of the user.
+        return try { json.decodeFromString(JfUser.serializer(), body) } catch (e: IllegalArgumentException) { JfUser() }
     }
 
     /** The first administrator's id, for a sign-in with an API key (the debug hook): a key is not a user. */
@@ -244,6 +248,33 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
         // One the second read does not list (removed in between) counts as matched all the same: never "not in the library".
         val thin = all.associateBy { it.ratingKey }
         return matched.mapNotNull { (key, own) -> (full[own] ?: thin[own])?.let { key to it } }.toMap()
+    }
+
+    override suspend fun filmFiles(server: PlexServer, ratingKey: String): FilmFiles {
+        val id = uriEncode(jfId(ratingKey))
+        val item = try {
+            get(server, "/Items/$id?" + user(server), JfItem.serializer())
+        } catch (e: PlexHttpException) {
+            if (e.code == 404) return FilmFiles.NONE
+            throw e
+        }
+        // Listed says nothing of the file: the library is told later, if at all. The file itself is asked for, without its bytes.
+        var there = false
+        for (source in item.mediaSources) {
+            val url = server.baseUrl + directPlayPath(item.id, source.id)
+            val code = http.await(request(url, server.token).head().build()) { it.code }
+            if (code != 404 && code !in 200..299) throw PlexHttpException(code, url)
+            if (code != 404) there = true
+        }
+        return FilmFiles(listed = true, there = there, paths = item.mediaSources.mapNotNull { it.path })
+    }
+
+    override suspend fun lookAgain(server: PlexServer, was: FilmFiles) {
+        if (was.paths.isEmpty()) return
+        val updates = buildJsonObject {
+            put("Updates", JsonArray(was.paths.map { p -> buildJsonObject { put("Path", p); put("UpdateType", "Deleted") } }))
+        }
+        send(server, "POST", "/Library/Media/Updated", updates.toString())
     }
 
     override suspend fun markWatched(server: PlexServer, ratingKey: String) =
@@ -405,9 +436,9 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
         /** The library grids: thousands of items, so only what a tile shows. */
         const val LIST_FIELDS = "DateCreated,ChildCount,RecursiveItemCount"
 
-        /** A server's sign-in as the app's server: the id namespaced ([jfKey]), the user's token, the user. */
-        fun server(baseUrl: String, serverId: String, name: String, token: String, userId: String): PlexServer =
-            PlexServer(jfKey(serverId), name, baseUrl.trimEnd('/'), token, ServerKind.JELLYFIN, userId)
+        /** A server's sign-in as the app's server: the id namespaced ([jfKey]), the user's token, the user. [admin]: the user runs it. */
+        fun server(baseUrl: String, serverId: String, name: String, token: String, userId: String, admin: Boolean = false): PlexServer =
+            PlexServer(jfKey(serverId), name, baseUrl.trimEnd('/'), token, ServerKind.JELLYFIN, userId, owned = admin)
     }
 }
 

@@ -26,7 +26,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /** SharedPreferences in memory: enough of it for Prefs. */
-private class StorePrefs : SharedPreferences {
+internal class StorePrefs : SharedPreferences {
     val map = java.util.concurrent.ConcurrentHashMap<String, Any>()
     override fun getAll(): MutableMap<String, *> = map
     override fun getString(key: String, defValue: String?): String? = map[key] as? String ?: defValue
@@ -67,17 +67,33 @@ class WatchlistStoreTest {
     @Volatile private var requestReply = Reply(201, """{"id":1,"status":2}""")
     @Volatile private var autoMovies = false
     @Volatile private var movieReply = Reply(body = "{}")
+    @Volatile private var services = Reply(body = "[]")
+    /** What the account has watched, and how plex.tv takes the question: with the list, for one title only, or not at all. */
+    @Volatile private var seen = setOf<String>()
+    @Volatile private var statesInLists = false
+    @Volatile private var statesRefused = false
+    /** What a list asked for the marks is answered with instead of the list. */
+    @Volatile private var statesBreak: Reply? = null
+    /** The `UserState` a list sends along, as it is. */
+    @Volatile private var stateInList: String? = null
+    @Volatile private var statesFail = false
 
     private lateinit var fake: FakeHttp
     private val prefs = Prefs(StorePrefs())
     private val said = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     private fun title(id: String) =
-        """{"ratingKey":"$id","guid":"plex://movie/$id","type":"movie","title":"Film $id","year":2024,"Guid":[{"id":"tmdb://${id.first().code}"}]}"""
+        """{"ratingKey":"$id","guid":"plex://movie/$id","type":"movie","title":"Film $id","year":2024,${stateInList?.let { "\"UserState\":$it," } ?: if (statesInLists) "\"UserState\":{\"viewCount\":${if (id in seen) 1 else 0}}," else ""}"Guid":[{"id":"tmdb://${id.first().code}"}]}"""
 
     private fun answer(r: Asked): Reply {
         val path = r.path
         return when {
+            statesRefused && "includeUserState" in path -> Reply(400)
+            statesBreak != null && "includeUserState" in path -> statesBreak!!
+            path.endsWith("/userState") -> if (statesFail) Reply(503) else {
+                val id = path.substringAfter("metadata/").substringBefore('/')
+                Reply(body = """{"MediaContainer":{"UserState":{${if (id in seen) "\"viewCount\":1" else ""}}}}""")
+            }
             path.startsWith("/library/sections/watchlist/all") ->
                 if (listFails != 0) Reply(listFails)
                 else Reply(body = """{"MediaContainer":{"totalSize":${onList.size},"Metadata":[${onList.joinToString(",") { title(it) }}]}}""")
@@ -97,7 +113,7 @@ class WatchlistStoreTest {
             path.startsWith("/api/v1/media") -> Reply(body = """{"results":[]}""")
             path.startsWith("/api/v1/movie/") -> movieReply
             path.startsWith("/api/v1/user/") -> Reply(body = """{"watchlistSyncMovies":$autoMovies,"watchlistSyncTv":false}""")
-            path.startsWith("/api/v1/service/") -> Reply(body = "[]")
+            path.startsWith("/api/v1/service/") -> services
             else -> Reply(404)
         }
     }
@@ -219,6 +235,98 @@ class WatchlistStoreTest {
         assertTrue(requests().single().body.contains(""""mediaType":"movie""""))
         assertEquals("said where no page shows the countdown", "Film a downloads in 1 seconds. Hold OK on it to undo.", said.first())
         assertFalse("too late to undo", w.store.undo("pd:a"))
+    }
+
+    @Test fun withoutADefaultServerTheRequestNamesTheOnlyOne() = test { w ->
+        services = Reply(body = """[{"id":0,"is4k":false,"isDefault":false},{"id":1,"is4k":true,"isDefault":true}]""")
+        loaded(w.store)
+        w.store.press("pd:a")
+        until("sent") { w.store.downloadState("pd:a") == DownloadState.Requested }
+        assertTrue(requests().single().body, requests().single().body.contains(""""serverId":0"""))
+    }
+
+    @Test fun aRequestSeerrWouldSendNowhereIsNotMade() = test { w ->
+        services = Reply(body = """[{"id":0},{"id":1}]""")
+        loaded(w.store)
+        w.store.press("pd:a")
+        until("said") { w.store.downloadState("pd:a") is DownloadState.Failed }
+        assertEquals(DownloadState.Failed(undecidedLine(show = false)), w.store.downloadState("pd:a"))
+        services = Reply(500) // not known where it would go: not asked either
+        delay(800)
+        w.store.press("pd:a")
+        until("said again") { (w.store.downloadState("pd:a") as? DownloadState.Failed)?.message?.contains("has a problem") == true }
+        assertTrue(requests().isEmpty())
+    }
+
+    private fun statesAsked() = fake.asked.count { it.path.endsWith("/userState") }
+
+    @Test fun watchedComesWithTheListAndNeedsNoFurtherQuestion() = test { w ->
+        statesInLists = true; seen = setOf("a")
+        w.store.refresh(force = true)
+        until("known") { w.store.items.any(w.store::watchedOnline) }
+        delay(300)
+        assertEquals(listOf("pd:a"), w.store.items.filter(w.store::watchedOnline).map { it.ratingKey })
+        assertEquals(0, statesAsked())
+    }
+
+    @Test fun watchedIsAskedForOnceWhereTheListDoesNotSay() = test { w ->
+        statesRefused = true; seen = setOf("a"); inLibrary = setOf("b")
+        w.store.refresh(force = true)
+        until("known") { w.store.items.any(w.store::watchedOnline) }
+        repeat(3) { w.store.refresh(force = true); w.store.match(); delay(150) }
+        assertEquals("the one not in the library, once", 1, statesAsked())
+        assertFalse("a held title has the library's own mark", w.store.watchedOnline(w.store.title("pd:b")!!))
+        delay(500) // saved
+        val later = world()
+        try {
+            later.store.restore(WatchlistCache(folder.root).load())
+            until("the row") { later.store.items.isNotEmpty() }
+            assertTrue("known on the first frame of the next start", later.store.watchedOnline(later.store.title("pd:a")!!))
+        } finally {
+            later.scope.cancel()
+        }
+        w.store.reset()
+        assertFalse(w.store.watchedOnline(dev.shelf.tv.plex.PlexItem(ratingKey = "pd:a", type = "movie")))
+    }
+
+    @Test fun aQuestionThatBreaksTheListIsDropped() {
+        for (broken in listOf(Reply(500), Reply(503), Reply(400), Reply(body = "<html>"), Reply(body = "[]"))) test { w ->
+            fake.asked.clear(); statesBreak = broken
+            loaded(w.store)
+            assertEquals(2, w.store.items.size)
+            assertEquals("tried once with it", 1, fake.asked.count { "watchlist/all" in it.path && "includeUserState" in it.path })
+            w.store.refresh(force = true); delay(200)
+            assertEquals("and not again", 1, fake.asked.count { "watchlist/all" in it.path && "includeUserState" in it.path })
+        }
+    }
+
+    @Test fun aPartOfTheStateIsNoState() = test { w ->
+        seen = setOf("a", "b")
+        stateInList = """{"watchlistedAt":1700000000}"""
+        loaded(w.store)
+        until("asked for one by one") { w.store.watchedOnline(w.store.title("pd:a")!!) }
+        w.store.refresh(force = true); delay(300)
+        assertTrue("the list did not take it back", w.store.watchedOnline(w.store.title("pd:a")!!))
+        stateInList = """{"viewCount":{"odd":1}}"""
+        w.store.refresh(force = true); delay(300)
+        assertEquals("a mark that cannot be read costs no title", 2, w.store.items.size)
+    }
+
+    @Test fun unknownClaimsNothing() = test { w ->
+        statesFail = true; seen = setOf("a", "b")
+        loaded(w.store)
+        repeat(3) { w.store.match(); delay(100) }
+        assertTrue(w.store.items.none(w.store::watchedOnline))
+        assertTrue("not on after a failure", statesAsked() <= 4)
+    }
+
+    @Test fun anOldRequestForADeletedFilmIsSaidAndNotCalledRequested() = test { w ->
+        movieReply = Reply(body = """{"mediaInfo":{"id":3,"tmdbId":97,"mediaType":"movie","status":7,"requests":[{"status":2}]}}""")
+        requestReply = Reply(409, """{"message":"Request for this media already exists."}""")
+        loaded(w.store)
+        assertEquals(DownloadState.CanAsk, w.store.downloadState("pd:a"))
+        w.store.press("pd:a")
+        until("said") { w.store.downloadState("pd:a") == DownloadState.Failed(OLD_REQUEST) }
     }
 
     @Test fun undoSendsNothing() = test(countdownMs = 1500) { w ->

@@ -194,6 +194,8 @@ fun ContextMenu(vm: ShelfViewModel, item: PlexItem, seq: Int, progress: () -> Fl
             actions.forEachIndexed { i, a ->
                 Surface(
                     onClick = {
+                        // The entry before has changed the card already, and these are not on screen any more: a press for none of them.
+                        if (vm.menuSeq != seq) return@Surface
                         vm.runFromMenu(a)
                         // It asked something: the harmless answer has the focus before the entries change.
                         if (vm.menuFor != null) { val _ = runCatching { first.requestFocus() } }

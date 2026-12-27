@@ -60,6 +60,7 @@ data class JfStream(
 @Serializable
 data class JfMediaSource(
     @SerialName("Id") val id: String = "",
+    @SerialName("Path") val path: String? = null,
     @SerialName("Container") val container: String? = null,
     @SerialName("Bitrate") val bitrate: Long? = null,
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
@@ -126,7 +127,17 @@ data class JfSegment(
 data class JfSegments(@SerialName("Items") val items: List<JfSegment> = emptyList())
 
 @Serializable
-data class JfUser(@SerialName("Id") val id: String = "", @SerialName("Name") val name: String = "")
+data class JfUser(
+    @SerialName("Id") val id: String = "",
+    @SerialName("Name") val name: String = "",
+    @SerialName("Policy") val policy: JfPolicy? = null,
+) {
+    /** The server is this user's own. Not said counts as no. */
+    val isAdmin: Boolean get() = policy?.isAdministrator == true
+}
+
+@Serializable
+data class JfPolicy(@SerialName("IsAdministrator") val isAdministrator: Boolean = false)
 
 @Serializable
 data class JfAuthResult(
