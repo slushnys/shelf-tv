@@ -32,6 +32,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/WatchlistRow.kt` | Home's Watchlist row |
 | `ui/WatchlistStore.kt` | the Plex Watchlist's state, held by the ViewModel as `watchlist`: list and details, changes made on the TV, which titles the library has, the Seerr sign-in and requests |
 | `ui/WatchlistRules.kt` | the Watchlist's decisions as pure functions (what Download says and does, pending changes, seasons); unit tested |
+| `ui/FilmDeletion.kt` | deleting a film: what is asked before the question (`ask`), what is asked again and done after it (`delete`), and `DeletedFilms`, the films that stay hidden until the library has noticed; tested against a pretend server |
+| `ui/DeleteRules.kt` | its decisions and every text of it as pure functions (which film may go, which Seerr row is that film, what an answer means, when a film is shown again); unit tested |
 | `ui/SearchScreen.kt` | Search: the field, Speak, the results |
 | `ui/SearchRules.kt` | what Speak and the field decide, as pure functions (how Speak listens here, what each event of the recogniser does to the words and the line, when the words are selected, what Left and Right do); unit tested |
 | `ui/VoiceListener.kt` | Speak's listening inside Shelf (`SpeechRecognizer`, the TV's default speech service), its state and release |
@@ -52,7 +54,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/Motion.kt` | sheen effect, `fadeWithoutBuffer`, `FadeVisibility`, list-item fade-in (`rememberAddedKeys`, `fadeInIfAdded`) |
 | `seerr/` | SeerrClient (Seerr's API, sign-in with the Plex account) and its models |
 | `plex/` | PlexClient (API, URLs), models, `PlexCatalog` (titles known to Plex online, keys prefixed `pd:`; image resizer), `ParallelHttpDataSource` (multi-connection direct play), BIF scrub thumbnails |
-| `server/` | `MediaClient` (what the app asks of either server; PlexClient and JellyfinClient implement it), LAN discovery, `CrossServer` (a Jellyfin title's copy on Plex) |
+| `server/` | `MediaClient` (what the app asks of either server; PlexClient and JellyfinClient implement it), `HidingClient` (either client without the films just deleted: what `clientFor` returns), LAN discovery, `CrossServer` (a Jellyfin title's copy on Plex) |
 | `jellyfin/` | JellyfinClient (API, URLs, direct stream, trickplay) and the mapping of its items into the app's models (every id prefixed `jf:`) |
 | `net/Http.kt` | the single shared OkHttpClient. Derive variants with `newBuilder()`. |
 | `ShelfApp.kt` | Application: Coil ImageLoader and the package watcher |
@@ -88,6 +90,18 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - A quick double OK counts once (`DOUBLE_PRESS_MS`): `ActionButton(toggles = true)` for a button whose next press does the opposite, `rememberSettled` for a screen or question whose first button does something, `enterNew` (ShelfViewModel) for a screen that must not open on the button it was left on, `runFromMenu` for a menu's entry. An OK that opened or closed a screen is guarded for every screen by the root (`strayOk`, `Arrival.sinceChange`); a step inside a screen that puts another button under the focus needs its own `rememberSettled`. A quick second Back after one that closed something (`strayBack`): with a further screen to close it is dropped only as a bounce (`BACK_BOUNCE_MS`, two Backs to leave two screens are meant); on the place come back to it does nothing for `DOUBLE_PRESS_MS` (it would go to the top of the list or to the Home tab). Whatever closes by Back outside the root's handler tells it (`Arrival.left`). Test both with presses 100 to 450 ms apart, as a thumb makes them.
 - What holds focus gives it back before it leaves the screen (`ContextMenu` as it starts to fade, `TrailerScreen` by keeping its last show): once it has gone, the framework picks a tile of its own first and Home scrolls there.
 - Focus enters the tab bar on the open tab (`TopBar`): a pill opens its tab by keeping focus for `TAB_REST_MS` (or by OK or Down), so focus passing through (a tile that leaves the screen) must not land on another one. `vm.tab` is the open tab, never the one passed over.
+
+## Rules of deleting
+- One route: Seerr's `DELETE /media/{id}/file`. Never Plex's or Jellyfin's own delete, never Radarr or a torrent client. Films only (`mayDelete`).
+- The film is its TMDB number from the library's own item, and Seerr's row must be a movie with that number and a Radarr entry (`deleteTarget`). Never the title, never a number from a search.
+- Nothing is sent without the question that names the film. Its first and focused answer keeps the film. What was true before the question is read again after it.
+- First the record, then the delete: a watched film goes only after the Plex account confirmed "watched" (`markSeenOnline`). A film that is not watched is never marked.
+- "Deleted" is said only after Seerr's 204, or when Seerr's row or the library says the file is gone. After an error or no answer Shelf looks, and says so when it cannot know (`unconfirmedLine`).
+- Everything the app reads from a library goes through `clientFor`, so a deleted film is hidden in one place (`HidingClient`). Do not use the raw clients for lists. Paging counts what the server sent (`LibraryPage.rows`), not what is left of it.
+- A hidden film is only hidden: after `DELETE_GRACE_MS` its file is asked for, and a film that has one is shown again.
+- Texts on screen are true for every set-up: Radarr deletes the film's file. Nothing about torrents or free space.
+- A menu entry that changes the card in place is followed by the same card under a new `menuSeq`: a press that still reaches an old entry counts for nothing (`ContextMenu`). Without that a double OK on Delete closed the question or played the film.
+- The account's marks (`loadSeen`) are asked for once a day for each title, a few at a time, never for each tile.
 
 ## Rules of the YouTube trailer
 - Only YouTube's own embedded player, as it is: no streams taken out of it, no advertisement blocked, and nothing of Shelf's drawn over it once it plays (notices wait: `youtubeOnScreen`). Its cover is the title's art, gone the moment there is something to see.

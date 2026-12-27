@@ -12,6 +12,7 @@ import dev.shelf.tv.plex.PlexStream
 import dev.shelf.tv.plex.TileSheets
 import dev.shelf.tv.plex.uriEncode
 import dev.shelf.tv.server.DirectStreamPlan
+import dev.shelf.tv.server.FilmFiles
 import dev.shelf.tv.server.MediaClient
 import dev.shelf.tv.server.ScrubThumbs
 import dev.shelf.tv.server.ServerKind
@@ -25,6 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -246,6 +248,33 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
         return matched.mapNotNull { (key, own) -> (full[own] ?: thin[own])?.let { key to it } }.toMap()
     }
 
+    override suspend fun filmFiles(server: PlexServer, ratingKey: String): FilmFiles {
+        val id = uriEncode(jfId(ratingKey))
+        val item = try {
+            get(server, "/Items/$id?" + user(server), JfItem.serializer())
+        } catch (e: PlexHttpException) {
+            if (e.code == 404) return FilmFiles.NONE
+            throw e
+        }
+        // Listed says nothing of the file: the library is told later, if at all. The file itself is asked for, without its bytes.
+        var there = false
+        for (source in item.mediaSources) {
+            val url = server.baseUrl + directPlayPath(item.id, source.id)
+            val code = http.await(request(url, server.token).head().build()) { it.code }
+            if (code != 404 && code !in 200..299) throw PlexHttpException(code, url)
+            if (code != 404) there = true
+        }
+        return FilmFiles(listed = true, there = there, paths = item.mediaSources.mapNotNull { it.path })
+    }
+
+    override suspend fun lookAgain(server: PlexServer, was: FilmFiles) {
+        if (was.paths.isEmpty()) return
+        val updates = buildJsonObject {
+            put("Updates", JsonArray(was.paths.map { p -> buildJsonObject { put("Path", p); put("UpdateType", "Deleted") } }))
+        }
+        send(server, "POST", "/Library/Media/Updated", updates.toString())
+    }
+
     override suspend fun markWatched(server: PlexServer, ratingKey: String) =
         send(server, "POST", "/UserPlayedItems/" + uriEncode(jfId(ratingKey)) + "?" + user(server), "")
 
@@ -407,7 +436,7 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
 
         /** A server's sign-in as the app's server: the id namespaced ([jfKey]), the user's token, the user. */
         fun server(baseUrl: String, serverId: String, name: String, token: String, userId: String): PlexServer =
-            PlexServer(jfKey(serverId), name, baseUrl.trimEnd('/'), token, ServerKind.JELLYFIN, userId)
+            PlexServer(jfKey(serverId), name, baseUrl.trimEnd('/'), token, ServerKind.JELLYFIN, userId, owned = true)
     }
 }
 

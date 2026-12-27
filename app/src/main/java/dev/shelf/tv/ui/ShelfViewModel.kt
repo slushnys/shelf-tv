@@ -28,6 +28,7 @@ import dev.shelf.tv.jellyfin.JellyfinClient
 import dev.shelf.tv.server.Discovery
 import dev.shelf.tv.server.DiscoveryChoice
 import dev.shelf.tv.server.FoundServer
+import dev.shelf.tv.server.HidingClient
 import dev.shelf.tv.server.MediaClient
 import dev.shelf.tv.server.ServerKind
 import dev.shelf.tv.server.StreamSelection
@@ -134,8 +135,20 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     val plex = PlexClient(prefs.clientId)
     val jellyfin = JellyfinClient(prefs.clientId, dev.shelf.tv.BuildConfig.VERSION_NAME, android.os.Build.MODEL ?: "Android TV")
 
-    /** The client of [s]'s kind: every library, art and playback call goes through it (see MediaClient). */
-    fun clientFor(s: PlexServer): MediaClient = if (s.isJellyfin) jellyfin else plex
+    /** The films Shelf had deleted, until the library has noticed. */
+    val deletedFilms = DeletedFilms(prefs)
+    private val shownPlex = HidingClient(plex, ::hides)
+    private val shownJellyfin = HidingClient(jellyfin, ::hides)
+
+    /** Called for every title a server lists (also off the main thread). */
+    private fun hides(s: PlexServer, item: PlexItem): Boolean {
+        if (deletedFilms.of(s, item) == null) return false
+        deletion.seen(s, item)
+        return true
+    }
+
+    /** The client of [s]'s kind: every library, art and playback call goes through it (see MediaClient). It leaves out deleted films. */
+    fun clientFor(s: PlexServer): MediaClient = if (s.isJellyfin) shownJellyfin else shownPlex
 
     val apps = AppsRepo(app)
     private val plexCache = dev.shelf.tv.data.HomeCache(app, ServerKind.PLEX)
@@ -149,13 +162,22 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun say(text: String) { notice = Notice(++notices, text) }
 
     private val watchlistCache = dev.shelf.tv.data.WatchlistCache(app.filesDir)
+    private val seerr = SeerrClient()
     /** The Plex Watchlist, its downloads through Seerr, and all their state. */
     val watchlist = WatchlistStore(
-        viewModelScope, prefs, plex, SeerrClient(), watchlistCache,
+        viewModelScope, prefs, plex, seerr, watchlistCache,
         server = { server }, client = { clientFor(it) },
         onScreen = { key -> screen == Screen.Detail(key) },
         say = ::say,
         now = { android.os.SystemClock.elapsedRealtime() },
+        deleted = deletedFilms::has,
+    )
+    /** Deletes a film: the record first, then Seerr's delete, then what is true. */
+    private val deletion = FilmDeletion(
+        viewModelScope, prefs, plex, seerr, watchlist, deletedFilms,
+        client = { if (it.isJellyfin) jellyfin else plex },
+        owed = { reports.owedFor(it) != null },
+        onBack = ::filmIsBack,
     )
 
     /** The active server kind has a sign-in: the Plex account's token, or a Jellyfin login. */
@@ -610,8 +632,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (plexState is PlexState.Ready || !signedIn() || s.kind != prefs.activeBackend) return
         if (isStandIn(s, prefs.serverId)) return // written by an older Shelf: not the user's server
         savedSnapshot = snap
-        continueWatching = snap.continueWatching
-        recent = snap.recent.map { LibraryShelf(it.section, it.items) }
+        val home = withoutDeleted(s, HomeContent(snap.continueWatching, snap.recent.map { LibraryShelf(it.section, it.items) }))
+        continueWatching = home.upNext
+        recent = home.recent
         sections = snap.sections
         spotlight = continueWatching.firstOrNull() ?: recent.firstOrNull()?.items?.firstOrNull()
         health = HomeHealth(goodAt = savedAt)
@@ -648,7 +671,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         cancelRetry(); connectJob?.cancel()
         if (prefs.plexToken != token) { prefs.plexToken = token; watchlist.reset() } // another account: its list, not the last one's
         forgetServer() // every debug server has the same id
-        servers = listOf(PlexServer("debug", "Debug Server", url.trimEnd('/'), token))
+        servers = listOf(PlexServer("debug", "Debug Server", url.trimEnd('/'), token, owned = true))
         if (screen == Screen.Login) back()
         selectServer(servers.first())
     }
@@ -1200,6 +1223,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** What every sign-out ends with, the user's own and one the server or plex.tv forced (its sign-in is already gone from Prefs). */
     private fun signedOut() {
         cache.clear()
+        deletedFilms.forget(jellyfin = prefs.activeBackend == ServerKind.JELLYFIN)
         forgetServer()
         forgetSignIn()
         servers = emptyList()
@@ -1280,6 +1304,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 var home = homeAfter(shown, answer)
                 // Read before the server was told where the player was left: that comes first all the same, it must not go back and forth.
                 (untold ?: left)?.let { home = home.copy(upNext = upNextAfterPlaying(home.upNext, it.item, it.atMs, manyOfAShow = s.isJellyfin)) }
+                home = withoutDeleted(s, home) // one deleted while this was being read
                 val changed = home != shown
                 continueWatching = home.upNext
                 sections = home.sections // the grids see by libraryStamp what to load anew, and show what they have until then
@@ -1379,7 +1404,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Loads a library grid in pages (see [readLibrary]): the first screenful can show while the rest is still coming. */
     suspend fun loadLibrary(type: String, sort: String, onPage: (List<PlexItem>) -> Unit = {}): List<PlexItem> {
         val s = server ?: return emptyList()
-        return readLibrary(clientFor(s), s, sections.filter { it.type == type }, sort, current = { server?.id == s.id }, onPage)
+        // Once more without what was deleted while the pages came.
+        return readLibrary(clientFor(s), s, sections.filter { it.type == type }, sort, current = { server?.id == s.id }) { onPage(it.filterNot(::isDeleted)) }
+            .filterNot(::isDeleted)
     }
 
     /** Fresh copy of items [from, from + count) of a single-section grid (watched marks, progress); null if not applicable. */
@@ -2106,6 +2133,143 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------------- delete a film ----------------
+
+    /** [item] of the library shown is a film Shelf had deleted. */
+    fun isDeleted(item: PlexItem): Boolean = server?.let { deletedFilms.of(it, item) } != null
+
+    private fun withoutDeleted(s: PlexServer, home: HomeContent): HomeContent {
+        fun List<PlexItem>.left() = filter { deletedFilms.of(s, it) == null }
+        return home.copy(upNext = home.upNext.left(), recent = home.recent.mapNotNull { r -> r.items.left().takeIf { it.isNotEmpty() }?.let { LibraryShelf(r.section, it) } })
+    }
+
+    fun mayDelete(item: PlexItem): Boolean = mayDelete(item, server, prefs.serverId, watchlist.signedIn)
+
+    /** True while the card opened by [openChoices] as number [seq] is still the one on screen. */
+    private fun stillAsked(item: PlexItem, seq: Int) = menuFor === item && menuSeq == seq
+
+    /** A card that only says something. The press that closes it is the only one there is. */
+    private fun tell(item: PlexItem, text: String) = openChoices(item, listOf(MenuAction("OK") { menuFor = null }), text)
+
+    /**
+     * Delete was pressed on [item], in its menu or on its page. It never deletes: it opens a card, or turns the open menu into
+     * one, that asks Seerr about the film and then puts the question. Every step's first answer changes nothing.
+     */
+    fun askDelete(item: PlexItem) {
+        if (!mayDelete(item)) return
+        if (deletion.isDeleting(item)) { menuFor = null; say("${filmName(item)} is being deleted"); return }
+        val cancel = MenuAction("Cancel") { menuFor = null }
+        when (watchlist.link) {
+            SeerrLink.CONNECTED -> askSeerr(item)
+            // The Plex token goes to the host the card names, after a press on it.
+            SeerrLink.FOUND -> {
+                val base = watchlist.found?.base ?: return
+                openChoices(item, listOf(cancel, MenuAction("Connect") { connectToDelete(item, base) }), connectToDeleteLine(watchlist.host))
+            }
+            SeerrLink.NONE -> openChoices(item, listOf(cancel, MenuAction("Connect Seerr") { menuFor = null; push(Screen.Seerr) }), NO_SEERR_TO_DELETE)
+        }
+    }
+
+    private fun connectToDelete(item: PlexItem, base: String) {
+        openChoices(item, listOf(MenuAction("Cancel") { menuFor = null }), "Signing in to Seerr")
+        val seq = menuSeq
+        viewModelScope.launch {
+            val ok = watchlist.connect(base)
+            if (!stillAsked(item, seq)) return@launch
+            if (ok) askSeerr(item) else tell(item, watchlist.seerrError ?: "Seerr did not answer. Check that it is on.")
+        }
+    }
+
+    private fun askSeerr(item: PlexItem) {
+        val s = server ?: return
+        openChoices(item, listOf(MenuAction("Cancel") { menuFor = null }), "Asking Seerr about this film")
+        val seq = menuSeq
+        viewModelScope.launch {
+            val answer = deletion.ask(s, item)
+            if (!stillAsked(item, seq)) return@launch // closed meanwhile: that was a no
+            when (answer) {
+                is DeleteAsked.No -> tell(item, answer.why)
+                is DeleteAsked.Question -> openChoices(
+                    item, listOf(MenuAction("Keep the Film") { menuFor = null }, MenuAction("Delete the Film") { delete(item, answer.plan) }), answer.text,
+                )
+            }
+        }
+    }
+
+    /** The question was answered. It goes on whatever the person does meanwhile, and says how it ended. */
+    private fun delete(item: PlexItem, plan: DeletePlan) {
+        openChoices(item, listOf(MenuAction("Close") { menuFor = null }), "Deleting ${filmName(plan.film)}")
+        val seq = menuSeq
+        viewModelScope.launch {
+            val done = deletion.delete(plan)
+            val watching = stillAsked(item, seq)
+            when (done) {
+                is DeleteDone.Done -> {
+                    if (watching) menuFor = null
+                    if (server?.id == plan.server.id) filmGone(plan.film, done.guid)
+                    say(deletedLine(plan.film))
+                }
+                is DeleteDone.No -> {
+                    if (watching) tell(item, done.why) else say(done.why)
+                    refresh(force = true)
+                }
+            }
+        }
+    }
+
+    /**
+     * [film] was deleted: it leaves everything that shows it now, not with the next answer of a server that has yet to notice.
+     * Its page becomes the page of a title that is not in the library ([guid]: what Plex online calls it), or closes.
+     */
+    private fun filmGone(film: PlexItem, guid: String?) {
+        val s = server ?: return
+        val key = film.ratingKey
+        val home = withoutDeleted(s, HomeContent(continueWatching, recent, sections))
+        continueWatching = home.upNext
+        recent = home.recent
+        // The file for the next start: only a whole Home of this server is ever in it, less this film.
+        savedSnapshot?.takeIf { it.server?.id == s.id }?.let { saved ->
+            saveHome(s, withoutDeleted(s, HomeContent(saved.continueWatching, saved.recent.map { LibraryShelf(it.section, it.items) }, saved.sections)))
+        }
+        for ((grid, titles) in libraryCache.toMap()) titles.filterNot(::isDeleted).let { if (it.size != titles.size) libraryCache[grid] = it }
+        lastSearch?.let { found ->
+            val before = (found.library + found.online).map { "q" + it.ratingKey }
+            val left = SearchResults(found.query, found.library.filterNot(::isDeleted), found.online, found.whole)
+            // Search under this page is not composed: its focus is handed on here.
+            focusAfterRemoval(before, "q$key", (left.library + left.online).map { "q" + it.ratingKey })?.let { focus.gone(Screen.Search.toString(), "q$key", it) }
+            lastSearch = left
+        }
+        playableCache.remove(key); detailSeeds.remove(key)
+        if (engine?.holds(key) == true) engine?.drop()
+        val page = watchlist.catalogFor(film.copy(guid = guid))?.copy(
+            thumb = film.thumb, art = film.art, summary = film.summary, tagline = film.tagline, contentRating = film.contentRating, duration = film.duration,
+            genres = film.genres, roles = film.roles, directors = film.directors, images = film.images, ratings = film.ratings,
+        )?.also(watchlist::seed)
+        closePage(Screen.Detail(key), page?.let { Screen.Detail(it.ratingKey) })
+        dataVersion++
+        refresh(force = true)
+    }
+
+    /** [page] leaves the back stack, with [instead] in its place unless that is what lies next to it. */
+    private fun closePage(page: Screen, instead: Screen?) {
+        val top = screen
+        for (i in stack.indices.reversed()) {
+            if (stack[i] != page) continue
+            if (instead == null || stack.getOrNull(i - 1) == instead || stack.getOrNull(i + 1) == instead) stack.removeAt(i) else stack[i] = instead
+        }
+        if (screen != top) { if (screen == instead) enterNew(screen) else focus.enter(screen) }
+    }
+
+    /** A film that was taken for deleted is there: the lists are read again, with it. */
+    private fun filmIsBack(s: PlexServer, item: PlexItem, told: Boolean) {
+        if (server?.id != s.id) return
+        if (told) say(stillThereLine(item))
+        libraryLoads.clear()
+        dataVersion++
+        serverBack++
+        refresh(force = true)
+    }
+
     // ---------------- hold-OK menu ----------------
 
     /** Said by name: on a tile little or nothing shows it, and the wrong title may have had the focus. */
@@ -2191,6 +2355,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // The last one: it only asks.
+        if (mayDelete(item)) list += MenuAction("Delete") { askDelete(item) }
         return list
     }
 

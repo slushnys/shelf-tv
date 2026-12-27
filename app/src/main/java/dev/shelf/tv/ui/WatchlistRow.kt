@@ -55,6 +55,7 @@ fun WatchlistRow(vm: ShelfViewModel, state: LazyListState, modifier: Modifier = 
                 item = shown,
                 imageUrl = vm.image(title.poster ?: held?.poster, 300, 450),
                 badge = tileBadge(held, list.downloadState(title.ratingKey)),
+                watched = shown.watched || list.watchedOnline(title),
                 modifier = motion(added, watchlistTile(title.ratingKey))
                     .remembersFocus(watchlistTile(title.ratingKey), mem)
                     .onPlayKey(vm) { vm.open(shown) }

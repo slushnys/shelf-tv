@@ -313,6 +313,14 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
         }
     }
 
+    // A film deleted from its menu here is gone at once.
+    LaunchedEffect(vm.deletedFilms.films) {
+        val left = results?.filterNot(vm::isDeleted) ?: return@LaunchedEffect
+        if (left.size == results?.size) return@LaunchedEffect
+        results = left
+        shown[0] = vm.lastSearch
+    }
+
     KeepFocus(vm, remember(results, online) { listOf(FocusRow("field", listOf("search-field")), FocusRow("results", (results.orEmpty() + online.orEmpty()).map { "q" + it.ratingKey })) })
     val keyboard = LocalSoftwareKeyboardController.current
     val firstTile = remember { FocusRequester() }
@@ -467,6 +475,7 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
                         onClick = { if (item.isEpisode) vm.play(item) else vm.details(item) },
                         onLongClick = { vm.openMenu(item, okPlays = item.isEpisode) },
                         badge = if (item.isCatalog) resultBadge(vm.watchlist, item) else null,
+                        watched = item.watched || vm.watchlist.watchedOnline(item),
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(item.headline, color = Tok.Text2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -498,9 +507,9 @@ private fun ListeningDot(open: Boolean, level: () -> Float) {
     }
 }
 
-/** An online result's mark: on its way, else that it is on the list already (OK then leads to Remove, not to Add). */
+/** An online result's mark: on its way, else the watched tick (none here), else that it is on the list already (OK then leads to Remove, not to Add). */
 private fun resultBadge(list: WatchlistStore, item: PlexItem): String? =
-    tileBadge(null, list.downloadState(item.ratingKey)) ?: if (list.onList(item.ratingKey)) "On Watchlist" else null
+    tileBadge(null, list.downloadState(item.ratingKey)) ?: if (list.onList(item.ratingKey) && !list.watchedOnline(item)) "On Watchlist" else null
 
 /** Runs [launch]; false when the activity is missing or may not be started. */
 private fun started(launch: () -> Unit): Boolean = try {

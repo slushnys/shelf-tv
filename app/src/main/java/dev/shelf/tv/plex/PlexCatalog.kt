@@ -73,10 +73,37 @@ internal data class CatalogDto(
     @SerialName("Rating") val ratings: List<PlexRating> = emptyList(),
     @SerialName("Image") val images: List<PlexImage> = emptyList(),
     @SerialName("Guid") val guids: List<PlexGuid> = emptyList(),
+    val viewCount: Int? = null,
+    val viewState: String? = null,
+    @SerialName("UserState") val userState: JsonElement? = null,
 )
 
+/** What the account says of an online title (its `userState`): how often it was played, or how far a show was. */
+@Serializable
+internal data class UserStateDto(val viewCount: Int? = null, val viewState: String? = null)
+
+/** A film played to its end once, a show whose every episode was; null: not said. A film that was never played has no count. */
+internal fun seenOf(state: UserStateDto, show: Boolean, whole: Boolean): Boolean? = when {
+    show -> if (state.viewState != null) state.viewState == "complete" else false.takeIf { whole }
+    state.viewCount != null -> state.viewCount > 0
+    state.viewState != null -> state.viewState == "complete"
+    else -> false.takeIf { whole }
+}
+
+/** A `UserState` element, sent as an object or as a list of one; null: it is neither. */
+internal fun userStateOf(json: Json, element: JsonElement?): UserStateDto? {
+    val o = element as? JsonObject ?: (element as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
+    return json.decodeFromJsonElement(UserStateDto.serializer(), o)
+}
+
+/** The answer of `/library/metadata/<id>/userState`. Throws for one of another shape: that is no "not watched". */
+internal fun parseUserState(json: Json, body: String, show: Boolean): Boolean {
+    val state = userStateOf(json, mediaContainer(json, body)["UserState"]) ?: throw SerializationException("no UserState")
+    return seenOf(state, show, whole = true) ?: throw SerializationException("no state")
+}
+
 /** The title as the app's item; null for what is no movie or show, or has no id or name. Art is kept only as absolute URLs. */
-internal fun CatalogDto.toItem(): PlexItem? {
+internal fun CatalogDto.toItem(json: Json? = null): PlexItem? {
     val kind = type?.takeIf { it == "movie" || it == "show" } ?: return null
     val name = title?.takeIf { it.isNotBlank() } ?: return null
     val id = (ratingKey?.takeIf { it.isNotBlank() } ?: guid?.takeIf { it.startsWith("plex://") }?.substringAfterLast('/'))
@@ -107,12 +134,14 @@ internal fun CatalogDto.toItem(): PlexItem? {
         ratings = ratings,
         images = pictures,
         guids = guids,
+        seenOnline = (json?.let { userStateOf(it, userState) })?.let { seenOf(it, kind == "show", whole = true) }
+            ?: seenOf(UserStateDto(viewCount, viewState), kind == "show", whole = false),
     )
 }
 
 /** One row of an answer; a row that cannot be read is null, never the end of the whole list. */
 internal fun catalogItemOf(json: Json, element: JsonElement): PlexItem? = try {
-    json.decodeFromJsonElement(CatalogDto.serializer(), element).toItem()
+    json.decodeFromJsonElement(CatalogDto.serializer(), element).toItem(json)
 } catch (e: SerializationException) {
     null
 } catch (e: IllegalArgumentException) {

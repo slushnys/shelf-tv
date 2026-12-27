@@ -59,8 +59,8 @@ data class PlexSection(
     val contentChangedAt: Long? = null,
 )
 
-/** One page of a section listing; [total] is the whole section's size. */
-data class LibraryPage(val items: List<PlexItem>, val total: Int)
+/** One page of a section listing; [total] is the whole section's size, [rows] how many the server sent (some may be left out of [items]). */
+data class LibraryPage(val items: List<PlexItem>, val total: Int, val rows: Int = items.size)
 
 @Serializable
 data class PlexTag(val tag: String = "")
@@ -241,6 +241,10 @@ data class PlexItem(
     val extraType: Int? = null,
     /** The release date ("2026-12-18"). */
     val originallyAvailableAt: String? = null,
+    /** Plex: the file has gone, the title waits in the library's trash. */
+    val deletedAt: Long? = null,
+    /** An online title: the account has watched it (null: the answer did not say). */
+    val seenOnline: Boolean? = null,
 ) {
     /** IMDb score if Plex's metadata agent supplied one. */
     val imdbRating: Double?
@@ -349,4 +353,6 @@ data class PlexServer(
     val token: String,
     val kind: String = dev.shelf.tv.server.ServerKind.PLEX,
     val userId: String? = null,
+    /** The Plex account owns it. Not known (a sign-in kept by an older Shelf, until the next connect) counts as no. */
+    val owned: Boolean = false,
 )

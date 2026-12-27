@@ -195,6 +195,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     val markable = it.isMovie || it.isShow
     // For choosing what to watch and for tidying up after it, so not once it is started: then Start Over and the progress are here.
     val hasTrailer = markable && !resume && !vm.knownTrailer(it).isNullOrEmpty()
+    val deletable = vm.mayDelete(it)
     // What the page is made of, top to bottom: a tile that leaves (another season's episodes, a button that no longer applies)
     // hands the focus on.
     val entry = (episodes?.firstOrNull { e -> e.ratingKey == next?.ratingKey } ?: episodes?.firstOrNull())?.let { e -> "e" + e.ratingKey }
@@ -202,7 +203,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     KeepFocus(
         vm,
         listOf(
-            FocusRow("buttons", listOfNotNull("play", "restart".takeIf { resume }, "watched".takeIf { markable }, "trailer".takeIf { hasTrailer }, "wlist".takeIf { markable && !resume && listed != null })),
+            FocusRow("buttons", listOfNotNull("play", "restart".takeIf { resume }, "watched".takeIf { markable }, "trailer".takeIf { hasTrailer }, "wlist".takeIf { markable && !resume && listed != null }, "delete".takeIf { deletable })),
             FocusRow("seasons", if (seasons.size > 1) seasons.map { s -> "s" + s.ratingKey } else emptyList(), season?.takeIf { seasons.size > 1 }?.let { s -> "s" + s.ratingKey }),
             FocusRow("episodes", episodes.orEmpty().map { e -> "e" + e.ratingKey }, entry),
         ),
@@ -262,6 +263,8 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                                 ) { vm.watchlist.setListed(title, !onList) }
                             }
                         }
+                        // The last one, and it only asks.
+                        if (deletable) ActionButton("Delete", Modifier.remembersFocus("delete", mem)) { vm.askDelete(it) }
                     }
                     if (next != null && resume) {
                         Box(Modifier.width(220.dp)) {
@@ -425,7 +428,7 @@ internal fun TitleHeader(
                 TitleArt(item.title, vm.logo(item), 44.sp, logoHeight = HERO_LOGO_HEIGHT)
             }
             Spacer(Modifier.height(8.dp))
-            Box(rise(0)) { MetaRow(vm.imdb(item), metaLine(item)) }
+            Box(rise(0)) { MetaRow(vm.imdb(item), metaLine(item, watched = vm.watchlist.watchedOnline(item))) }
             if (badges.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Box(rise(0)) { QualityBadges(badges) }

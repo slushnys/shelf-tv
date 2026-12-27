@@ -41,6 +41,10 @@ class SeerrClient {
         .connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).callTimeout(3, TimeUnit.SECONDS)
         .build()
 
+    /** Radarr deletes a film while Seerr's answer waits for it. */
+    private val slowHttp = http.newBuilder().readTimeout(60, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false).build()
+
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
     private val jsonType = "application/json".toMediaType()
 
@@ -110,6 +114,14 @@ class SeerrClient {
             ((json.parseToJsonElement(answer.body) as? JsonObject)?.get("status") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
         }.getOrNull()
         return SeerrRequestAnswer(answer.code, status, words(answer.body))
+    }
+
+    /**
+     * Has Radarr remove the film of Seerr's row [mediaId], its file and folder with it. The one call of Shelf that deletes
+     * anything: only FilmDeletion makes it.
+     */
+    suspend fun deleteFilmFile(s: SeerrSession, mediaId: Int) {
+        call(s.base, "/media/$mediaId/file?is4k=false", s.cookie, "DELETE", client = slowHttp).ok()
     }
 
     suspend fun userSettings(s: SeerrSession): JsonObject =

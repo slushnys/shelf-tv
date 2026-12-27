@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.shelf.tv.data.CachedDetail
+import dev.shelf.tv.data.CachedSeen
 import dev.shelf.tv.data.Prefs
 import dev.shelf.tv.data.WatchlistCache
 import dev.shelf.tv.data.WatchlistSnapshot
@@ -18,6 +19,7 @@ import dev.shelf.tv.plex.WatchlistRead
 import dev.shelf.tv.plex.catalogId
 import dev.shelf.tv.plex.catalogKey
 import dev.shelf.tv.plex.externalNumber
+import dev.shelf.tv.plex.isCatalog
 import dev.shelf.tv.seerr.AutoRequest
 import dev.shelf.tv.seerr.SeerrClient
 import dev.shelf.tv.seerr.SeerrException
@@ -71,6 +73,8 @@ class WatchlistStore(
     private val say: (String) -> Unit,
     private val now: () -> Long,
     private val countdownMs: Long = COUNTDOWN_MS,
+    /** Shelf had this film (a tmdb id) deleted, see FilmDeletion. */
+    private val deleted: (Int) -> Boolean = { false },
 ) {
     private var job = SupervisorJob(parent.coroutineContext[Job])
     private var scope = CoroutineScope(parent.coroutineContext + job)
@@ -135,6 +139,7 @@ class WatchlistStore(
         if (s == null || prefs.plexToken == null || loaded) return
         rows = s.items
         details.putAll(s.details)
+        s.seen.forEach { (key, seen) -> if (key !in online) online[key] = seen }
         loaded = true
     }
 
@@ -168,6 +173,7 @@ class WatchlistStore(
                 WatchlistRead.Unchanged -> Log.i(TAG, "watchlist: unchanged")
                 is WatchlistRead.Titles -> {
                     rows = answer.items
+                    answer.items.forEach(::noteSeen)
                     etag = answer.etag
                     etagWrites = writesBefore
                     intents = settleIntents(intents, answer.items.mapTo(HashSet()) { it.ratingKey }, startedAt)
@@ -177,7 +183,7 @@ class WatchlistStore(
             }
             errors = 0; unreachable = false; signInAgain = false; loaded = true
             loadDetails(token)
-            if (needsMatch()) match()
+            if (needsMatch()) match() else loadSeen()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -197,7 +203,10 @@ class WatchlistStore(
         saveJob = scope.launch {
             delay(SAVE_AFTER_MS)
             val list = applyIntents(rows, intents.values)
-            val snapshot = WatchlistSnapshot(list, list.mapNotNull { r -> details[r.ratingKey]?.let { r.ratingKey to it } }.toMap())
+            val snapshot = WatchlistSnapshot(
+                list, list.mapNotNull { r -> details[r.ratingKey]?.let { r.ratingKey to it } }.toMap(),
+                list.mapNotNull { r -> online[r.ratingKey]?.let { r.ratingKey to it } }.toMap(),
+            )
             withContext(Dispatchers.IO) { cache.save(snapshot, epoch) }
         }
     }
@@ -237,6 +246,7 @@ class WatchlistStore(
         try {
             val item = plex.catalogItem(token, catalogId(key)) ?: throw IOException("no such title")
             details[key] = CachedDetail(System.currentTimeMillis(), item.copy(ratingKey = key))
+            noteSeen(item.copy(ratingKey = key))
             detailFailed.remove(key)
         } catch (e: CancellationException) {
             throw e
@@ -244,6 +254,79 @@ class WatchlistStore(
             detailFailed[key] = true
             Log.w(TAG, "watchlist details ${catalogId(key)}: ${safeError(e)}")
         }
+    }
+
+    // ---------------- watched, for what the library does not have ----------------
+
+    /** What the Plex account says of online titles. Not here: not known, and then nothing is said. */
+    private val online = mutableStateMapOf<String, CachedSeen>()
+    private var seenJob: Job? = null
+    private var seenFailedAt: Long? = null
+
+    /** The account has watched [item], an online title the library does not have (a held one shows the library's own mark). */
+    fun watchedOnline(item: PlexItem): Boolean =
+        item.isCatalog && heldItem(item.ratingKey) == null && (online[item.ratingKey]?.seen ?: item.seenOnline) == true
+
+    private fun noteSeen(item: PlexItem) {
+        val seen = item.seenOnline ?: return
+        online[item.ratingKey] = CachedSeen(System.currentTimeMillis(), seen)
+    }
+
+    private fun askedSince(key: String, ms: Long): Boolean = online[key]?.let { System.currentTimeMillis() - it.at in 0 until ms } == true
+
+    /** Asks the account about one title; false: no answer, what was known stays. */
+    private suspend fun readSeen(token: String, item: PlexItem): Boolean = try {
+        val seen = plex.seenOnline(token, catalogId(item.ratingKey), item.isShow)
+        online[item.ratingKey] = CachedSeen(System.currentTimeMillis(), seen)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "watched online: ${safeError(e)}")
+        false
+    }
+
+    /**
+     * The marks of the row's tiles whose title the library does not have. The list and the details bring them where Plex sends
+     * them along; the rest is asked for one by one, three at a time and once a day, and not on after a failure.
+     */
+    private fun loadSeen() {
+        val token = prefs.plexToken ?: return
+        if (seenJob?.isActive == true || seenFailedAt?.let { now() - it < SEEN_RETRY_MS } == true) return
+        val missing = items.filter { held[it.ratingKey].let { h -> h != null && h.item == null } }
+        val ask = missing.filter { !askedSince(it.ratingKey, SEEN_TTL_MS) }
+        if (ask.isEmpty()) return
+        seenJob = scope.launch {
+            var read = 0
+            for (some in ask.chunked(DETAILS_AT_ONCE)) {
+                val ok = some.map { async { readSeen(token, it) } }.awaitAll()
+                read += ok.count { it }
+                if (false in ok) { seenFailedAt = now(); break }
+            }
+            Log.i(
+                TAG,
+                "watched online: ${missing.size} titles not in the library, ${missing.size - ask.size} marks known or sent with the list, " +
+                    "$read of ${ask.size} asked for one by one, ${missing.count { online[it.ratingKey]?.seen == true }} watched",
+            )
+            persist()
+        }
+    }
+
+    /**
+     * [film] of the library was deleted ([guid]: what Plex online calls it): it is not held any more, Seerr can be asked for it
+     * again, and it says "Watched" if that was made sure of. Told here, as no server has noticed yet.
+     */
+    fun libraryLost(film: PlexItem, tmdb: Int, guid: String?, watched: Boolean) {
+        val keys = held.filterValues { it.item?.ratingKey == film.ratingKey }.keys + listOfNotNull(guid?.let { catalogKey(it.substringAfterLast('/')) })
+        for (key in keys) {
+            held[key] = Held(null)
+            failed.remove(key)
+            if (watched) online[key] = CachedSeen(System.currentTimeMillis(), true) else online.remove(key)
+        }
+        val before = media["movie:$tmdb"]?.info ?: SeerrMediaInfo(tmdbId = tmdb, mediaType = "movie")
+        media["movie:$tmdb"] = MediaAnswer(before.copy(status = 7, downloadStatus = emptyList(), serviceId = null, externalServiceId = null))
+        persist()
+        loadSeen()
     }
 
     // ---------------- changes ----------------
@@ -368,7 +451,13 @@ class WatchlistStore(
 
     /** Seerr has finished one the library did not list yet. */
     private fun downloadedNotHeld(): Boolean = held.any { (key, h) ->
-        h.item == null && title(key)?.let(::seerrKey)?.let { media[it]?.info?.status == 5 } == true
+        h.item == null && title(key)?.let(::seerrKey)?.let { told(it)?.info?.status == 5 } == true
+    }
+
+    /** Seerr's last answer about a title, a film that was deleted here never "downloaded" by it. */
+    private fun told(seerrKey: String): MediaAnswer? = media[seerrKey]?.let { answer ->
+        val tmdb = seerrKey.takeIf { it.startsWith("movie:") }?.substringAfter(':')?.toIntOrNull()
+        MediaAnswer(afterDelete(answer.info, tmdb != null && deleted(tmdb)))
     }
 
     /** Asks the library in use which of the titles it has. */
@@ -400,9 +489,15 @@ class WatchlistStore(
                 matchAgain = true
                 return
             }
-            for (t in titles) held[t.ratingKey] = Held(found[t.ratingKey])
+            for (t in titles) {
+                val own = found[t.ratingKey]
+                // Gone from the library since: what the account said before that is from before it was watched there.
+                if (own == null && held[t.ratingKey]?.item != null) online.remove(t.ratingKey)
+                held[t.ratingKey] = Held(own)
+            }
             matchFailed = false; matchedAt = now()
             Log.i(TAG, "watchlist match on ${s.kind}: ${found.size} of ${titles.size}")
+            loadSeen()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -531,6 +626,9 @@ class WatchlistStore(
         probe()
     }
 
+    /** [block] with the Seerr sign-in, for what is not about downloads (FilmDeletion). */
+    suspend fun <T> atSeerr(block: suspend (SeerrSession) -> T): T = withSession(block)
+
     /** Signed out, or not permitted, both answer 403: sign in once more, try once more, then report. */
     private suspend fun <T> withSession(block: suspend (SeerrSession) -> T): T {
         val s = session ?: throw IOException("not connected")
@@ -623,6 +721,7 @@ class WatchlistStore(
         if (!looking.add(key)) return
         scope.launch {
             try {
+                title(key)?.takeIf { heldItem(key) == null && !askedSince(key, SEEN_PAGE_MS) }?.let { t -> launch { if (readSeen(token, t) && onList(key)) persist() } }
                 if (stale(details[key])) {
                     loadDetail(token, key)
                     if (onList(key)) persist()
@@ -684,7 +783,7 @@ class WatchlistStore(
     fun downloadState(key: String): DownloadState {
         val t = title(key)
         val seerrKey = t?.let(::seerrKey)
-        val answer = seerrKey?.let { media[it] }
+        val answer = seerrKey?.let(::told)
         val more = t?.isShow == true && seerrKey?.let { seerrTitles[it] }?.let { openSeasons(it.seasons, answer?.info).isNotEmpty() } == true
         return downloadState(
             held = held[key]?.let { it.item != null },
@@ -835,7 +934,10 @@ class WatchlistStore(
                         fail(key, t.title, seerrWords(answer.message) ?: "Seerr had nothing left to request.")
                     }
                 }
-                // Asked for before (409) or made now: it is on its way. Seerr's next answer refines it.
+                // A request from before the title was deleted keeps Seerr from a new one, and fetches nothing.
+                409 -> if (before?.status == 7 && readSeerr(t.isShow, tmdb).mediaInfo?.status == 7) fail(key, t.title, OLD_REQUEST)
+                else media[mediaKey] = MediaAnswer(requested)
+                // Made now: it is on its way (as one asked for before, above). Seerr's next answer refines it.
                 else -> media[mediaKey] = MediaAnswer(requested)
             }
         } catch (e: CancellationException) {
@@ -905,6 +1007,7 @@ class WatchlistStore(
         prefs.seerrSession = null
         signedIn = prefs.plexToken != null
         rows = emptyList(); intents = emptyMap(); details.clear(); seeds.clear(); detailFailed.clear()
+        online.clear(); seenFailedAt = null
         loaded = false; unreachable = false; signInAgain = false
         etag = null; lastRead = null; errors = 0; readAgain = false; matchAgain = false
         writing.clear(); looking.clear(); held.clear(); matchFailed = false; serverIdentity = null; serverGen++
@@ -928,5 +1031,8 @@ class WatchlistStore(
         private const val AUTO_TTL_MS = 60_000L
         private const val MATCH_TTL_MS = 300_000L
         private const val FLIGHT_MIN_MS = 10_000L
+        /** A page asks for the watched mark each time it opens, not each time it looks for something else. */
+        private const val SEEN_PAGE_MS = 60_000L
+        private const val SEEN_RETRY_MS = 600_000L
     }
 }

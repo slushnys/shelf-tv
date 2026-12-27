@@ -162,10 +162,10 @@ fun seerrState(info: SeerrMediaInfo?, moreSeasons: Boolean): DownloadState {
             moreSeasons -> DownloadState.CanAsk
             else -> DownloadState.Downloaded
         }
-        // Unknown or deleted: the last request says what happens.
+        // Unknown or deleted: the last request says what happens. One approved before the title was deleted fetches nothing any more.
         else -> when (asked.lastOrNull()) {
             REQUEST_PENDING -> DownloadState.WaitingForApproval
-            REQUEST_APPROVED -> DownloadState.Requested
+            REQUEST_APPROVED -> if (info.status == 7) DownloadState.CanAsk else DownloadState.Requested
             REQUEST_DECLINED -> DownloadState.Failed("Seerr declined the last request for this.")
             REQUEST_FAILED -> DownloadState.Failed("Seerr could not hand this over. Look at the request in Seerr.")
             else -> DownloadState.CanAsk
@@ -286,6 +286,12 @@ fun statusLine(
     DownloadState.Checking -> if (libraryFailed) "$server did not answer. Shelf tries again." else if (detailsFailed) "plex.tv did not answer. Shelf tries again." else ""
     DownloadState.InLibrary -> ""
 }
+
+/** What Seerr's old request for a deleted title stands in the way of: a new one is refused while it is there. */
+const val OLD_REQUEST = "Seerr still has the old request for this. Delete that request in Seerr, then press Download again."
+
+/** A watched mark of an online title is asked for again after a day. */
+const val SEEN_TTL_MS = 24 * 3_600_000L
 
 /** The mark at a Watchlist tile's corner; null: none of its own (a held title shows the library's marks). */
 fun tileBadge(held: PlexItem?, state: DownloadState): String? = when {

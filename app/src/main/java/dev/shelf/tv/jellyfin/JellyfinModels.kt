@@ -60,6 +60,7 @@ data class JfStream(
 @Serializable
 data class JfMediaSource(
     @SerialName("Id") val id: String = "",
+    @SerialName("Path") val path: String? = null,
     @SerialName("Container") val container: String? = null,
     @SerialName("Bitrate") val bitrate: Long? = null,
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,

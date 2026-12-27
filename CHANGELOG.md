@@ -10,10 +10,24 @@ Verification levels used below:
 
 ## [Unreleased]
 
+### Added
+- **Delete a film from the TV.** The last entry of a film's hold-OK menu and the last button of its title page. Shelf asks Seerr about the film, then names it in the question and says whether it is watched; the first answer keeps it. Seerr tells Radarr to delete the file. The film is found by its TMDB number, never by its title. Films only. It needs Seerr with a default Radarr server and an account that may manage requests there; without them Shelf says what is missing and deletes nothing.
+- **Watched stays without the file.** Before a watched film is deleted, Shelf makes sure the Plex account online says "watched" and sets the mark there if it is missing; when that is not confirmed, nothing is deleted. A title that is not in the library shows "Watched" on its page, and the tick on its tile in the Watchlist row and in Search, where the account's mark is known.
+- A deleted film leaves every row, grid, search and saved Home at once and stays away while the library still lists it. After 3 minutes Shelf asks the library for its file: when there is one, the film is shown again.
+
 ### Fixed
 - **Download when Seerr has no default server.** Seerr approves a request that names no server and then sends it nowhere when no Radarr (or Sonarr) is its "Default Server": the title stayed "Requested" for ever. Shelf now names the server when there is only one that fits, and says where to choose one when there are several (`requestServer`). Naming a server counts in Seerr only for an account that may manage requests or use advanced ones; for another account a default has to be set.
 
 ### Open items
+- **Delete and Watched, walked on the emulator against pretend servers only; to check on the TV** (`adb logcat -s Shelf`):
+  - the first real Delete, with a film that can go: `film delete: confirmed, watched=...`, the film gone from Plex and Jellyfin some minutes later, and still "Watched" on its page. The shapes of Plex's `checkFiles=1` and of the account's `userState` are taken from other clients, not seen from a real server.
+  - `watched online: ...`: counts only. It tells whether the marks came with the list (`includeUserState`) or had to be asked for one by one (at most once a day for each title).
+- **Delete, known limits:**
+  - With Seerr's Auto-Request on, a deleted film that is still on the Watchlist is requested again by Seerr.
+  - With Plex and Jellyfin on the same files, the other server's grids can show the film until that server notices.
+  - Two editions of one film in Plex share an id: both are away for the 3 minutes, then the one that is left comes back.
+  - A film with a file that cannot be read (its drive is off) is not deleted.
+  - When Android ends Shelf in the middle of a delete, nothing remembers it: the film shows until the library notices.
 - **1.8.0, still to check on the TV** (installed and walked there in silent mode, see its Verification; `adb logcat -s Shelf`):
   - the first Download: `seerr: signed in, auto-request movies=off shows=off` (on: turn it off in Settings first, or every title added downloads). Undo within 5 s sends nothing; a real one: `seerr request movie tmdb=<id>: 201`, then the percent and Play by themselves. Seerr keeps the Plex token Shelf signs in with. A show with seasons already there or requested: the shape of `requests[].seasons[]` is assumed.
   - a trailer's sound through the sound system, standby during one; its picture coming to the front from the muted one without a black frame; "Find Trailer on YouTube" opens the search in the YouTube app.

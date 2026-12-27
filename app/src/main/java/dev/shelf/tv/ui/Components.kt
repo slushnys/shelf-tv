@@ -838,6 +838,8 @@ fun PosterCard(
     onLongClick: (() -> Unit)? = null,
     /** A mark of the caller's own at the top corner, in place of the unwatched count and watched tick. */
     badge: String? = null,
+    /** The watched tick; a title that is not in the library has the account's own (WatchlistStore.watchedOnline). */
+    watched: Boolean = item.watched,
 ) {
     val sized = if (width != null) Modifier.width(width).height(width * 1.5f)
     else Modifier.fillMaxWidth().aspectRatio(2f / 3f)
@@ -878,7 +880,7 @@ fun PosterCard(
                     item.unwatchedCount.toString(),
                     Modifier.align(Alignment.TopEnd).padding(8.dp),
                 )
-                item.watched -> WatchedMark(Modifier.align(Alignment.TopEnd).padding(8.dp))
+                watched -> WatchedMark(Modifier.align(Alignment.TopEnd).padding(8.dp))
             }
             if (item.progress > 0f) {
                 ProgressBar(item.progress, Modifier.align(Alignment.BottomCenter).padding(10.dp))
@@ -1136,11 +1138,13 @@ fun formatMinutes(mins: Int): String = when {
     else -> "$mins min"
 }
 
-fun metaLine(item: PlexItem): String = listOfNotNull(
+/** [watched]: said in words, for a title without the library's own marks. */
+fun metaLine(item: PlexItem, watched: Boolean = false): String = listOfNotNull(
     // A title not out yet says when it is, not only its year.
     (if (item.isCatalog) releaseLine(item.originallyAvailableAt, java.time.LocalDate.now()) else null) ?: item.year?.toString(),
     item.contentRating?.takeIf { it.isNotBlank() },
     item.duration?.takeIf { !item.isShow }?.let { formatMinutes((it / 60_000).toInt()) },
     item.childCount?.takeIf { item.isShow }?.let { if (it == 1) "1 season" else "$it seasons" },
     item.genres.take(2).joinToString(", ") { it.tag }.takeIf { it.isNotBlank() },
+    "Watched".takeIf { watched },
 ).joinToString("  ·  ")
