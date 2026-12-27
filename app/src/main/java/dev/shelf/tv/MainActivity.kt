@@ -116,6 +116,16 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * As an activity comes back to the front, Android takes its window's flags of that moment for its own wish, with the "keep the
+     * screen on" a film asks for while it plays: that then stayed for good, and the screensaver never came again. Shelf asks for it
+     * through its views only, so it comes off the window right after (posted: it happens after this call).
+     */
+    override fun onPostResume() {
+        super.onPostResume()
+        window.decorView.post { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
+    /**
      * The cached Home is decoded off the main thread; hold the first draw (at most
      * [FIRST_FRAME_HOLD_MS]) until it is applied so Home never shows empty and then pops.
      */

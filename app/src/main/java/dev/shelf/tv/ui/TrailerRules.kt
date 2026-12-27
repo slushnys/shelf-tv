@@ -46,6 +46,9 @@ fun youtubeAppHasIt(code: Int): Boolean = code == 101 || code == 150
 /** A trailer that does not move for this long, and was not paused, is given up: at its start, and in the middle of it. */
 const val TRAILER_STUCK_MS = 12_000L
 
+/** No advertisement before a trailer is longer; a sound that goes on past this is something else's. */
+const val ADVERT_MAX_MS = 90_000L
+
 /**
  * [stillMs]: since the picture last moved. [advert]: the video itself has not begun, but there is sound: YouTube may play an
  * advertisement first and tells nothing of it.

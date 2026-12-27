@@ -19,6 +19,12 @@ Verification levels used below:
   - Sign In to Plex Again (Settings, Watchlist; there only while plex.tv refuses the sign-in): read, never walked, it needs a real account.
   - fluency of the Watchlist row with 20-30 titles.
 - **Watchlist, known limits:** a Plex library matched by legacy agents (no `plex://` guids) is not recognised as holding a title, so Download is offered (Seerr then answers that it is there); a requested show asks for no further season until Seerr has finished the first; a Jellyfin library's titles cannot be added from their menu (no Plex id), only through Search or the phone.
+- **1.10.0, still to check on the TV** (`adb logcat -s Shelf`):
+  - a YouTube trailer of a title that is not in the library (Seerr connected): how long from OK to the picture, the first time and again; its sound; Back; one that starts with an advertisement; then a film right after it (`passthrough=yes tunneling=yes` as before); the memory that stays (`dumpsys meminfo dev.shelf.tv`).
+  - Speak with a voice (lines `voice:`): the first press asks for the microphone, a title spoken without touching the remote's microphone key is searched, a second one replaces it; the keyboard's and the remote's microphone replace the selected words too; Back or HOME while it listens. The TV's speech service has never answered Shelf itself yet: `voice: listening` with no `ready` or `error` after it would mean it does not.
+  - the screensaver after a wake over a paused film: `dumpsys power` lists no `SCREEN_BRIGHT_WAKE_LOCK 'WindowManager'` while the film is paused.
+- **YouTube's player, known limits:** a title Seerr names no trailer for opens YouTube's search as before; the owner of a video can forbid embedding, it then opens in the YouTube app; an advertisement cannot be skipped with the remote; about 76 MB of the WebView's code stay in Shelf's process after the first one (emulator); when Android updates its WebView, it restarts every app that has used it, Shelf included, a playing film too (a process of its own would avoid both and open more slowly).
+- **Android 12 keeps the speech service bound after each listening**, until the TV restarts (`RemoteSpeechRecognitionService` forgets the listener with the answer or the cancel, `destroy()` then does nothing): the microphone is closed, the TV's own voice screen does the same. Newer versions let it go. Not Shelf's to fix.
 - **1.9.1, still to check on the TV with the remote:** Play on a tile, a title page and an episode card; Play/Pause while Spotify plays (it must stay Spotify's); hold Up in Movies; hold Back in a film.
 - **A start that stays on its spinner, seen only on the emulator** (1.9.0 too, a few of about 20 starts from a saved position): the seek to the keyframe (`onTracksChanged` in `ui/PlayerScreen.kt`) flushes the decoder before it has taken in its setup data (`flushed work; ignored` in the codec's log), and no picture follows. None in 7 starts on the TV. Its sign there: `keyframe start` with no `start kind=` after it.
 - **1.9.0, still to check on the TV** (`adb logcat -s ShelfPlayer`, `-s Shelf`):
@@ -123,6 +129,26 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.10.0] - 2026-12-27
+
+Trailers from YouTube play inside Shelf, and searching by voice takes one press.
+
+### Added
+- **A title's YouTube trailer plays in Shelf**, full screen with sound, and one Back returns to the button it was opened with (before: the YouTube app, five Backs away). For titles that are not in the library, when Plex has no trailer and Seerr names one: YouTube's own embedded player in a WebView that lives only while the trailer is open (`ui/YoutubeTrailer.kt`). OK and Play/Pause pause, Left and Right move 10 s, at its end it closes. A video whose owner forbids embedding opens in the YouTube app as before; anything else that fails returns with a short message.
+- A press on Trailer waits for Seerr's answer (up to 10 s, "Looking for the trailer of ...") instead of opening YouTube's search because it came too early, and asks again when Seerr did not answer before.
+
+### Fixed
+- **Speak opened a box that gave nothing back** (seen on the TV, twice in its log: Google's voice screen heard the words, had a final result, and stayed open with them). Shelf now listens itself, through the TV's default speech service (`ui/VoiceListener.kt`): the words show in the field as they are heard, the final ones are searched at once and the first result takes the focus. Stop, Back, an arrow, HOME and standby end the listening and bring the old words back. The first press asks for the microphone (`RECORD_AUDIO`, new). Another app's voice screen is opened only on a device without a speech service.
+- **Old words had to be deleted before the next search.** Entering the field, or OK on it, now selects them all: the first letter typed or phrase spoken to the keyboard replaces them, one Delete clears them. Left and Right keep them and move the cursor.
+- **The screensaver never came again after Shelf was left and come back to with a film open** (seen on the TV: a film paused for 26 minutes with the screen on, after a wake from the screensaver). As an app comes back, Android makes the window's "keep the screen on" of that moment permanent; Shelf now takes it off again (`onPostResume`). It held on Home too, until Shelf was restarted.
+
+### Verification
+- Built (R8), lint without errors, 324 unit tests (new: `SearchRulesTest`, `TrailerRulesTest`).
+- An independent review of each half found six faults, all fixed: an earlier search took the focus from Stop while Speak listened again; a trailer's sound went on for the length of the screen's fade; a second press made elsewhere was lost while the first waited; Seerr was not asked again after a failure; the YouTube app could open over another one; music playing before hid an advertisement.
+- On the Android TV emulator (Android 14, WebView 113) against pretended servers and with a public trailer: the trailer from the page and from the menu, pause, skips, double and held OK, its end, HOME, standby, another app in front, quick Backs while it loads, error 150, no network, the page's process killed, no WebView; sound gone 0.15 s after Back. Speak with a stand-in speech service: words, seven error codes, silence, Stop, Back, HOME, standby, the permission given, refused and refused for good; the field typed over, cleared and corrected with a real (`uinput`) D-pad. The screen's lock with a film playing, paused, left, and after another app in front, before the fix (stays) and after (goes).
+- **Not on the TV yet.**
+- On top of 1.9.1 (fba39e0): `voice-search` (c389c72, 9a534af), `trailer-in-shelf` (8d9270c).
 
 ## [1.9.1] - 2026-12-27
 

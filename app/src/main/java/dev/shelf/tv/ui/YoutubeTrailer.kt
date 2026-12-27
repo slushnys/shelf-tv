@@ -81,24 +81,29 @@ fun YoutubeTrailer(vm: ShelfViewModel, show: TrailerShow, id: String) {
         repeat(2) { withFrameNanos { } }
         val there = withContext(Dispatchers.IO) { YoutubePlayer.warmUp(ctx) }
         if (vm.trailer !== show) return@LaunchedEffect // left, or the TV went to sleep, meanwhile
-        val soundBefore = vm.soundPlays()
+        // An advertisement is only heard, the page tells nothing of it: a sound is taken for one once there was a moment without any.
+        var quiet = !vm.soundPlays()
         var began = false
         val made = if (there) YoutubePlayer.create(ctx, id, silent = DebugProps.noAudio) { event ->
             if (vm.trailer !== show) return@create
-            if (event == YoutubeEvent.Playing || event == YoutubeEvent.Moved) moved[0] = SystemClock.uptimeMillis()
+            if (event == YoutubeEvent.Ready || event == YoutubeEvent.Playing || event == YoutubeEvent.Moved) moved[0] = SystemClock.uptimeMillis()
             when (event) {
                 YoutubeEvent.Playing -> { began = true; plays = true; if (covered[0]) toggle(true) else show.paused = false }
                 YoutubeEvent.Paused -> if (plays) show.paused = true // by OK, or something else took the sound
                 YoutubeEvent.Ended -> vm.closeTrailer() // before YouTube's suggestions
-                is YoutubeEvent.Failed -> vm.youtubeFailed(show, toApp = youtubeAppHasIt(event.code))
+                is YoutubeEvent.Failed -> vm.youtubeFailed(show, toApp = youtubeAppHasIt(event.code) && !covered[0]) // not over what is in front
                 YoutubeEvent.Ready, YoutubeEvent.Moved -> Unit
             }
         } else null
         if (made == null) return@LaunchedEffect vm.youtubeFailed(show, toApp = true)
         player = made
+        val since = SystemClock.uptimeMillis()
+        moved[0] = since // loading the WebView, slow the first time, is not YouTube's
         while (vm.trailer === show) {
             delay(500)
-            val advert = !began && !soundBefore && vm.soundPlays()
+            val sound = !began && vm.soundPlays()
+            if (!sound) quiet = true
+            val advert = sound && quiet && SystemClock.uptimeMillis() - since < ADVERT_MAX_MS
             if (advert) plays = true
             if (show.paused || advert) moved[0] = SystemClock.uptimeMillis()
             if (trailerStuck(SystemClock.uptimeMillis() - moved[0], show.paused, advert)) {
@@ -111,6 +116,7 @@ fun YoutubeTrailer(vm: ShelfViewModel, show: TrailerShow, id: String) {
         val made = player
         onDispose { made?.close() }
     }
+    LaunchedEffect(open) { if (!open) player?.close() } // silent at once: this screen is still composed while it leaves
     // Silent at once: the stop below can come seconds later. OK goes on if it never does.
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { covered[0] = true; toggle(true) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { covered[0] = false }
@@ -179,8 +185,11 @@ class YoutubePlayer private constructor(
         w.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = request.isForMainFrame || request.url.scheme != "https"
 
+            /** Our page as this WebView names it: the first one to start. */
+            private var ours: String? = null
+
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                if (url?.removeSuffix("/") != ORIGIN) fail("another page")
+                if (ours == null) ours = url.orEmpty() else if (url.orEmpty() != ours) fail("another page")
             }
 
             override fun onPageFinished(view: WebView, url: String?) {

@@ -737,6 +737,9 @@ class WatchlistStore(
         return if (key in readFailed) "" else null
     }
 
+    /** Seerr did not answer about [key] before; it may now: [youtubeTrailer] waits again. */
+    fun forgetFailedRead(key: String) { readFailed.remove(key) }
+
     /** Asks for what [youtubeTrailer] still waits for: a press on a title whose page did not (all of) it yet. */
     suspend fun askTrailer(key: String) {
         val token = prefs.plexToken ?: return

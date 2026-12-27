@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,7 +45,7 @@ fun TrailerScreen(vm: ShelfViewModel) {
     val last = remember { arrayOfNulls<TrailerShow>(1) }
     vm.trailer?.let { last[0] = it }
     val show = last[0] ?: return
-    show.youtube?.let { return YoutubeTrailer(vm, show, it) }
+    show.youtube?.let { return key(show) { YoutubeTrailer(vm, show, it) } } // a player is one show's
     // The second half of the double OK that opened it does not pause it.
     val settled = rememberSettled(Unit)
     var pressed by remember { mutableIntStateOf(0) }

@@ -1804,8 +1804,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** The trailer on screen with sound; null = none. */
     var trailer by mutableStateOf<TrailerShow?>(null); private set
     private var trailerJob: Job? = null
-    /** The title [openTrailer] is looking up. */
-    private var trailerFor: String? = null
+    /** The press [pressTrailer] is looking up: its title, and the screen and the tile it was made on. */
+    private var trailerPress: Triple<String, Screen, String?>? = null
 
     /** The title whose trailer was just watched: its page does not start it muted again, and ignores a first quick OK. */
     var afterTrailer by mutableStateOf<String?>(null)
@@ -1845,14 +1845,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The video Seerr names for [key], "" for none (or no Seerr, or none that answers in time). */
     private suspend fun youtubeTrailer(key: String): String {
+        watchlist.forgetFailedRead(key)
         watchlist.youtubeTrailer(key)?.let { return it }
-        // The page may have asked already: whichever answer comes first.
-        val asking = viewModelScope.launch { watchlist.askTrailer(key) }
-        return try {
-            withTimeoutOrNull(SEERR_WAIT_MS) { snapshotFlow { watchlist.youtubeTrailer(key) }.filterNotNull().first() }.orEmpty()
-        } finally {
-            asking.cancel()
-        }
+        // The page may have asked already: whichever answer comes first. This one goes on after the wait: the page shows what it brings.
+        viewModelScope.launch { watchlist.askTrailer(key) }
+        return withTimeoutOrNull(SEERR_WAIT_MS) { snapshotFlow { watchlist.youtubeTrailer(key) }.filterNotNull().first() }.orEmpty()
     }
 
     private fun openInYoutubeApp(url: String) {
@@ -1892,11 +1889,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
      * meanwhile (its argument then says false): nothing starts playing by itself later.
      */
     private fun pressTrailer(item: PlexItem, open: suspend (stillHere: () -> Boolean) -> Unit) {
-        if (trailerJob?.isActive == true && trailerFor == item.ratingKey) return
-        trailerJob?.cancel() // another title's, slow to answer: the last press counts
-        trailerFor = item.ratingKey
         val from = screen
         val tile = focus.place()
+        val press = Triple(item.ratingKey, from, tile)
+        if (trailerJob?.isActive == true && trailerPress == press) return
+        trailerJob?.cancel() // another title's, slow to answer, or made elsewhere, where it no longer opens: the last press counts
+        trailerPress = press
         trailerJob = viewModelScope.launch { open { foreground && screen == from && menuFor == null && focus.place() == tile } }
     }
 
