@@ -19,11 +19,13 @@ Verification levels used below:
   - Sign In to Plex Again (Settings, Watchlist; there only while plex.tv refuses the sign-in): read, never walked, it needs a real account.
   - fluency of the Watchlist row with 20-30 titles.
 - **Watchlist, known limits:** a Plex library matched by legacy agents (no `plex://` guids) is not recognised as holding a title, so Download is offered (Seerr then answers that it is there); a requested show asks for no further season until Seerr has finished the first; a Jellyfin library's titles cannot be added from their menu (no Plex id), only through Search or the phone.
-- **1.10.0, still to check on the TV** (`adb logcat -s Shelf`):
-  - a YouTube trailer of a title that is not in the library (Seerr connected): how long from OK to the picture, the first time and again; its sound; Back; one that starts with an advertisement; then a film right after it (`passthrough=yes tunneling=yes` as before); the memory that stays (`dumpsys meminfo dev.shelf.tv`).
-  - Speak with a voice (lines `voice:`): the first press asks for the microphone, a title spoken without touching the remote's microphone key is searched, a second one replaces it; the keyboard's and the remote's microphone replace the selected words too; Back or HOME while it listens. The TV's speech service has never answered Shelf itself yet: `voice: listening` with no `ready` or `error` after it would mean it does not.
-  - the screensaver after a wake over a paused film: `dumpsys power` lists no `SCREEN_BRIGHT_WAKE_LOCK 'WindowManager'` while the film is paused.
-- **YouTube's player, known limits:** a title Seerr names no trailer for opens YouTube's search as before; the owner of a video can forbid embedding, it then opens in the YouTube app; an advertisement cannot be skipped with the remote; about 76 MB of the WebView's code stay in Shelf's process after the first one (emulator); when Android updates its WebView, it restarts every app that has used it, Shelf included, a playing film too (a process of its own would avoid both and open more slowly).
+- **1.10.1, first on the TV:** install, crash log; then with the remote: a series from the second or third card of Up Next through two episodes, Back: the focus is on that show's next episode.
+- **1.10.0, still to check on the TV** (`adb logcat -s Shelf`; the rest of it was checked there on 2026-12-27, see its Verification):
+  - Speak with a voice (lines `voice:`): "While using the app" on the first press, a title spoken without touching the remote's microphone key is searched, a second one replaces it; the keyboard's and the remote's microphone replace the selected words too; Back or HOME while it listens. The TV's speech service has never answered Shelf itself yet: `voice: listening` with no `ready` or `error` after it would mean it does not.
+  - a film with sound right after a YouTube trailer (`passthrough=yes tunneling=yes` as before); a trailer that starts with an advertisement.
+- **YouTube's player, known limits:** a title Seerr names no trailer for opens YouTube's search as before; the owner of a video can forbid embedding, it then opens in the YouTube app; an advertisement cannot be skipped with the remote; on the TV its picture comes 5-6 s after OK the first time, about 4 s later on; nothing of it stays in Shelf's process there (143 MB before, 138 after), its page's process stays cached (85 MB, Android takes it back when it needs it); when Android updates its WebView, it restarts every app that has used it, Shelf included, a playing film too (a process of its own would avoid both and open more slowly).
+- **Left as it is after the cold review of 1.10.0:** a quick double OK in a playing film or trailer pauses and resumes (the rule of the double OK is for presses that do harm); in a YouTube trailer Right skips 10 s, in one of Plex's own it goes on to the next title. When Plex does not answer at the end of an episode and the next one is watched to its end too, Up Next keeps the first one's card until Plex answers.
+- **Up Next for the seconds between leaving the player and the refresh** (found by reading, it rights itself): on Jellyfin an episode left within its first 5% comes to the front and goes back behind the titles in progress, and after Next with a quick Back a card can be missing or stay too long (`upNextAfterPlaying` goes by the row's old position); on Plex an older episode played for a few seconds from a menu stands in for the show's card.
 - **Android 12 keeps the speech service bound after each listening**, until the TV restarts (`RemoteSpeechRecognitionService` forgets the listener with the answer or the cancel, `destroy()` then does nothing): the microphone is closed, the TV's own voice screen does the same. Newer versions let it go. Not Shelf's to fix.
 - **1.9.1, still to check on the TV with the remote:** Play on a tile, a title page and an episode card; Play/Pause while Spotify plays (it must stay Spotify's); hold Up in Movies; hold Back in a film.
 - **A start that stays on its spinner, seen only on the emulator** (1.9.0 too, a few of about 20 starts from a saved position): the seek to the keyframe (`onTracksChanged` in `ui/PlayerScreen.kt`) flushes the decoder before it has taken in its setup data (`flushed work; ignored` in the codec's log), and no picture follows. None in 7 starts on the TV. Its sign there: `keyframe start` with no `start kind=` after it.
@@ -130,6 +132,25 @@ Verification levels used below:
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
 
+## [1.10.1] - 2026-12-27
+
+What a cold review of 1.10.0 found, walked by somebody who did not know what had changed.
+
+### Fixed
+- **After several episodes in a row, Back landed on another title.** Started from any card but the first, the refresh during play took that card away and the focus went to its neighbour: OK there would have started the wrong title. The focus now follows the show from episode to episode, by themselves, with Next or from the strip, also when Home's refresh comes late or fails; Up Next shows at once what Plex will send (`leftInUpNext`, `upNextAfterPlaying`, `focusAfterChange`).
+- **Speak threw away words it had shown** when the speech service then ended with "no match", a timeout or no connection. They are searched, as after silence; only Stop, Back, an arrow or leaving drops them.
+- **Remove and Add again on a title's page, then Back:** the focus was on the neighbour, not on the title that was back (`FocusMemory.returned`, for every list).
+- **Home's hero could show a title that is not on Home**: after Search, after the Movies tab, after the last title of the Watchlist was removed. The grids did the same after Search.
+- **Codes on screen** ("HTTP 403", "SocketTimeoutException", Seerr's "status code 502"): plain sentences now, the detail is in the log. "Last Crash" in Settings says when; OK writes the trace to the log as before.
+- "Find a Movie" and the "+" of Choose Apps were black on dark grey while not focused.
+- The line after the microphone question was only true after a refusal for good; now it is in both cases. The empty Watchlist no longer promises that OK listens.
+
+### Verification
+- Built (R8), lint without errors, 333 unit tests.
+- On the Android TV emulator against pretended servers, before and after: the focus after the next episode 0 of 3, then 6 of 6; Next, a refresh that fails or comes 7 s late, from the show's page, left in the credits 3 of 3 each; the strip, three episodes in a row, from Search, HOME, a report sent late, the last episode once each. Remove and Add 0 of 3, then 6 of 6. The hero 0 of 3 in each of its three cases, then 6 of 6. Speak's errors 7, 6 and 2 after a word: searched.
+- An independent reading of the change: nothing wrong with Plex; three rare cases in which Up Next is off for the seconds until the refresh (see `[Unreleased]`). The next episode, Remove and Add, the hero after Search and Speak's "no match" walked once more on the release's own debug build, crash log empty.
+- Jellyfin: unit tests only. **Not on the TV yet.**
+
 ## [1.10.0] - 2026-12-27
 
 Trailers from YouTube play inside Shelf, and searching by voice takes one press.
@@ -147,7 +168,10 @@ Trailers from YouTube play inside Shelf, and searching by voice takes one press.
 - Built (R8), lint without errors, 324 unit tests (new: `SearchRulesTest`, `TrailerRulesTest`).
 - An independent review of each half found six faults, all fixed: an earlier search took the focus from Stop while Speak listened again; a trailer's sound went on for the length of the screen's fade; a second press made elsewhere was lost while the first waited; Seerr was not asked again after a failure; the YouTube app could open over another one; music playing before hid an advertisement.
 - On the Android TV emulator (Android 14, WebView 113) against pretended servers and with a public trailer: the trailer from the page and from the menu, pause, skips, double and held OK, its end, HOME, standby, another app in front, quick Backs while it loads, error 150, no network, the page's process killed, no WebView; sound gone 0.15 s after Back. Speak with a stand-in speech service: words, seven error codes, silence, Stop, Back, HOME, standby, the permission given, refused and refused for good; the field typed over, cleared and corrected with a real (`uinput`) D-pad. The screen's lock with a film playing, paused, left, and after another app in front, before the fix (stays) and after (goes).
-- On the TV (installed 2026-12-27, 19:09): starts in 0.8 s, Home comes up as it was, crash log empty, the screen is no longer kept on. A YouTube trailer, Speak with a voice and the screensaver over a paused film are not tried there yet (see `[Unreleased]`).
+- On the TV (installed 2026-12-27, 19:09): starts in 0.8 s, Home comes up as it was, crash log empty, the screen is no longer kept on. Then in silent mode (19:19 to 19:38), crash log empty:
+  - Search with the TV's own keyboard: one letter replaces the selected words, one Delete clears them, OK brings the keyboard back. The microphone question comes on the first Speak ("While using the app" is its top button; Back counts as a No on Android 12). Speak with a voice is not tried there.
+  - the screensaver came by itself after 10 minutes over a paused film; after the wake no `SCREEN_BRIGHT_WAKE_LOCK 'WindowManager'`, playing (held), paused and on Home neither.
+  - a YouTube trailer four times (AV1 on the TV's own decoder, `OMX.MTK.VIDEO.DECODER.AV1`, started 4.0 s after OK the first time, 2.8 and 2.7 s later), once with its sound and the TV muted: one audio track, none after Back; the focus back on Trailer each time, the decoder let go with Back.
 - On top of 1.9.1 (fba39e0): `voice-search` (c389c72, 9a534af), `trailer-in-shelf` (8d9270c).
 
 ## [1.9.1] - 2026-12-27

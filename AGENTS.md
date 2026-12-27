@@ -102,7 +102,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - Speak listens inside Shelf (`RECORD_AUDIO`, asked at the first press). Another app's voice screen is only for a device without a speech service: the TV's own stays open with the words in it and returns nothing.
 - The microphone is never left open: every way out (result, error, Stop, Back, an arrow, HOME, standby, another screen) ends in `VoiceListener.stop()`, and nothing starts by itself afterwards. A new way out calls it too. A service that goes quiet is given up on (`VOICE_START_MS`, `VOICE_QUIET_MS`).
 - Entering the field (focus, or OK for the keyboard) selects all the words; Left and Right put the cursor, and OK then leaves it there. A keyboard coming up moves the cursor to the end by itself: `keyboardTookSelection` gives the selection back.
-- With a real remote Compose's text field takes Left, Right and OK for itself; adb's keys are a virtual device and do not show that. Test the field with a `uinput` D-pad.
+- With a real remote Compose's text field takes Left, Right and OK for itself; adb's keys are a virtual device and do not show that. Test the field with a `uinput` D-pad; on the TV (Android 12) with `hid` and a consumer-page descriptor (Menu Up, Down, Left, Right, Pick). A HID keyboard would hide the on-screen one.
 
 ## Rules of the focus
 - Something on screen always has the focus. A list, row or line of buttons that can change under it gets a `KeepFocus` (one per screen or tab, outside the lazy item that may leave).
