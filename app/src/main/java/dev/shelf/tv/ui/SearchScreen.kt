@@ -1,10 +1,14 @@
 package dev.shelf.tv.ui
 
 import dev.shelf.tv.server.isJellyfin
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -34,13 +39,16 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,14 +59,26 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
@@ -69,8 +89,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** The activities that take speech input, as (package, class); they can't change while the app runs. */
-private var speechHandlers: List<Pair<String, String>>? = null
+/** How Speak listens here, and the activities that take speech input, as (package, class). */
+private class Speech(val way: SpeakWay, val screens: List<Pair<String, String>>)
+
+/** Neither changes while the app runs. */
+private var speechHere: Speech? = null
+
+private val ARROWS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
 
 private const val TV_VOICE_PACKAGE = "com.google.android.katniss"
 /** Text to speech: it answers the speech intent too, and is never the one wanted while there is another. */
@@ -139,10 +164,18 @@ internal fun resultDetail(item: PlexItem): String = when {
     else -> item.year?.toString().orEmpty()
 }
 
+/** [onStoppedByBack]: Back ended a listening, which the root has to know ([Arrival.left]). */
 @Composable
-fun SearchScreen(vm: ShelfViewModel) {
+fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
     val ctx = LocalContext.current
-    var query by rememberSaveable { mutableStateOf("") }
+    /** The field: its words and what of them is selected. */
+    var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    val query = field.text
+    /** The person has moved the cursor since entering the field. */
+    val placed = remember { booleanArrayOf(false) }
+    /** When the field was entered or OK'd, which brings the keyboard up; the selection it took from the field on its way up. */
+    val asked = remember { longArrayOf(0L) }
+    var taken by remember { mutableStateOf<TextRange?>(null) }
     val kept = remember { vm.lastSearch?.takeIf { it.query == query.trim() } }
     /** What is on screen for its words (its server's: another server's titles are not this one's). */
     val serverId = vm.server?.id
@@ -159,20 +192,29 @@ fun SearchScreen(vm: ShelfViewModel) {
     val resultsAdded = rememberAddedKeys(results ?: emptyList()) { "q" + it.ratingKey }
     var fieldFocused by remember { mutableStateOf(false) }
     val mem = vm.focus
+    // A frame later, as a change of its own: the keyboard is told of it.
+    LaunchedEffect(taken) {
+        val selection = taken ?: return@LaunchedEffect
+        withFrameNanos { }
+        if (fieldFocused && field.selection == TextRange(field.text.length)) field = field.copy(selection = selection)
+        taken = null
+    }
 
     // Resolved off the main thread (it can take tens of ms). Until known, neither the field nor
     // the mic claims default focus, so focus doesn't jump between them when the answer arrives.
-    var handlers by remember { mutableStateOf(speechHandlers) }
+    var speech by remember { mutableStateOf(speechHere) }
     LaunchedEffect(Unit) {
-        if (handlers != null) return@LaunchedEffect
-        handlers = withContext(Dispatchers.IO) {
-            runCatching {
+        if (speech != null) return@LaunchedEffect
+        speech = withContext(Dispatchers.IO) {
+            val service = runCatching { SpeechRecognizer.isRecognitionAvailable(ctx) }.getOrDefault(false)
+            val screens = runCatching {
                 ctx.packageManager.queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0)
                     .map { it.activityInfo.packageName to it.activityInfo.name }
             }.getOrDefault(emptyList())
-        }.also { speechHandlers = it }
+            Speech(speakWay(service, screens.size), screens)
+        }.also { speechHere = it }
     }
-    val canSpeak = handlers?.isNotEmpty()
+    val canSpeak = speech?.let { it.way != SpeakWay.NONE }
     /** The query was just finished on this tile (spoken on Speak, or the keyboard's Search in the field): its first result takes the focus from there. */
     var finishedOn by remember { mutableStateOf<String?>(null) }
     /** The query the results on screen are the whole answer to; the one the last try left something unanswered of. */
@@ -190,20 +232,50 @@ fun SearchScreen(vm: ShelfViewModel) {
     /** Lands at once when the answer is there (the same words again: nothing is searched anew), else as soon as it comes: a search that failed is made again. */
     fun finish(from: String) {
         finishedOn = from
-        if (missed == query.trim()) tries++
-        if (answered == query.trim()) { landOnFirst(results.orEmpty() + online.orEmpty()); finishedOn = null }
+        val words = field.text.trim() // [query] is of the last composition
+        if (missed == words) tries++
+        if (answered == words) { landOnFirst(results.orEmpty() + online.orEmpty()); finishedOn = null }
     }
-    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
-            query = it
-            finish("search-mic")
-        }
+    /** Words that came whole, not letter by letter: searched without the typing pause. */
+    val spoken = remember { arrayOfNulls<String>(1) }
+    val heard by rememberUpdatedState { words: String ->
+        field = cursorAtEnd(words) // selected when the field is entered: without the focus it shows none
+        spoken[0] = words
+        finish("search-mic")
     }
+    val voice = remember { VoiceListener(ctx) { heard(it) } }
+    val listening = voice.listening
+    val voiceScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { heard(it) }
+    }
+    /** The microphone was just allowed: listens as soon as Shelf is in front again. */
+    var allowed by remember { mutableStateOf(false) }
+    val askForMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
+        if (yes) allowed = true else voice.line = MIC_NOT_ALLOWED
+    }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    LaunchedEffect(allowed, lifecycle) {
+        if (allowed && lifecycle.isAtLeast(Lifecycle.State.RESUMED)) { allowed = false; voice.start() }
+    }
+    // Nothing listens while the person is elsewhere: HOME, standby, another app or screen. Nothing starts by itself after.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { voice.stop() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { allowed = false }
+    val onTop = vm.screen == Screen.Search
+    LaunchedEffect(onTop) { if (!onTop) { allowed = false; voice.stop() } }
+    DisposableEffect(voice) { onDispose { voice.stop() } }
+    LaunchedEffect(voice.session, listening) {
+        if (listening == null) return@LaunchedEffect
+        delay(if (listening.ready) VOICE_QUIET_MS else VOICE_START_MS)
+        voice.take(SpeechEvent.Silent)
+    }
+    BackHandler(enabled = listening != null) { voice.stop(); onStoppedByBack() }
+    val settled = rememberSettled(voice.session)
 
     LaunchedEffect(query, vm.server, signedIn, tries) {
         missed = null
         if (query.isBlank()) { answered = null; results = null; online = null; failed = false; onlineFailed = false; unsure = false; return@LaunchedEffect }
-        delay(350)
+        if (spoken[0] != query) delay(350)
+        spoken[0] = null
         val asked = query.trim()
         // The same words again (come back to, asked anew): what they gave stays until the whole answer is there.
         val before = shown[0]?.takeIf { it.query == asked && it.library.size + it.online.size > 0 }
@@ -247,7 +319,13 @@ fun SearchScreen(vm: ShelfViewModel) {
         query, signedIn, vm.server?.let { if (it.isJellyfin) "Jellyfin" else "Plex" },
         results?.size, failed || unsure, online?.size, onlineFailed,
     )
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+            // An arrow is the person moving on: the listening ends, and what was said about the last one goes.
+            if (e.type == KeyEventType.KeyDown && e.key in ARROWS) { voice.stop(); voice.line = null }
+            false
+        },
+    ) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(6),
             modifier = Modifier.fillMaxSize(),
@@ -276,46 +354,100 @@ fun SearchScreen(vm: ShelfViewModel) {
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Filled.Search, null, tint = if (fieldFocused) Color.Black else Tok.Text2, modifier = Modifier.size(24.dp))
+                        if (listening == null) {
+                            Icon(Icons.Filled.Search, null, tint = if (fieldFocused) Color.Black else Tok.Text2, modifier = Modifier.size(24.dp))
+                        } else {
+                            ListeningDot(listening.ready) { voice.level }
+                        }
                         Spacer(Modifier.width(12.dp))
+                        // What is heard stands in place of the old words, which are kept until the listening has new ones.
+                        val onScreen = listening?.let { cursorAtEnd(it.heard) } ?: field
                         Box {
-                            if (query.isEmpty()) Text("Movies, shows, actors…", color = if (fieldFocused) Color.Gray else Tok.Text3, fontSize = 20.sp)
+                            if (onScreen.text.isEmpty()) Text(
+                                when {
+                                    listening == null -> "Movies, shows, actors…"
+                                    listening.ready -> "Listening…"
+                                    else -> "One moment…"
+                                },
+                                color = if (fieldFocused) Color.Gray else Tok.Text3, fontSize = 20.sp,
+                            )
                             @Suppress("DEPRECATION") // TextFieldState overload: different IME/focus handling, not verified on the TV
                             BasicTextField(
-                                value = query,
-                                onValueChange = { query = it; finishedOn = null },
+                                value = onScreen,
+                                onValueChange = {
+                                    if (voice.listening == null) {
+                                        if (it.text != field.text) { finishedOn = null; voice.line = null }
+                                        if (keyboardTookSelection(field, it, SystemClock.uptimeMillis() - asked[0])) taken = field.selection
+                                        field = it
+                                    }
+                                },
                                 singleLine = true,
                                 textStyle = TextStyle(color = if (fieldFocused) Color.Black else Tok.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium),
                                 cursorBrush = SolidColor(if (fieldFocused) Color.Black else Color.White),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = {
                                     keyboard?.hide() // it lies over the results
-                                    if (query.isNotBlank()) finish("search-field")
+                                    if (field.text.isNotBlank()) finish("search-field")
+                                    placed[0] = false
+                                    field = fieldAfter(field, FieldAct.ENTER, placed[0])
                                 }),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .remembersFocus("search-field", mem, isDefault = canSpeak == false)
-                                    .onFocusChanged { fieldFocused = it.isFocused }
+                                    .onFocusChanged {
+                                        if (it.isFocused && !fieldFocused) {
+                                            placed[0] = false
+                                            asked[0] = SystemClock.uptimeMillis()
+                                            field = fieldAfter(field, FieldAct.ENTER, placed[0])
+                                        }
+                                        fieldFocused = it.isFocused
+                                    }
+                                    // Before the field's own handling: with a real remote it takes Left and Right for the focus.
+                                    .onPreviewKeyEvent { e ->
+                                        val step = when (e.key) { Key.DirectionLeft -> -1; Key.DirectionRight -> 1; else -> 0 }
+                                        when {
+                                            e.type != KeyEventType.KeyDown -> false
+                                            step != 0 -> cursorMoved(field, step)?.also { field = it; placed[0] = true } != null
+                                            e.key == Key.DirectionCenter -> {
+                                                asked[0] = SystemClock.uptimeMillis()
+                                                field = fieldAfter(field, FieldAct.OK, placed[0])
+                                                false
+                                            }
+                                            else -> false
+                                        }
+                                    }
                                     .leavesFieldOnUpDown(),
                             )
                         }
                     }
                     if (canSpeak == true) {
-                        ActionButton("Speak", Modifier.remembersFocus("search-mic", mem, isDefault = true), primary = true) {
+                        fun otherScreen() {
                             val plain = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                                 .putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a movie or a show")
-                            val pick = voiceInput(handlers.orEmpty())
+                            val pick = voiceInput(speech?.screens.orEmpty())
                             val direct = pick?.let { (pkg, name) -> Intent(plain).setClassName(pkg, name) } ?: plain
                             // A handler that will not start: the plain intent once, then the field is still there to type in.
-                            if (!started { voice.launch(direct) }) started { voice.launch(plain) }
+                            if (!started { voiceScreen.launch(direct) }) started { voiceScreen.launch(plain) }
+                        }
+                        // The next press does the opposite: a double OK counts once, and it cannot stop what it started.
+                        ActionButton(
+                            if (listening == null) "Speak" else "Stop",
+                            Modifier.remembersFocus("search-mic", mem, isDefault = true), primary = true, toggles = true,
+                        ) {
+                            when {
+                                speech?.way != SpeakWay.SERVICE -> otherScreen()
+                                voice.listening != null -> if (settled()) voice.stop()
+                                !voice.permitted() -> { voice.line = null; askForMic.launch(Manifest.permission.RECORD_AUDIO) }
+                                else -> { keyboard?.hide(); voice.start() }
+                            }
                         }
                     }
                 }
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
-                    lines.first,
+                    if (listening != null) "Say a movie or a show. Back stops." else voice.line ?: lines.first,
                     color = Tok.Text2, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 4.dp),
                 )
@@ -347,6 +479,20 @@ fun SearchScreen(vm: ShelfViewModel) {
             }
             tiles(online.orEmpty())
         }
+    }
+}
+
+/** In the field's icon's place: grey until the microphone is open, then red and as large as what it hears. */
+@Composable
+private fun ListeningDot(open: Boolean, level: () -> Float) {
+    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(12.dp)
+                .graphicsLayer { val s = 1f + level() * 0.9f; scaleX = s; scaleY = s }
+                .clip(CircleShape)
+                .background(if (open) Color(0xFFE5484D) else Tok.Text3),
+        )
     }
 }
 

@@ -32,6 +32,9 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/WatchlistRow.kt` | Home's Watchlist row |
 | `ui/WatchlistStore.kt` | the Plex Watchlist's state, held by the ViewModel as `watchlist`: list and details, changes made on the TV, which titles the library has, the Seerr sign-in and requests |
 | `ui/WatchlistRules.kt` | the Watchlist's decisions as pure functions (what Download says and does, pending changes, seasons); unit tested |
+| `ui/SearchScreen.kt` | Search: the field, Speak, the results |
+| `ui/SearchRules.kt` | what Speak and the field decide, as pure functions (how Speak listens here, what each event of the recogniser does to the words and the line, when the words are selected, what Left and Right do); unit tested |
+| `ui/VoiceListener.kt` | Speak's listening inside Shelf (`SpeechRecognizer`, the TV's default speech service), its state and release |
 | `ui/CatalogPage.kt` | the title page of a title that is not in the library (trailer, Download, Add/Remove) |
 | `ui/TrailerScreen.kt` | keys and overlay over a trailer watched with sound (the backdrop's own player plays it) |
 | `ui/DetailScreen.kt` | title page |
@@ -81,6 +84,12 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - A quick double OK counts once (`DOUBLE_PRESS_MS`): `ActionButton(toggles = true)` for a button whose next press does the opposite, `rememberSettled` for a screen or question whose first button does something, `enterNew` (ShelfViewModel) for a screen that must not open on the button it was left on, `runFromMenu` for a menu's entry. An OK that opened or closed a screen is guarded for every screen by the root (`strayOk`, `Arrival.sinceChange`); a step inside a screen that puts another button under the focus needs its own `rememberSettled`. A quick second Back after one that closed something (`strayBack`): with a further screen to close it is dropped only as a bounce (`BACK_BOUNCE_MS`, two Backs to leave two screens are meant); on the place come back to it does nothing for `DOUBLE_PRESS_MS` (it would go to the top of the list or to the Home tab). Whatever closes by Back outside the root's handler tells it (`Arrival.left`). Test both with presses 100 to 450 ms apart, as a thumb makes them.
 - What holds focus gives it back before it leaves the screen (`ContextMenu` as it starts to fade, `TrailerScreen` by keeping its last show): once it has gone, the framework picks a tile of its own first and Home scrolls there.
 - Focus enters the tab bar on the open tab (`TopBar`): a pill opens its tab by keeping focus for `TAB_REST_MS` (or by OK or Down), so focus passing through (a tile that leaves the screen) must not land on another one. `vm.tab` is the open tab, never the one passed over.
+
+## Rules of Search
+- Speak listens inside Shelf (`RECORD_AUDIO`, asked at the first press). Another app's voice screen is only for a device without a speech service: the TV's own stays open with the words in it and returns nothing.
+- The microphone is never left open: every way out (result, error, Stop, Back, an arrow, HOME, standby, another screen) ends in `VoiceListener.stop()`, and nothing starts by itself afterwards. A new way out calls it too. A service that goes quiet is given up on (`VOICE_START_MS`, `VOICE_QUIET_MS`).
+- Entering the field (focus, or OK for the keyboard) selects all the words; Left and Right put the cursor, and OK then leaves it there. A keyboard coming up moves the cursor to the end by itself: `keyboardTookSelection` gives the selection back.
+- With a real remote Compose's text field takes Left, Right and OK for itself; adb's keys are a virtual device and do not show that. Test the field with a `uinput` D-pad.
 
 ## Rules of the focus
 - Something on screen always has the focus. A list, row or line of buttons that can change under it gets a `KeepFocus` (one per screen or tab, outside the lazy item that may leave).

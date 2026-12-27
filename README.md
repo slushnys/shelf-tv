@@ -24,7 +24,7 @@ Technically, Shelf is an Android TV / Google TV launcher: installing it replaces
 - **A player built for the couch.** Direct play of your files, Skip Intro and Skip Credits (you're welcome), scrubbing thumbnails, audio and subtitle tracks, and the next episode lined up before you can reach for the remote.
 - **Suspiciously fast starts.** Rest on a title for a second and Shelf quietly loads its first few seconds. By the time you press OK it is basically already playing: about 1.6 s for 4K Dolby Vision, and most of that is your TV putting on its HDR sunglasses.
 - **A screensaver.** Your library's artwork, the title and the clock. Like an art gallery, but every painting is a movie you swore you would finish.
-- **Search** (your library, and with a Plex account also everything Plex has heard of), a **context menu** (hold OK on a card), and **settings** for people who like settings: the player, the play transition, preloading, tunneled playback and subtitle size.
+- **Search** (your library, and with a Plex account also everything Plex has heard of). **Speak** listens right there, through the TV's own speech service; the first press asks for the microphone permission. There is also a **context menu** (hold OK on a card), and **settings** for people who like settings: the player, the play transition, preloading, tunneled playback and subtitle size.
 
 ## Screenshots
 
@@ -150,7 +150,7 @@ app/src/main/java/dev/shelf/tv/
   ShelfApp.kt            Application: Coil ImageLoader, package watcher
   ShelfDream.kt          screensaver (DreamService)
   ui/                    ShelfViewModel, HomeScreen, DetailScreen, PlayerScreen, PlayEngine,
-                         SearchScreen, SettingsScreens, Components, Overlays,
+                         SearchScreen, VoiceListener, SettingsScreens, Components, Overlays,
                          FocusMemory, Scrolling, Motion
   plex/                  PlexClient, models, ParallelHttpDataSource, BIF scrub thumbnails
   apps/                  AppsRepo: launchable apps and HDMI inputs

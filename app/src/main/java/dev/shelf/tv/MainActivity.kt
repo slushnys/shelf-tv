@@ -506,7 +506,7 @@ private fun Root(vm: ShelfViewModel) {
                         Screen.JellyfinLogin -> JellyfinLoginScreen(vm)
                         Screen.Settings -> SettingsScreen(vm)
                         Screen.ManageApps -> ManageAppsScreen(vm)
-                        Screen.Search -> SearchScreen(vm)
+                        Screen.Search -> SearchScreen(vm) { arrival.left(SystemClock.uptimeMillis()) }
                         Screen.Trailer -> TrailerScreen(vm)
                         Screen.Seerr -> SeerrScreen(vm)
                     }
