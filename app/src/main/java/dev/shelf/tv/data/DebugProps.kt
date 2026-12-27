@@ -13,7 +13,8 @@ object DebugProps {
      * `debug.shelf.noaudio=1`: every player Shelf builds (the film's, a background trailer's) has its audio track type off,
      * so no audio output is ever opened: for tests on a TV that must stay silent. Read at the app's start and each time
      * Shelf comes to the foreground ([refresh]), so set it and bring Shelf to the front (or restart it) before playing; the
-     * log says when it is on. Without an audio track Media3 does not tunnel the video.
+     * log says when it is on. Without an audio track Media3 does not tunnel the video. YouTube's player (YoutubeTrailer) can only be
+     * told to be muted.
      */
     @Volatile var noAudio = false
         private set

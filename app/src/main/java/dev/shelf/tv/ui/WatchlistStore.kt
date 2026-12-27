@@ -728,7 +728,21 @@ class WatchlistStore(
         readStatus(key)
     }
 
-    fun youtubeTrailer(key: String): String? = title(key)?.let(::seerrKey)?.let { seerrTitles[it] }?.let { youtubeTrailerOf(it.relatedVideos) }
+    /** The YouTube video id of a title's trailer, as Seerr names it; "" for none, null while a connected Seerr was not heard about it ([askTrailer]). */
+    fun youtubeTrailer(key: String): String? {
+        val t = title(key)
+        if (session == null || t == null) return ""
+        val seerrKey = seerrKey(t) ?: return if (key in details || failedToLoad(key)) "" else null
+        seerrTitles[seerrKey]?.let { return youtubeTrailerOf(it.relatedVideos).orEmpty() }
+        return if (key in readFailed) "" else null
+    }
+
+    /** Asks for what [youtubeTrailer] still waits for: a press on a title whose page did not (all of) it yet. */
+    suspend fun askTrailer(key: String) {
+        val token = prefs.plexToken ?: return
+        if (title(key)?.let(::seerrKey) == null) loadDetail(token, key)
+        readStatus(key)
+    }
 
     /** Download or Undo was taken for this title a moment ago: a press now is the second half of a double one. */
     fun justPressed(key: String): Boolean = pressedAt[key]?.let { now() - it < DOUBLE_PRESS_MS } == true

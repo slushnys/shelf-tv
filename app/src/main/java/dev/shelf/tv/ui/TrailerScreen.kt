@@ -36,7 +36,7 @@ import kotlinx.coroutines.delay
 private const val OVERLAY_MS = 4_000L
 private val overlayScrim = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))
 
-/** The keys and the few words over a trailer; the picture itself is the backdrop's player, brought to the front. */
+/** The keys and the few words over a trailer; the picture itself is the backdrop's player, brought to the front (YouTube's: [YoutubeTrailer]). */
 @Composable
 fun TrailerScreen(vm: ShelfViewModel) {
     // The last one stays while the screen leaves: with it gone the focus would drop at once, land on a poster of the row above
@@ -44,6 +44,7 @@ fun TrailerScreen(vm: ShelfViewModel) {
     val last = remember { arrayOfNulls<TrailerShow>(1) }
     vm.trailer?.let { last[0] = it }
     val show = last[0] ?: return
+    show.youtube?.let { return YoutubeTrailer(vm, show, it) }
     // The second half of the double OK that opened it does not pause it.
     val settled = rememberSettled(Unit)
     var pressed by remember { mutableIntStateOf(0) }

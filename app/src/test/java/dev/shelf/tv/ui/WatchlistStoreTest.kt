@@ -66,6 +66,7 @@ class WatchlistStoreTest {
     @Volatile private var inLibrary = setOf<String>()
     @Volatile private var requestReply = Reply(201, """{"id":1,"status":2}""")
     @Volatile private var autoMovies = false
+    @Volatile private var movieReply = Reply(body = "{}")
 
     private lateinit var fake: FakeHttp
     private val prefs = Prefs(StorePrefs())
@@ -94,7 +95,7 @@ class WatchlistStoreTest {
             path == "/api/v1/auth/plex" -> Reply(body = """{"id":1,"displayName":"me"}""", headers = listOf("Set-Cookie" to "connect.sid=fresh; Path=/"))
             path == "/api/v1/request" -> requestReply
             path.startsWith("/api/v1/media") -> Reply(body = """{"results":[]}""")
-            path.startsWith("/api/v1/movie/") -> Reply(body = "{}")
+            path.startsWith("/api/v1/movie/") -> movieReply
             path.startsWith("/api/v1/user/") -> Reply(body = """{"watchlistSyncMovies":$autoMovies,"watchlistSyncTv":false}""")
             path.startsWith("/api/v1/service/") -> Reply(body = "[]")
             else -> Reply(404)
@@ -307,6 +308,24 @@ class WatchlistStoreTest {
         assertFalse(w.store.mayDownload("pd:b"))
         w.store.press("pd:b")
         assertFalse(w.store.isCounting("pd:b"))
+    }
+
+    @Test fun theTrailerSeerrNamesIsWaitedForUntilItAnswers() = test { w ->
+        movieReply = Reply(body = """{"relatedVideos":[{"site":"YouTube","type":"Trailer","url":"https://www.youtube.com/watch?v=vKQi3bBA1y8"}]}""")
+        w.store.refresh(force = true)
+        until("listed") { w.store.items.size == 2 }
+        assertNull("not heard yet", w.store.youtubeTrailer("pd:a"))
+        w.store.askTrailer("pd:a")
+        assertEquals("vKQi3bBA1y8", w.store.youtubeTrailer("pd:a"))
+        // Seerr that does not say, or names none: the search, not a wait without an end.
+        movieReply = Reply(500)
+        w.store.askTrailer("pd:b")
+        assertEquals("", w.store.youtubeTrailer("pd:b"))
+        movieReply = Reply(body = "{}")
+        w.store.askTrailer("pd:b")
+        assertEquals("", w.store.youtubeTrailer("pd:b"))
+        w.store.disconnect()
+        assertEquals("nobody to wait for", "", w.store.youtubeTrailer("pd:a"))
     }
 
     @Test fun noTokenGoesToSeerrWithoutAPress() = test(seerr = false) { w ->

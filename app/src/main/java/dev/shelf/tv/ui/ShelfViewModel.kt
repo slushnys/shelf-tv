@@ -52,10 +52,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface Screen {
     data object Home : Screen
@@ -67,7 +69,7 @@ sealed interface Screen {
     /** The servers found on the LAN, and the way to the other kind's sign-in (first run, Settings). */
     data object ServerPick : Screen
     data object JellyfinLogin : Screen
-    /** A trailer with sound, over the backdrop that plays it (see [ShelfViewModel.trailer]). */
+    /** A trailer with sound, over the backdrop that plays it or in YouTube's player (see [ShelfViewModel.trailer]). */
     data object Trailer : Screen
     /** The connection to Seerr (Settings, Watchlist). */
     data object Seerr : Screen
@@ -109,9 +111,13 @@ data class Notice(val id: Int, val text: String)
 /**
  * The trailer playing with sound: [key] the Watchlist key it was opened for, [item] the title whose page belongs to it
  * (the library's item when it is held). [fromPage]: Back goes to that page; [hops]: Left and Right go along the list;
- * [attempt]: raised when a failed trailer is tried once more.
+ * [attempt]: raised when a failed trailer is tried once more. [url] is Plex's; null for the YouTube video [youtube], which
+ * YouTube's own player shows (YoutubeTrailer).
  */
-class TrailerShow(val key: String, val item: PlexItem, val url: String, val fromPage: Boolean, val hops: Boolean, val attempt: Int = 0) {
+class TrailerShow(
+    val key: String, val item: PlexItem, val url: String?, val fromPage: Boolean, val hops: Boolean, val attempt: Int = 0,
+    val youtube: String? = null,
+) {
     /** OK and play/pause. */
     var paused by mutableStateOf(false)
     /** The player's position, 0 to 1. */
@@ -1376,7 +1382,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         ambientTrailer = url
     }
 
-    private fun soundPlays(): Boolean = getApplication<Application>().getSystemService(android.media.AudioManager::class.java)?.isMusicActive == true
+    /** The TV plays some sound: another app's, or a player's here. */
+    fun soundPlays(): Boolean = getApplication<Application>().getSystemService(android.media.AudioManager::class.java)?.isMusicActive == true
 
     /** Another app plays in the background (music): Play/Pause is that app's key, whatever has the focus here. */
     fun musicElsewhere(): Boolean = if (ambientTrailer != null) musicUnderTrailer else soundPlays()
@@ -1812,31 +1819,97 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun trailerWay(item: PlexItem): TrailerWay =
         trailerWay(knownTrailer(item), watchlist.youtubeTrailer(item.ratingKey), item.title, item.year)
 
+    /**
+     * Trailer on the page or in the menu of a title that is not in the library: Plex's own, else the one Seerr names, else
+     * YouTube's search ([trailerWay]). What was not heard yet is waited for.
+     */
     fun playTrailer(item: PlexItem, fromPage: Boolean) {
-        val url = trailerWay(item).url ?: return openTrailer(item, fromPage)
+        if (fromPage && youtubeJustLeft(item.ratingKey)) return
+        pressTrailer(item) { stillHere ->
+            val slow = viewModelScope.launch { delay(SAY_LOOKING_MS); if (stillHere()) say("Looking for the trailer of ${item.title}") }
+            try {
+                val url = trailerUrl(item)
+                if (url != null || knownTrailer(item) != "") {
+                    if (stillHere()) openPlexTrailer(item, url, fromPage)
+                    return@pressTrailer
+                }
+                val id = youtubeTrailer(item.ratingKey)
+                if (!stillHere()) return@pressTrailer
+                if (id != "") openYoutube(item, id, fromPage)
+                else (trailerWay("", "", item.title, item.year).from as? TrailerFrom.Search)?.let { openInYoutubeApp(it.url) }
+            } finally {
+                slow.cancel()
+            }
+        }
+    }
+
+    /** The video Seerr names for [key], "" for none (or no Seerr, or none that answers in time). */
+    private suspend fun youtubeTrailer(key: String): String {
+        watchlist.youtubeTrailer(key)?.let { return it }
+        // The page may have asked already: whichever answer comes first.
+        val asking = viewModelScope.launch { watchlist.askTrailer(key) }
+        return try {
+            withTimeoutOrNull(SEERR_WAIT_MS) { snapshotFlow { watchlist.youtubeTrailer(key) }.filterNotNull().first() }.orEmpty()
+        } finally {
+            asking.cancel()
+        }
+    }
+
+    private fun openInYoutubeApp(url: String) {
         if (!apps.openUrl(url, "com.google.android.youtube.tv")) say("No app on this TV can open YouTube")
     }
 
-    fun openTrailer(item: PlexItem, fromPage: Boolean) {
+    private fun openYoutube(item: PlexItem, id: String, fromPage: Boolean) {
+        if (!YoutubePlayer.available()) return openInYoutubeApp(youtubeWatchUrl(id))
+        ambientTrailer = null // one decoder at a time
+        spotlight = item
+        show(TrailerShow(item.ratingKey, item, url = null, fromPage, hops = false, youtube = id))
+        push(Screen.Trailer)
+    }
+
+    /** YouTube's player is (or is about to be) on screen: nothing of Shelf's is drawn over it, that is YouTube's condition. */
+    val youtubeOnScreen: Boolean get() = screen == Screen.Trailer && trailer?.youtube != null
+
+    /** An OK this soon after a YouTube trailer closed was meant for it (pause, as it ended): it must not start it again. */
+    private fun youtubeJustLeft(key: String): Boolean = afterYoutube && justAfterTrailer(key)
+    private var afterYoutube = false
+
+    /** [show] cannot be played here. [toApp]: YouTube's own app has it, and opens unless the person has left meanwhile. */
+    fun youtubeFailed(show: TrailerShow, toApp: Boolean) {
+        val id = show.youtube ?: return
+        if (trailer !== show || screen != Screen.Trailer || !foreground) return
+        closeTrailer() // first: Back from the YouTube app then comes to where the trailer was opened
+        if (toApp) openInYoutubeApp(youtubeWatchUrl(id)) else say("This trailer can't be played")
+    }
+
+    fun openTrailer(item: PlexItem, fromPage: Boolean) = pressTrailer(item) { stillHere ->
+        val url = trailerUrl(item)
+        if (stillHere()) openPlexTrailer(item, url, fromPage)
+    }
+
+    /**
+     * A press on a trailer: [open] looks it up and opens it, unless the person has moved on, or the TV went to sleep,
+     * meanwhile (its argument then says false): nothing starts playing by itself later.
+     */
+    private fun pressTrailer(item: PlexItem, open: suspend (stillHere: () -> Boolean) -> Unit) {
         if (trailerJob?.isActive == true && trailerFor == item.ratingKey) return
         trailerJob?.cancel() // another title's, slow to answer: the last press counts
         trailerFor = item.ratingKey
         val from = screen
         val tile = focus.place()
-        trailerJob = viewModelScope.launch {
-            val url = trailerUrl(item)
-            // Moved on, or the TV went to sleep, while it was looked up: nothing starts playing by itself later.
-            if (!foreground || screen != from || menuFor != null || focus.place() != tile) return@launch
-            if (url == null) {
-                // "" is an answer (none there); anything else is none yet.
-                say(if (knownTrailer(item) == "") "Plex has no trailer for ${item.title}" else "The trailer of ${item.title} did not load. Try again.")
-                return@launch
-            }
-            spotlight = item
-            val listed = if (item.isCatalog) item.takeIf { watchlist.onList(it.ratingKey) } else watchlist.listedAs(item)
-            show(TrailerShow(listed?.ratingKey ?: item.ratingKey, item, url, fromPage, hops = listed != null))
-            push(Screen.Trailer)
+        trailerJob = viewModelScope.launch { open { foreground && screen == from && menuFor == null && focus.place() == tile } }
+    }
+
+    private fun openPlexTrailer(item: PlexItem, url: String?, fromPage: Boolean) {
+        if (url == null) {
+            // "" is an answer (none there); anything else is none yet.
+            say(if (knownTrailer(item) == "") "Plex has no trailer for ${item.title}" else "The trailer of ${item.title} did not load. Try again.")
+            return
         }
+        spotlight = item
+        val listed = if (item.isCatalog) item.takeIf { watchlist.onList(it.ratingKey) } else watchlist.listedAs(item)
+        show(TrailerShow(listed?.ratingKey ?: item.ratingKey, item, url, fromPage, hops = listed != null))
+        push(Screen.Trailer)
     }
 
     private var aheadJob: Job? = null
@@ -1917,6 +1990,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (show.fromPage || ended) {
             afterTrailer = show.item.ratingKey
             afterTrailerAt = android.os.SystemClock.elapsedRealtime()
+            afterYoutube = show.youtube != null
             seed(show.item, overwrite = false)
             if (under == page) back() else replaceTop(page)
         } else {
@@ -2007,7 +2081,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val key = item.ratingKey
         val list = mutableListOf<MenuAction>()
         val way = trailerWay(item)
-        list += MenuAction(if (way.url == null) "Play Trailer" else way.label) { menuFor = null; playTrailer(item, fromPage = screen == Screen.Detail(key)) }
+        list += MenuAction(if (way.from is TrailerFrom.Search) way.label else "Play Trailer") { menuFor = null; playTrailer(item, fromPage = screen == Screen.Detail(key)) }
         if (watchlist.isCounting(key)) list += MenuAction("Undo Download") {
             menuFor = null
             if (!watchlist.undo(key)) say("Too late to undo ${item.title}. Cancel it in Seerr.")
@@ -2211,6 +2285,9 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         /** How often what Seerr is downloading is asked about. */
         private const val SEERR_POLL_HOME_MS = 45_000L
         private const val SEERR_POLL_PAGE_MS = 15_000L
+        /** How long a press on Trailer waits for Seerr's answer before it goes to YouTube's search; after a moment it is said. */
+        private const val SEERR_WAIT_MS = 10_000L
+        private const val SAY_LOOKING_MS = 1_000L
         /** How long a title page may take to decide whether its Play target is the preload it opened over. */
         private const val ADOPT_WINDOW_MS = 4_000L
         /** Episodes per metadata request when fetching their IMDb scores. */

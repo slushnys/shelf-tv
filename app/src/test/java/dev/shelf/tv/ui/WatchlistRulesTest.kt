@@ -199,24 +199,28 @@ class WatchlistRulesTest {
 
     @Test fun onlyAYoutubeTrailerIsOpened() {
         val videos = listOf(
-            SeerrVideo("YouTube", "Teaser", "https://www.youtube.com/watch?v=1"),
-            SeerrVideo("YouTube", "Trailer", "https://evil.example/watch?v=2"),
-            SeerrVideo("YouTube", "Trailer", "https://www.youtube.com/watch?v=3"),
+            SeerrVideo("YouTube", "Teaser", "https://www.youtube.com/watch?v=aaaaaaaaaa1"),
+            SeerrVideo("YouTube", "Trailer", "https://evil.example/watch?v=aaaaaaaaaa2"),
+            SeerrVideo("Vimeo", "Trailer", "https://www.youtube.com/watch?v=aaaaaaaaaa3"),
+            SeerrVideo("YouTube", "Trailer", "https://www.youtube.com/watch?v=4"),
+            SeerrVideo("YouTube", "Trailer", "https://www.youtube.com/watch?v=aaaaaaaaaa5"),
+            SeerrVideo("YouTube", "Trailer", "https://www.youtube.com/watch?v=aaaaaaaaaa6"),
         )
-        assertEquals("https://www.youtube.com/watch?v=3", youtubeTrailerOf(videos))
-        assertNull(youtubeTrailerOf(videos.take(2)))
+        assertEquals("aaaaaaaaaa5", youtubeTrailerOf(videos))
+        assertNull(youtubeTrailerOf(videos.take(4)))
     }
 
     @Test fun aTitleAlwaysOffersATrailer() {
-        val link = "https://www.youtube.com/watch?v=3"
-        assertEquals(TrailerWay("Trailer", null), trailerWay("http://plex/trailer.mp4", link, "Tampopo", 1985))
-        assertEquals("not looked up yet", TrailerWay("Trailer", null), trailerWay(null, null, "Tampopo", 1985))
-        assertEquals(TrailerWay("Trailer on YouTube", link), trailerWay("", link, "Tampopo", 1985))
+        val id = "aaaaaaaaaa3"
+        assertEquals(TrailerWay("Trailer", TrailerFrom.Plex), trailerWay("http://plex/trailer.mp4", id, "Tampopo", 1985))
+        assertEquals("not looked up yet", TrailerWay("Trailer", TrailerFrom.Plex), trailerWay(null, null, "Tampopo", 1985))
+        assertEquals(TrailerWay("Trailer", TrailerFrom.Youtube(id)), trailerWay("", id, "Tampopo", 1985))
+        assertEquals("Seerr not heard yet", TrailerWay("Trailer", TrailerFrom.Unheard), trailerWay("", null, "Tampopo", 1985))
         assertEquals(
-            TrailerWay("Find Trailer on YouTube", "https://www.youtube.com/results?search_query=Am%C3%A9lie+%26+co+2001+trailer"),
-            trailerWay("", null, "Amélie & co", 2001),
+            TrailerWay("Find Trailer on YouTube", TrailerFrom.Search("https://www.youtube.com/results?search_query=Am%C3%A9lie+%26+co+2001+trailer")),
+            trailerWay("", "", "Amélie & co", 2001),
         )
-        assertEquals("https://www.youtube.com/results?search_query=Drive+trailer", trailerWay("", null, "Drive", null).url)
+        assertEquals(TrailerFrom.Search("https://www.youtube.com/results?search_query=Drive+trailer"), trailerWay("", "", "Drive", null).from)
     }
 
     @Test fun searchCountsWhatTheLibraryHasUnderAnotherSpelling() {

@@ -2671,7 +2671,7 @@ private fun TrackRow(c: TrackChoice, modifier: Modifier) {
 
 /** Small, quiet loading ring (Apple-style) instead of a "Loading…" label. */
 @Composable
-private fun Spinner() {
+internal fun Spinner() {
     val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "spin")
     val angle by t.animateFloat(
         0f, 360f, androidx.compose.animation.core.infiniteRepeatable(tween(900, easing = androidx.compose.animation.core.LinearEasing)), label = "angle",

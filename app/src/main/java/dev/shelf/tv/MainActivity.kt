@@ -198,8 +198,8 @@ private fun SpotlightBackdrop(vm: ShelfViewModel, screen: Screen, underPlayer: B
     val spot = vm.spotlight
     // Muted trailer after the spotlight rests on a title for a few seconds.
     val trailerAllowed = screen == Screen.Home || screen is Screen.Detail
-    // A trailer being watched is the trailer screen's own: the effect below leaves it alone.
-    val watched = vm.trailer?.takeIf { screen == Screen.Trailer }
+    // A trailer being watched is the trailer screen's own: the effect below leaves it alone. YouTube's is not played here.
+    val watched = vm.trailer?.takeIf { screen == Screen.Trailer && it.youtube == null }
     LaunchedEffect(spot?.titleOwnerKey, trailerAllowed, vm.menuFor) {
         vm.ambientTrailer = null
         // The one just watched with sound does not start again muted behind its page.
