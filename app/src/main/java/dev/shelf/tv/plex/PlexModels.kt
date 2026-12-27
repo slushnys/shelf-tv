@@ -353,6 +353,6 @@ data class PlexServer(
     val token: String,
     val kind: String = dev.shelf.tv.server.ServerKind.PLEX,
     val userId: String? = null,
-    /** The Plex account owns it. Not known (a sign-in kept by an older Shelf, until the next connect) counts as no. */
+    /** The Plex account owns it, or the Jellyfin user administers it. Not known (a sign-in kept by an older Shelf, until the next connect) counts as no. */
     val owned: Boolean = false,
 )

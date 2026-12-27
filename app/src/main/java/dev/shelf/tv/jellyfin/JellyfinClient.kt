@@ -126,9 +126,11 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
         return json.decodeFromString(JfAuthResult.serializer(), text)
     }
 
-    /** Checks the saved sign-in: throws PlexHttpException(401) when the token is no longer valid. */
-    suspend fun validate(server: PlexServer) {
-        getText(server.baseUrl + "/Users/" + uriEncode(server.userId.orEmpty()), server.token, probeHttp)
+    /** Checks the saved sign-in: its user, as the server knows them now. Throws PlexHttpException(401) when the token is no longer valid. */
+    suspend fun validate(server: PlexServer): JfUser {
+        val body = getText(server.baseUrl + "/Users/" + uriEncode(server.userId.orEmpty()), server.token, probeHttp)
+        // The answer itself is the check: one that cannot be read only says nothing of the user.
+        return try { json.decodeFromString(JfUser.serializer(), body) } catch (e: IllegalArgumentException) { JfUser() }
     }
 
     /** The first administrator's id, for a sign-in with an API key (the debug hook): a key is not a user. */
@@ -434,9 +436,9 @@ class JellyfinClient(private val deviceId: String, private val version: String, 
         /** The library grids: thousands of items, so only what a tile shows. */
         const val LIST_FIELDS = "DateCreated,ChildCount,RecursiveItemCount"
 
-        /** A server's sign-in as the app's server: the id namespaced ([jfKey]), the user's token, the user. */
-        fun server(baseUrl: String, serverId: String, name: String, token: String, userId: String): PlexServer =
-            PlexServer(jfKey(serverId), name, baseUrl.trimEnd('/'), token, ServerKind.JELLYFIN, userId, owned = true)
+        /** A server's sign-in as the app's server: the id namespaced ([jfKey]), the user's token, the user. [admin]: the user runs it. */
+        fun server(baseUrl: String, serverId: String, name: String, token: String, userId: String, admin: Boolean = false): PlexServer =
+            PlexServer(jfKey(serverId), name, baseUrl.trimEnd('/'), token, ServerKind.JELLYFIN, userId, owned = admin)
     }
 }
 

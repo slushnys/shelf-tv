@@ -635,8 +635,8 @@ class WatchlistStore(
         return try {
             block(s)
         } catch (e: SeerrException) {
-            // Disconnected meanwhile: that stays so.
-            if (e.code != 403 || session == null) throw e
+            // Disconnected meanwhile, or connected to another one: that stays so.
+            if (e.code != 403 || session?.base != s.base) throw e
             val token = prefs.plexToken ?: throw e
             val fresh = session?.takeIf { it.base == s.base && it.cookie != s.cookie } ?: signIn(s.base, token)
             block(fresh)

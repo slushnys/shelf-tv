@@ -1,5 +1,6 @@
 package dev.shelf.tv.ui
 
+import dev.shelf.tv.jellyfin.jfId
 import dev.shelf.tv.plex.PlexHttpException
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexServer
@@ -33,25 +34,35 @@ sealed interface DeleteTarget {
 /**
  * The row of Seerr that is [film] ([tmdb]) and that Radarr has. [radarrs]: Seerr's Radarr servers. Seerr asks the row's own
  * server only when its number is not 0, else its default one, and answers "deleted" even when that one never had the film:
- * so the server it would ask has to be the one the film is on.
+ * so the server it would ask has to be the one the film is on. A row that names its title in this kind of library
+ * ([jellyfin] or Plex) has to name this one: else the copy Radarr has need not be the one on screen.
  */
-fun deleteTarget(film: PlexItem, tmdb: Int, info: SeerrMediaInfo?, radarrs: List<SeerrService>): DeleteTarget {
+fun deleteTarget(film: PlexItem, tmdb: Int, info: SeerrMediaInfo?, radarrs: List<SeerrService>, jellyfin: Boolean): DeleteTarget {
     val name = filmName(film)
     val id = info?.id ?: return DeleteTarget.None("Seerr does not know $name, so Shelf cannot delete it.")
     if (info.tmdbId != tmdb || info.mediaType != "movie") return DeleteTarget.None("Seerr answered about another title, so nothing was deleted.")
     val on = info.serviceId
     if (on == null || info.externalServiceId == null) return DeleteTarget.None("Radarr does not have $name, so Shelf cannot delete it.")
+    val copy = (if (jellyfin) info.jellyfinMediaId else info.ratingKey)?.takeIf { it.isNotBlank() }
+    if (copy != null && !(if (jellyfin) sameJellyfinId(copy, jfId(film.ratingKey)) else copy == film.ratingKey)) return DeleteTarget.None(otherCopyLine(film))
     val fit = radarrs.filter { !it.is4k }
+    if (fit.none { it.id == on }) return DeleteTarget.None(lostRadarrLine(film))
     val asked = if (on != 0) fit.firstOrNull { it.id == on } else fit.firstOrNull { it.isDefault }
     return if (asked?.id == on) DeleteTarget.Row(id) else DeleteTarget.None(NO_RADARR)
 }
+
+/** Jellyfin writes an id with and without its dashes. */
+private fun sameJellyfinId(a: String, b: String) = a.replace("-", "").equals(b.replace("-", ""), ignoreCase = true)
 
 /** The film as the question and every message name it. */
 fun filmName(film: PlexItem): String = film.title + (film.year?.let { " ($it)" } ?: "")
 
 // ---------------------------------------------------------------- what the screen says
 
-fun deleteQuestion(film: PlexItem): String = "Delete ${filmName(film)}? Radarr deletes the film's file, and it cannot be brought back. " + when {
+fun deleteQuestion(film: PlexItem): String = "Delete ${filmName(film)}? Radarr deletes the film's file, and it cannot be brought back. " + watchedWords(film)
+
+/** What the question says of the film's marks, and what stays of them. */
+fun watchedWords(film: PlexItem): String = when {
     wasWatched(film) -> "You have watched it, and your Plex account keeps that."
     (film.viewOffset ?: 0L) > 0L -> "You have not watched it to the end, and your place in it is lost."
     else -> "It is not marked as watched."
@@ -59,12 +70,21 @@ fun deleteQuestion(film: PlexItem): String = "Delete ${filmName(film)}? Radarr d
 
 fun deletedLine(film: PlexItem): String = "${filmName(film)} was deleted"
 
+fun deletingLine(film: PlexItem): String = "${filmName(film)} is being deleted"
+
 fun connectToDeleteLine(host: String): String = "Shelf deletes films through Seerr at $host. Connecting signs in there with your Plex account."
 
 const val NO_SEERR_TO_DELETE = "Shelf deletes films through Seerr, which is not connected."
 
 /** Seerr asks no Radarr, or not the one that has the film. */
 const val NO_RADARR = "Seerr does not say which Radarr deletes this film. In Seerr open Settings, Services, Radarr and turn on Default Server. Nothing was deleted."
+
+/** The film is on a Radarr that Seerr does not have (any more), or has for 4K only: a default server would not be asked for it. */
+fun lostRadarrLine(film: PlexItem): String = "Seerr has ${filmName(film)} on a Radarr server that is no longer in its settings, or is for 4K only. Look in Seerr: Settings, Services, Radarr. Nothing was deleted."
+
+fun otherCopyLine(film: PlexItem): String = "Seerr has another copy of ${filmName(film)}, or an old entry that its next library scan puts right. Nothing was deleted. Try again after that scan."
+
+const val OTHER_SEERR = "Shelf was connected to another Seerr or account meanwhile. Nothing was deleted. Try again."
 
 fun noTmdbLine(film: PlexItem): String = "${filmName(film)} has no TMDB number of its own in your library, so Seerr cannot tell which film it is. Nothing was deleted."
 
@@ -80,6 +100,15 @@ fun notRecordedLine(film: PlexItem): String = "You have watched ${filmName(film)
 
 fun changedLine(film: PlexItem): String = "${filmName(film)} changed in Seerr meanwhile. Nothing was deleted. Try again."
 
+fun otherFilmLine(film: PlexItem): String = "${filmName(film)} changed in your library meanwhile. Nothing was deleted. Try again."
+
+fun marksChangedLine(film: PlexItem, server: String): String = "What $server says of how far you watched ${filmName(film)} has changed since the question. Nothing was deleted. Try again."
+
+/** The end of a delete that was not known at first ([openLine]). */
+fun notDeletedLine(film: PlexItem): String = "${filmName(film)} was not deleted: its file is still in your library."
+
+fun openLine(film: PlexItem): String = "Whether ${filmName(film)} was deleted is not known yet. Shelf looks again in 3 minutes."
+
 fun stillThereLine(film: PlexItem): String = "${filmName(film)} is still in your library: there is another copy, or its file was not deleted."
 
 /** Seerr said no, so there is nothing to find out: the words for it; null for a failure that leaves it open. */
@@ -89,6 +118,9 @@ fun deleteRefusal(film: PlexItem, host: String, e: Throwable): String? = when ((
     else -> null
 }
 
+/** Seerr may have passed the delete on before it failed with [e]: no answer, or trouble of its own (it gives up on a slow Radarr after 10 s). */
+fun mayBeTaken(e: Throwable): Boolean = e !is SeerrException || e.code >= 500
+
 /** What became of a delete that Seerr did not confirm. [gone]: the film is deleted after all; null: nobody could say. */
 fun unconfirmedLine(film: PlexItem, host: String, e: Throwable, gone: Boolean?): String {
     val name = filmName(film)
@@ -96,8 +128,10 @@ fun unconfirmedLine(film: PlexItem, host: String, e: Throwable, gone: Boolean?):
     val what = when {
         e !is SeerrException -> "Seerr at $host did not answer."
         e.code == 404 -> "Seerr at $host no longer has $name."
-        else -> "Seerr at $host could not delete $name. Check that Radarr is on."
+        e.code >= 500 -> "Seerr at $host had trouble with Radarr."
+        else -> "Seerr at $host could not delete $name."
     }
+    if (mayBeTaken(e)) return "$what ${openLine(film)}"
     return what + if (gone == false) " The film is still there." else " Whether $name was deleted is not known. Look in Radarr."
 }
 
@@ -105,10 +139,20 @@ fun unconfirmedLine(film: PlexItem, host: String, e: Throwable, gone: Boolean?):
 
 /**
  * A film Shelf had deleted: title [key] of server [server], the film [tmdb] (and [guid], Plex's own). [at]: wall clock.
- * No name is kept.
+ * No name is kept. [only]: another copy of the film is there, so nothing but that very title is meant. [noticed]: the library
+ * does not list it any more.
  */
 @Serializable
-data class DeletedFilm(val server: String, val key: String, val tmdb: Int, val guid: String? = null, val at: Long = 0)
+data class DeletedFilm(
+    val server: String, val key: String, val tmdb: Int, val guid: String? = null, val at: Long = 0,
+    val only: Boolean = false, val noticed: Boolean = false,
+)
+
+private fun DeletedFilm.isItself(s: PlexServer, item: PlexItem) = server == s.id && key == item.ratingKey
+
+/** [item] of [s] is the same film as [film] under another key, or on another of the user's servers. */
+fun isCopyOf(film: DeletedFilm, s: PlexServer, item: PlexItem): Boolean =
+    s.owned && !film.isItself(s, item) && ((film.guid != null && film.guid == item.guid) || film.tmdb == filmTmdb(item))
 
 /**
  * The deleted film [item] of [s] is, if it is one: that very title, or the same film on another of the user's servers (the
@@ -116,8 +160,7 @@ data class DeletedFilm(val server: String, val key: String, val tmdb: Int, val g
  */
 fun deletedAs(films: List<DeletedFilm>, s: PlexServer, item: PlexItem): DeletedFilm? {
     if (films.isEmpty() || !item.isMovie) return null
-    return films.firstOrNull { it.server == s.id && it.key == item.ratingKey }
-        ?: if (!s.owned) null else films.firstOrNull { (it.guid != null && it.guid == item.guid) || it.tmdb == filmTmdb(item) }
+    return films.firstOrNull { it.isItself(s, item) } ?: films.firstOrNull { !it.only && isCopyOf(it, s, item) }
 }
 
 /** Radarr deletes the file a while after it said so: until then a file that is there means nothing. */

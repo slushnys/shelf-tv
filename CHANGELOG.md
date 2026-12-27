@@ -11,9 +11,11 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Added
-- **Delete a film from the TV.** The last entry of a film's hold-OK menu and the last button of its title page. Shelf asks Seerr about the film, then names it in the question and says whether it is watched; the first answer keeps it. Seerr tells Radarr to delete the file. The film is found by its TMDB number, never by its title. Films only. It needs Seerr with a default Radarr server and an account that may manage requests there; without them Shelf says what is missing and deletes nothing.
+- **Delete a film from the TV.** The last entry of a film's hold-OK menu and the last button of its title page. Shelf asks Seerr about the film, then names it in the question and says whether it is watched; the first answer keeps it. Seerr tells Radarr to delete the file. The film is found by its TMDB number, never by its title. Films only, and only in a Plex server the account owns or a Jellyfin server the user administers. It needs Seerr with a default Radarr server and an account that may manage requests there; without them Shelf says what is missing and deletes nothing.
 - **Watched stays without the file.** Before a watched film is deleted, Shelf makes sure the Plex account online says "watched" and sets the mark there if it is missing; when that is not confirmed, nothing is deleted. A title that is not in the library shows "Watched" on its page, and the tick on its tile in the Watchlist row and in Search, where the account's mark is known.
-- A deleted film leaves every row, grid, search and saved Home at once and stays away while the library still lists it. After 3 minutes Shelf asks the library for its file: when there is one, the film is shown again.
+- A deleted film leaves every row, grid, search and saved Home at once and stays away while the library still lists it. After 3 minutes Shelf asks the library for its file, again and again until it answers, also after a restart: when there is one, the film is shown again. Another copy of the film is shown again by itself, the deleted one stays away.
+- When Seerr gives no clear answer (none at all, or trouble with Radarr, which it gives up on after 10 s), the film stays on screen and Shelf says that it does not know yet. It looks again after 3 minutes and then says whether the film was deleted.
+- Nothing is deleted when what was asked about is not what would go: another Seerr or account connected since the question, a Seerr entry that names another title of the library, a watched mark that changed since the question.
 
 ### Fixed
 - **Download when Seerr has no default server.** Seerr approves a request that names no server and then sends it nowhere when no Radarr (or Sonarr) is its "Default Server": the title stayed "Requested" for ever. Shelf now names the server when there is only one that fits, and says where to choose one when there are several (`requestServer`). Naming a server counts in Seerr only for an account that may manage requests or use advanced ones; for another account a default has to be set.
@@ -26,6 +28,8 @@ Verification levels used below:
   - With Seerr's Auto-Request on, a deleted film that is still on the Watchlist is requested again by Seerr.
   - With Plex and Jellyfin on the same files, the other server's grids can show the film until that server notices.
   - Two editions of one film in Plex share an id: both are away for the 3 minutes, then the one that is left comes back.
+  - Seerr's entry can name an old title number until its next library scan (a film that was added anew): Shelf refuses to delete it until then and says so.
+  - A Jellyfin sign-in kept from before offers Delete after the next connect, when the server has said that the user administers it.
   - A film with a file that cannot be read (its drive is off) is not deleted.
   - When Android ends Shelf in the middle of a delete, nothing remembers it: the film shows until the library notices.
 - **1.8.0, still to check on the TV** (installed and walked there in silent mode, see its Verification; `adb logcat -s Shelf`):

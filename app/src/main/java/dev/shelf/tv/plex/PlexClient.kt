@@ -144,7 +144,7 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
 
     // ---------- plex.tv online: the Watchlist, its titles and its search (the account's token, never a server's) ----------
 
-    /** The online services take `includeUserState` where it was tried. One that refuses it is not asked with it again. */
+    /** The online services take `includeUserState` where it was tried. When they fail with it and not without, it is not asked again. */
     @Volatile private var asksStates = true
 
     /** [ask] with the account's watched marks asked for beside what it reads; without them should the service not take that. */
@@ -153,12 +153,16 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
         return try {
             ask("&includeUserState=1")
         } catch (e: PlexHttpException) {
-            if (e.code !in 400..499 || e.code == 401 || e.code == 429) throw e
-            ask("").also {
-                asksStates = false
-                Log.i("Shelf", "watched online: the lists do not take the question (HTTP ${e.code})")
-            }
+            if (e.code == 401 || e.code == 429) throw e
+            withoutStates("HTTP ${e.code}", ask)
+        } catch (e: IllegalArgumentException) { // an answer that cannot be read
+            withoutStates("unreadable", ask)
         }
+    }
+
+    private suspend fun <T> withoutStates(why: String, ask: suspend (extra: String) -> T): T = ask("").also {
+        asksStates = false
+        Log.i("Shelf", "watched online: the lists do not take the question ($why)")
     }
 
     /**
@@ -198,20 +202,22 @@ class PlexClient(private val clientId: String) : dev.shelf.tv.server.MediaClient
 
     /** One online title in full: summary, ratings, cast, logo, external ids. */
     suspend fun catalogItem(accountToken: String, id: String): PlexItem? {
-        val body = withStates { get("${PlexCloud.discover}/library/metadata/$id?includeGuids=1$it", accountToken) }
-        return withContext(Dispatchers.Default) { parseCatalogPage(json, body).items.firstOrNull() }
+        return withStates {
+            val body = get("${PlexCloud.discover}/library/metadata/$id?includeGuids=1$it", accountToken)
+            withContext(Dispatchers.Default) { parseCatalogPage(json, body).items.firstOrNull() }
+        }
     }
 
     /** Movies and shows Plex knows that match [query], best first, the noise left out. */
     suspend fun catalogSearch(accountToken: String, query: String): List<PlexItem> {
-        val body = withStates {
-            get(
+        return withStates {
+            val body = get(
                 "${PlexCloud.discover}/library/search?query=${uriEncode(query)}&limit=12&searchTypes=movies,tv" +
                     "&searchProviders=discover&includeMetadata=1$it",
                 accountToken,
             )
+            withContext(Dispatchers.Default) { parseCatalogSearch(json, body) }
         }
-        return withContext(Dispatchers.Default) { parseCatalogSearch(json, body) }
     }
 
     /** The account has watched online title [id], on whatever server. Throws when it cannot say. */

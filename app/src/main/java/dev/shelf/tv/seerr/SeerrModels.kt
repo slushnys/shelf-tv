@@ -31,6 +31,7 @@ data class SeerrRequestInfo(val status: Int = 0, val seasons: List<SeerrSeasonSt
  * What Seerr knows of a title. [status]: 1 unknown, 2 pending approval, 3 processing, 4 partly available, 5 available,
  * 6 blocklisted, 7 deleted. [tmdbId] and [mediaType] ("movie", "tv") say which title it is; [id] is Seerr's own number for
  * it. [serviceId]: the Radarr or Sonarr that has it, and [externalServiceId] its number there; both absent when none does.
+ * [ratingKey], [jellyfinMediaId]: the title in the library Seerr scans, as of its last scan. All of these are of the copy that is not 4K.
  */
 @Serializable
 data class SeerrMediaInfo(
@@ -43,6 +44,8 @@ data class SeerrMediaInfo(
     val seasons: List<SeerrSeasonStatus> = emptyList(),
     val serviceId: Int? = null,
     val externalServiceId: Int? = null,
+    val ratingKey: String? = null,
+    val jellyfinMediaId: String? = null,
 )
 
 @Serializable

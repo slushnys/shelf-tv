@@ -72,6 +72,10 @@ class WatchlistStoreTest {
     @Volatile private var seen = setOf<String>()
     @Volatile private var statesInLists = false
     @Volatile private var statesRefused = false
+    /** What a list asked for the marks is answered with instead of the list. */
+    @Volatile private var statesBreak: Reply? = null
+    /** The `UserState` a list sends along, as it is. */
+    @Volatile private var stateInList: String? = null
     @Volatile private var statesFail = false
 
     private lateinit var fake: FakeHttp
@@ -79,12 +83,13 @@ class WatchlistStoreTest {
     private val said = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     private fun title(id: String) =
-        """{"ratingKey":"$id","guid":"plex://movie/$id","type":"movie","title":"Film $id","year":2024,${if (statesInLists) "\"UserState\":{\"viewCount\":${if (id in seen) 1 else 0}}," else ""}"Guid":[{"id":"tmdb://${id.first().code}"}]}"""
+        """{"ratingKey":"$id","guid":"plex://movie/$id","type":"movie","title":"Film $id","year":2024,${stateInList?.let { "\"UserState\":$it," } ?: if (statesInLists) "\"UserState\":{\"viewCount\":${if (id in seen) 1 else 0}}," else ""}"Guid":[{"id":"tmdb://${id.first().code}"}]}"""
 
     private fun answer(r: Asked): Reply {
         val path = r.path
         return when {
             statesRefused && "includeUserState" in path -> Reply(400)
+            statesBreak != null && "includeUserState" in path -> statesBreak!!
             path.endsWith("/userState") -> if (statesFail) Reply(503) else {
                 val id = path.substringAfter("metadata/").substringBefore('/')
                 Reply(body = """{"MediaContainer":{"UserState":{${if (id in seen) "\"viewCount\":1" else ""}}}}""")
@@ -282,6 +287,29 @@ class WatchlistStoreTest {
         }
         w.store.reset()
         assertFalse(w.store.watchedOnline(dev.shelf.tv.plex.PlexItem(ratingKey = "pd:a", type = "movie")))
+    }
+
+    @Test fun aQuestionThatBreaksTheListIsDropped() {
+        for (broken in listOf(Reply(500), Reply(503), Reply(400), Reply(body = "<html>"), Reply(body = "[]"))) test { w ->
+            fake.asked.clear(); statesBreak = broken
+            loaded(w.store)
+            assertEquals(2, w.store.items.size)
+            assertEquals("tried once with it", 1, fake.asked.count { "watchlist/all" in it.path && "includeUserState" in it.path })
+            w.store.refresh(force = true); delay(200)
+            assertEquals("and not again", 1, fake.asked.count { "watchlist/all" in it.path && "includeUserState" in it.path })
+        }
+    }
+
+    @Test fun aPartOfTheStateIsNoState() = test { w ->
+        seen = setOf("a", "b")
+        stateInList = """{"watchlistedAt":1700000000}"""
+        loaded(w.store)
+        until("asked for one by one") { w.store.watchedOnline(w.store.title("pd:a")!!) }
+        w.store.refresh(force = true); delay(300)
+        assertTrue("the list did not take it back", w.store.watchedOnline(w.store.title("pd:a")!!))
+        stateInList = """{"viewCount":{"odd":1}}"""
+        w.store.refresh(force = true); delay(300)
+        assertEquals("a mark that cannot be read costs no title", 2, w.store.items.size)
     }
 
     @Test fun unknownClaimsNothing() = test { w ->

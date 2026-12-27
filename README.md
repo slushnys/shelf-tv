@@ -45,7 +45,7 @@ Captured from a Sony BRAVIA XR A80J over adb. No player shots: video shows up bl
 - A **supported TV** (see below), on the same network as your computer while you install.
 - For the Watchlist: a Plex account (also when the library is Jellyfin's). It is read from plex.tv, so it needs the internet.
 - Optional, for Download: **Seerr** set up with Plex sign-in. Shelf looks for it on your media server's machine (port 5055); if it lives elsewhere, type its address once under Settings. Turn Seerr's Auto-Request off unless you want everything on the Watchlist downloaded by itself (Shelf tells you when it is on).
-- Optional, for Delete: the same **Seerr**, with **Default Server** turned on for your Radarr (Seerr: Settings, Services, Radarr) and an account that may manage requests. The film has to be in Radarr. Shelf does not talk to your torrent client: if a torrent still holds the same file, removing it (and getting the space back) is up to your own set-up. A film you delete but leave on the Watchlist comes back if Auto-Request is on.
+- Optional, for Delete: the same **Seerr**, with **Default Server** turned on for your Radarr (Seerr: Settings, Services, Radarr) and an account that may manage requests. The film has to be in Radarr, and the library has to be yours: a Plex server your account owns, or a Jellyfin server you administer. Shelf does not talk to your torrent client: if a torrent still holds the same file, removing it (and getting the space back) is up to your own set-up. A film you delete but leave on the Watchlist comes back if Auto-Request is on.
 - A **computer** with `adb` (Android platform-tools) to install. Never heard of it? That is fine, the [AI install prompt](INSTALL_WITH_AI.md) sets it up for you.
 
 ## Supported TVs

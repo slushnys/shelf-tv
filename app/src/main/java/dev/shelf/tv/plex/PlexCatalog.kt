@@ -73,8 +73,9 @@ internal data class CatalogDto(
     @SerialName("Rating") val ratings: List<PlexRating> = emptyList(),
     @SerialName("Image") val images: List<PlexImage> = emptyList(),
     @SerialName("Guid") val guids: List<PlexGuid> = emptyList(),
-    val viewCount: Int? = null,
-    val viewState: String? = null,
+    // As they come: a mark that cannot be read must not cost the title.
+    val viewCount: JsonElement? = null,
+    val viewState: JsonElement? = null,
     @SerialName("UserState") val userState: JsonElement? = null,
 )
 
@@ -82,7 +83,11 @@ internal data class CatalogDto(
 @Serializable
 internal data class UserStateDto(val viewCount: Int? = null, val viewState: String? = null)
 
-/** A film played to its end once, a show whose every episode was; null: not said. A film that was never played has no count. */
+/**
+ * A film played to its end once, a show whose every episode was; null: not said. [whole]: [state] is all the account has to
+ * say, and a film that was never played has no count there. What a list sends along may be a part (when it was put on the
+ * Watchlist, say): nothing in it is no "not watched".
+ */
 internal fun seenOf(state: UserStateDto, show: Boolean, whole: Boolean): Boolean? = when {
     show -> if (state.viewState != null) state.viewState == "complete" else false.takeIf { whole }
     state.viewCount != null -> state.viewCount > 0
@@ -94,6 +99,12 @@ internal fun seenOf(state: UserStateDto, show: Boolean, whole: Boolean): Boolean
 internal fun userStateOf(json: Json, element: JsonElement?): UserStateDto? {
     val o = element as? JsonObject ?: (element as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
     return json.decodeFromJsonElement(UserStateDto.serializer(), o)
+}
+
+private fun seenInRow(json: Json, state: JsonElement?, show: Boolean): Boolean? = try {
+    userStateOf(json, state)?.let { seenOf(it, show, whole = false) }
+} catch (e: IllegalArgumentException) { // SerializationException is one
+    null
 }
 
 /** The answer of `/library/metadata/<id>/userState`. Throws for one of another shape: that is no "not watched". */
@@ -134,8 +145,7 @@ internal fun CatalogDto.toItem(json: Json? = null): PlexItem? {
         ratings = ratings,
         images = pictures,
         guids = guids,
-        seenOnline = (json?.let { userStateOf(it, userState) })?.let { seenOf(it, kind == "show", whole = true) }
-            ?: seenOf(UserStateDto(viewCount, viewState), kind == "show", whole = false),
+        seenOnline = json?.let { seenInRow(it, userState, kind == "show") ?: seenInRow(it, JsonObject(listOfNotNull(viewCount?.let { v -> "viewCount" to v }, viewState?.let { v -> "viewState" to v }).toMap()), kind == "show") },
     )
 }
 

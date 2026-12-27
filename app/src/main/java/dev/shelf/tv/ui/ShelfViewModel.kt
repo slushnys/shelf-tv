@@ -178,6 +178,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         client = { if (it.isJellyfin) jellyfin else plex },
         owed = { reports.owedFor(it) != null },
         onBack = ::filmIsBack,
+        onSettled = ::deleteSettled,
     )
 
     /** The active server kind has a sign-in: the Plex account's token, or a Jellyfin login. */
@@ -840,13 +841,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             if (!prefs.plexSkipped && screen != Screen.JellyfinLogin && screen != Screen.ServerPick) push(Screen.JellyfinLogin)
             return
         }
-        val s = JellyfinClient.server(login.url, login.serverId, login.name, login.token, login.userId)
+        val saved = JellyfinClient.server(login.url, login.serverId, login.name, login.token, login.userId)
         if (!quiet && plexState !is PlexState.Ready) plexState = PlexState.Connecting
         connectJob?.cancel()
         lastLookup = uptime()
         connectJob = viewModelScope.launch {
             try {
-                jellyfin.validate(s)
+                val s = saved.copy(owned = jellyfin.validate(saved).isAdmin)
                 servers = listOf(s)
                 lookupFailed = false
                 if (s != server) selectServer(s) else if (refreshFailed) askServerAgain()
@@ -2157,7 +2158,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun askDelete(item: PlexItem) {
         if (!mayDelete(item)) return
-        if (deletion.isDeleting(item)) { menuFor = null; say("${filmName(item)} is being deleted"); return }
+        server?.let { deletion.busyLine(it, item) }?.let { menuFor = null; say(it); return }
         val cancel = MenuAction("Cancel") { menuFor = null }
         when (watchlist.link) {
             SeerrLink.CONNECTED -> askSeerr(item)
@@ -2206,14 +2207,26 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             when (done) {
                 is DeleteDone.Done -> {
                     if (watching) menuFor = null
-                    if (server?.id == plan.server.id) filmGone(plan.film, done.guid)
-                    say(deletedLine(plan.film))
+                    deleteSettled(plan, done)
                 }
+                is DeleteDone.Open -> if (watching) tell(item, done.why) else say(done.why)
                 is DeleteDone.No -> {
                     if (watching) tell(item, done.why) else say(done.why)
                     refresh(force = true)
                 }
             }
+        }
+    }
+
+    /** How a delete ended, at once or minutes later: nobody may be at its card any more. */
+    private fun deleteSettled(plan: DeletePlan, done: DeleteDone) {
+        when (done) {
+            is DeleteDone.Done -> {
+                if (server?.id == plan.server.id) filmGone(plan.film, done.guid)
+                say(deletedLine(plan.film))
+            }
+            is DeleteDone.No -> say(done.why)
+            is DeleteDone.Open -> {}
         }
     }
 
@@ -2475,6 +2488,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     else -> engine?.drop()
                 }
             }
+        }
+        // A deleted film whose file is there after all: looked for at the start, and whenever the server is back.
+        viewModelScope.launch {
+            snapshotFlow { (plexState as? PlexState.Ready)?.server to serverBack }.collect { (s, _) -> s?.let(deletion::lookAt) }
         }
         connect()
         watchNetwork()

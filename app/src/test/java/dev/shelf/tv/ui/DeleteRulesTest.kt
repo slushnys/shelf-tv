@@ -40,8 +40,8 @@ class DeleteRulesTest {
 
     @Test fun onlyThatFilmsRowOnTheRadarrSeerrAsks() {
         val default = listOf(radarr(0, default = true))
-        assertEquals(DeleteTarget.Row(31), deleteTarget(film, 949, row, default))
-        fun no(info: SeerrMediaInfo?, radarrs: List<SeerrService> = default) = assertTrue(deleteTarget(film, 949, info, radarrs) is DeleteTarget.None)
+        assertEquals(DeleteTarget.Row(31), deleteTarget(film, 949, row, default, false))
+        fun no(info: SeerrMediaInfo?, radarrs: List<SeerrService> = default) = assertTrue(deleteTarget(film, 949, info, radarrs, false) is DeleteTarget.None)
         no(null)
         no(row.copy(id = null))
         no(row.copy(tmdbId = 950))
@@ -50,11 +50,30 @@ class DeleteRulesTest {
         no(row.copy(serviceId = null))
         no(row.copy(externalServiceId = null))
         // Seerr skips the row's own server when its number is 0.
-        assertEquals(DeleteTarget.None(NO_RADARR), deleteTarget(film, 949, row, listOf(radarr(0))))
-        assertEquals("another Radarr would be asked", DeleteTarget.None(NO_RADARR), deleteTarget(film, 949, row, listOf(radarr(0), radarr(1, default = true))))
-        assertEquals(DeleteTarget.Row(31), deleteTarget(film, 949, row.copy(serviceId = 2), listOf(radarr(0, default = true), radarr(2))))
+        assertEquals(DeleteTarget.None(NO_RADARR), deleteTarget(film, 949, row, listOf(radarr(0)), false))
+        assertEquals("another Radarr would be asked", DeleteTarget.None(NO_RADARR), deleteTarget(film, 949, row, listOf(radarr(0), radarr(1, default = true)), false))
+        assertEquals(DeleteTarget.Row(31), deleteTarget(film, 949, row.copy(serviceId = 2), listOf(radarr(0, default = true), radarr(2)), false))
         no(row.copy(serviceId = 2), listOf(radarr(0, default = true), radarr(2, k4 = true)))
         no(row, listOf(radarr(0, default = true, k4 = true)))
+    }
+
+    @Test fun aRadarrThatIsGoneIsNotHelpedByADefaultOne() {
+        val lost = DeleteTarget.None(lostRadarrLine(film))
+        assertEquals(lost, deleteTarget(film, 949, row.copy(serviceId = 2), listOf(radarr(0, default = true)), false))
+        assertEquals(lost, deleteTarget(film, 949, row.copy(serviceId = 2), listOf(radarr(0, default = true), radarr(2, k4 = true)), false))
+        assertEquals(lost, deleteTarget(film, 949, row, listOf(radarr(1, default = true)), false))
+        assertFalse(lostRadarrLine(film).contains("Default Server"))
+    }
+
+    @Test fun theRowNamesTheTitleOnScreen() {
+        val radarrs = listOf(radarr(0, default = true))
+        val other = DeleteTarget.None(otherCopyLine(film))
+        assertEquals(DeleteTarget.Row(31), deleteTarget(film, 949, row.copy(ratingKey = "7", jellyfinMediaId = "zz"), radarrs, jellyfin = false))
+        assertEquals(other, deleteTarget(film, 949, row.copy(ratingKey = "8"), radarrs, jellyfin = false))
+        val onJf = film.copy(ratingKey = "jf:0a1b2c")
+        assertEquals("the Plex number says nothing of Jellyfin's", DeleteTarget.Row(31), deleteTarget(onJf, 949, row.copy(ratingKey = "8"), radarrs, jellyfin = true))
+        assertEquals(DeleteTarget.Row(31), deleteTarget(onJf, 949, row.copy(jellyfinMediaId = "0A1B-2C"), radarrs, jellyfin = true))
+        assertEquals(other, deleteTarget(onJf, 949, row.copy(jellyfinMediaId = "ffff"), radarrs, jellyfin = true))
     }
 
     @Test fun theQuestionNamesTheFilmAndWhatStays() {
@@ -72,7 +91,9 @@ class DeleteRulesTest {
             assertFalse(said(e, gone).contains("was deleted") && !said(e, gone).contains("not known"))
             assertFalse("no codes on screen", Regex("\\d{3}(?!\\d)").containsMatchIn(said(e, gone).replace("1995", "")))
         }
-        assertEquals("Seerr at nas did not answer. The film is still there.", said(IOException(), false))
+        assertEquals("a file that is there says nothing yet", "Seerr at nas did not answer. " + openLine(film), said(IOException(), false))
+        assertEquals("Seerr at nas had trouble with Radarr. " + openLine(film), said(SeerrException(500, "timeout of 10000ms exceeded"), null))
+        assertEquals("Seerr at nas no longer has Heat (1995). The film is still there.", said(SeerrException(404, null), false))
         assertEquals(NO_RADARR, deleteRefusal(film, "nas", SeerrException(409, "No Radarr server configured to delete media files")))
         assertTrue(deleteRefusal(film, "nas", SeerrException(403, null))!!.contains("right to manage requests"))
         assertNull(deleteRefusal(film, "nas", SeerrException(500, null)))

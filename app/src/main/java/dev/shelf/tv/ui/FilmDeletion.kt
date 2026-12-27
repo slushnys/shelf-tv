@@ -9,14 +9,22 @@ import dev.shelf.tv.plex.PlexClient
 import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexServer
 import dev.shelf.tv.seerr.SeerrClient
+import dev.shelf.tv.seerr.SeerrException
+import dev.shelf.tv.seerr.SeerrMediaInfo
+import dev.shelf.tv.seerr.SeerrSession
+import dev.shelf.tv.seerr.hostOf
 import dev.shelf.tv.server.FilmFiles
 import dev.shelf.tv.server.MediaClient
 import dev.shelf.tv.server.isJellyfin
 import dev.shelf.tv.server.safeError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -37,12 +45,24 @@ class DeletedFilms(private val prefs: Prefs) {
     /** A sign-out: what was deleted there goes with it. Jellyfin's servers have names of their own ("jf:"). */
     fun forget(jellyfin: Boolean) = keep(films.filterNot { it.server.startsWith("jf:") == jellyfin })
 
+    /** [item] of [s] is a copy with a file: only the title that was deleted is away from now on. */
+    fun keepsCopy(s: PlexServer, item: PlexItem) = keep(films.map { if (isCopyOf(it, s, item)) it.copy(only = true) else it })
+    /** The library does not list [film] any more. */
+    fun noticed(film: DeletedFilm) = keep(films.map { if (it == film) it.copy(noticed = true) else it })
+
     fun of(s: PlexServer, item: PlexItem): DeletedFilm? = deletedAs(films, s, item)
-    fun has(tmdb: Int): Boolean = films.any { it.tmdb == tmdb }
+    /** The library holds no copy of film [tmdb], as far as Shelf knows. */
+    fun has(tmdb: Int): Boolean = films.any { it.tmdb == tmdb && !it.only }
 }
 
-/** A film that was asked about, as the question names it. */
-class DeletePlan(val server: PlexServer, val film: PlexItem, val tmdb: Int, val mediaId: Int, internal val files: FilmFiles)
+/** Whose numbers Seerr's row numbers are: the Seerr, and the account signed in there. */
+data class SeerrPlace(val base: String, val userId: Int)
+
+/** A film that was asked about, as the question names it. [mediaId] is row [mediaId] of [at] only. [wasDeleted]: that row said "deleted" already. */
+class DeletePlan(
+    val server: PlexServer, val film: PlexItem, val tmdb: Int, val mediaId: Int, internal val files: FilmFiles,
+    internal val at: SeerrPlace, internal val wasDeleted: Boolean,
+)
 
 /** What came of asking about a film. */
 sealed interface DeleteAsked {
@@ -54,7 +74,12 @@ sealed interface DeleteAsked {
 sealed interface DeleteDone {
     class Done(val guid: String?, val watched: Boolean) : DeleteDone
     class No(val why: String) : DeleteDone
+    /** Not known yet: it is looked for again, and `onSettled` tells. */
+    class Open(val why: String) : DeleteDone
 }
+
+/** Seerr is another one than the film was asked about at. */
+private class OtherSeerr : java.io.IOException("another Seerr or account")
 
 /**
  * Deletes a film: Seerr has Radarr remove it, and nothing else is ever asked to. First the record, then the delete: a film the
@@ -72,15 +97,22 @@ class FilmDeletion(
     private val owed: (String) -> Boolean,
     /** A film taken for deleted is there: it is shown again. [told]: say so. */
     private val onBack: (PlexServer, PlexItem, told: Boolean) -> Unit,
+    /** What became of a delete that was [DeleteDone.Open]: done, or not. */
+    private val onSettled: (DeletePlan, DeleteDone) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
     private val stepMs: Long = 2_000,
     private val graceMs: Long = DELETE_GRACE_MS,
+    /** The first wait for a library that does not answer; each one after it is twice as long. */
+    private val retryMs: Long = 5_000,
+    private val gapMs: Long = CHECK_GAP_MS,
 ) {
     /** The films on their way out, by tmdb id: one delete at a time for each. */
     private val busy = HashSet<Int>()
 
-    fun isDeleting(item: PlexItem): Boolean = deleting.contains(item.ratingKey)
-    private val deleting = HashSet<String>()
+    /** Why [item] cannot be asked about now: it is on its way out, or nobody knows yet whether it went. */
+    fun busyLine(s: PlexServer, item: PlexItem): String? = deleting[keyOf(s, item)]?.let { open -> if (open) openLine(item) else deletingLine(item) }
+    /** By [keyOf]; true: Seerr gave no clear answer. */
+    private val deleting = HashMap<String, Boolean>()
 
     private fun name(s: PlexServer) = if (s.isJellyfin) "Jellyfin" else "Plex"
 
@@ -100,22 +132,34 @@ class FilmDeletion(
         }
         if (!files.listed) return DeleteAsked.No(notInLibraryLine(film))
         if (!files.there) return DeleteAsked.No(noFileLine(film, name(s)))
-        if (!film.isMovie || film.ratingKey != item.ratingKey) return DeleteAsked.No(changedLine(film))
+        if (!film.isMovie || film.ratingKey != item.ratingKey) return DeleteAsked.No(otherFilmLine(item))
         if (owed(film.ratingKey)) return DeleteAsked.No(placeOwedLine(film, name(s)))
         val tmdb = filmTmdb(film) ?: return DeleteAsked.No(noTmdbLine(film))
+        val at: SeerrPlace
+        val info: SeerrMediaInfo?
         val target = try {
-            val info = store.atSeerr { seerr.movie(it, tmdb) }.mediaInfo
-            deleteTarget(film, tmdb, info, store.atSeerr { seerr.services(it, "radarr") })
+            val (place, title) = store.atSeerr { SeerrPlace(it.base, it.userId) to seerr.movie(it, tmdb) }
+            at = place
+            info = title.mediaInfo
+            deleteTarget(film, tmdb, info, at(place) { seerr.services(it, "radarr") }, s.isJellyfin)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: OtherSeerr) {
+            return DeleteAsked.No(OTHER_SEERR)
         } catch (e: Exception) {
             Log.w(TAG, "film delete: ${safeError(e)}")
             return DeleteAsked.No(seerrFailure(store.host, e) + " Nothing was deleted.")
         }
         return when (target) {
             is DeleteTarget.None -> DeleteAsked.No(target.why)
-            is DeleteTarget.Row -> DeleteAsked.Question(DeletePlan(s, film, tmdb, target.mediaId, files), deleteQuestion(film))
+            is DeleteTarget.Row -> DeleteAsked.Question(DeletePlan(s, film, tmdb, target.mediaId, files, at, wasDeleted = info?.status == 7), deleteQuestion(film))
         }
+    }
+
+    /** [block] at Seerr [place] only: whichever sign-in is used, a new one after a 403 too, it is looked at before anything is sent. */
+    private suspend fun <T> at(place: SeerrPlace, block: suspend (SeerrSession) -> T): T = store.atSeerr {
+        if (SeerrPlace(it.base, it.userId) != place) throw OtherSeerr()
+        block(it)
     }
 
     /** Delete was pressed on [item]: the question to ask, or why it cannot be. Nothing is changed anywhere. */
@@ -123,14 +167,20 @@ class FilmDeletion(
 
     /** The question of [plan] was answered with yes. Runs to its end once begun: call it in a scope no screen owns. */
     suspend fun delete(plan: DeletePlan): DeleteDone {
-        if (!busy.add(plan.tmdb)) return DeleteDone.No("${filmName(plan.film)} is being deleted already.")
-        deleting += plan.film.ratingKey
+        if (!busy.add(plan.tmdb)) return DeleteDone.No(busyLine(plan.server, plan.film) ?: deletingLine(plan.film))
+        val key = keyOf(plan.server, plan.film)
+        deleting[key] = false
+        var open = false
         return try {
-            deleteOnce(plan)
+            deleteOnce(plan).also { open = it is DeleteDone.Open }
         } finally {
-            busy -= plan.tmdb
-            deleting -= plan.film.ratingKey
+            if (open) deleting[key] = true else free(plan)
         }
+    }
+
+    private fun free(plan: DeletePlan) {
+        busy -= plan.tmdb
+        deleting -= keyOf(plan.server, plan.film)
     }
 
     private suspend fun deleteOnce(asked: DeletePlan): DeleteDone {
@@ -140,7 +190,11 @@ class FilmDeletion(
             is DeleteAsked.Question -> now.plan
         }
         val film = plan.film
-        if (plan.tmdb != asked.tmdb || plan.mediaId != asked.mediaId) return DeleteDone.No(changedLine(asked.film))
+        if (plan.at != asked.at) return DeleteDone.No(OTHER_SEERR)
+        if (plan.tmdb != asked.tmdb) return DeleteDone.No(otherFilmLine(asked.film))
+        if (plan.mediaId != asked.mediaId) return DeleteDone.No(changedLine(asked.film))
+        // The question said what stays: it was answered for that.
+        if (watchedWords(film) != watchedWords(asked.film)) return DeleteDone.No(marksChangedLine(film, name(plan.server)))
         val token = prefs.plexToken ?: return DeleteDone.No(NO_SEERR_TO_DELETE)
         val watched = wasWatched(film)
         val online = try {
@@ -154,55 +208,86 @@ class FilmDeletion(
             }
             null
         }
-        val host = store.host
+        val host = hostOf(plan.at.base)
+        // False while Seerr cannot have been asked to delete anything.
+        var sent = false
         try {
-            store.atSeerr { seerr.deleteFilmFile(it, plan.mediaId) }
+            at(plan.at) {
+                sent = true
+                try {
+                    seerr.deleteFilmFile(it, plan.mediaId)
+                } catch (e: SeerrException) {
+                    if (e.code == 401 || e.code == 403) sent = false // refused; a second try may never get as far
+                    throw e
+                }
+            }
             Log.i(TAG, "film delete: confirmed, watched=$watched")
         } catch (e: CancellationException) {
             throw e
+        } catch (e: OtherSeerr) {
+            return DeleteDone.No(OTHER_SEERR)
         } catch (e: Exception) {
             Log.w(TAG, "film delete: ${safeError(e)}")
             deleteRefusal(film, host, e)?.let { return DeleteDone.No(it) }
-            val gone = isGone(plan)
-            Log.i(TAG, "film delete: not confirmed, " + when (gone) { true -> "gone all the same"; false -> "still there"; null -> "not known" })
+            if (!sent) return DeleteDone.No(seerrFailure(host, e) + " Nothing was deleted.")
+            val gone = isGone(plan, TRIES)
+            // Radarr may have it and take minutes over it: a file that is there says nothing before that.
+            val open = gone != true && mayBeTaken(e)
+            Log.i(TAG, "film delete: not confirmed, " + when { gone == true -> "gone all the same"; open -> "not known yet"; gone == false -> "still there"; else -> "not known" })
+            if (open) {
+                scope.launch { settle(plan, online, token, watched) }
+                return DeleteDone.Open(unconfirmedLine(film, host, e, gone))
+            }
             if (gone != true) return DeleteDone.No(unconfirmedLine(film, host, e, gone))
         }
-        val record = DeletedFilm(plan.server.id, film.ratingKey, plan.tmdb, online, clock())
-        films.add(record)
-        if (prefs.plexToken == token) store.libraryLost(film, plan.tmdb, online, watched)
-        scope.launch { followUp(plan, record) }
+        return gone(plan, online, token, watched)
+    }
+
+    /** The film of [plan] has gone: kept from what the library still says, and the library is told. */
+    private fun gone(plan: DeletePlan, online: String?, token: String, watched: Boolean): DeleteDone.Done {
+        films.add(DeletedFilm(plan.server.id, plan.film.ratingKey, plan.tmdb, online, clock()))
+        if (prefs.plexToken == token) store.libraryLost(plan.film, plan.tmdb, online, watched)
+        named[keyOf(plan.server, plan.film)] = plan.film
+        look(plan.server, plan.film)
+        scope.launch { tellLibrary(plan); delay(graceMs / 6); tellLibrary(plan) }
         return DeleteDone.Done(online, watched)
     }
 
-    /** The library is told to look, at once and again when Radarr has had its time; then what is there counts again. */
-    private suspend fun followUp(plan: DeletePlan, record: DeletedFilm) {
-        suspend fun look() = try {
-            client(plan.server).lookAgain(plan.server, plan.files)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "film delete: the library was not told (${safeError(e)})")
-        }
-        val key = keyOf(plan.server, plan.film)
-        waiting.add(key)
+    private suspend fun tellLibrary(plan: DeletePlan) = try {
+        client(plan.server).lookAgain(plan.server, plan.files)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "film delete: the library was not told (${safeError(e)})")
+    }
+
+    /** Finds out what became of a delete nobody confirmed, once Radarr has had its time. The film stays on screen until then. */
+    private suspend fun settle(plan: DeletePlan, online: String?, token: String, watched: Boolean) {
+        val done: DeleteDone
         try {
-            look()
+            tellLibrary(plan)
             delay(graceMs / 6)
-            look()
-            delay(graceMs - graceMs / 6)
-            if (record in films.films) check(plan.server, plan.film, record, told = true)
+            tellLibrary(plan)
+            var gone = isGone(plan, 1) == true
+            if (!gone) {
+                delay(graceMs - graceMs / 6)
+                gone = !untilAnswered { client(plan.server).filmFiles(plan.server, plan.film.ratingKey) }.there
+            }
+            Log.i(TAG, "film delete: looked again, " + if (gone) "gone" else "not deleted")
+            done = if (gone) gone(plan, online, token, watched) else DeleteDone.No(notDeletedLine(plan.film))
         } finally {
-            waiting.remove(key)
+            free(plan)
         }
+        onSettled(plan, done)
     }
 
     /** After an error: true when Seerr or the library's disk says the film has gone, false when its file is there, null when neither could say. */
-    private suspend fun isGone(plan: DeletePlan): Boolean? {
+    private suspend fun isGone(plan: DeletePlan, tries: Int): Boolean? {
         var there: Boolean? = null
-        repeat(TRIES) { n ->
+        repeat(tries) { n ->
             if (n > 0) delay(stepMs)
-            // The row was not "deleted" before (a deleted one has no Radarr), so now it is by this.
-            if (answer { store.atSeerr { seerr.movie(it, plan.tmdb) }.mediaInfo?.status == 7 } == true) return true
+            // Only a row that did not say "deleted" before says it because of this.
+            if (!plan.wasDeleted && answer { at(plan.at) { seerr.movie(it, plan.tmdb) }.mediaInfo?.status == 7 } == true) return true
             there = answer { client(plan.server).filmFiles(plan.server, plan.film.ratingKey).there }
             if (there == false) return true
         }
@@ -245,47 +330,70 @@ class FilmDeletion(
 
     // ---------------- a film that is there after all ----------------
 
+    /** When a title's file was last looked for with an answer, by [keyOf]. */
     private val checkedAt = HashMap<String, Long>()
-    /** Films whose file is looked for when Radarr has had its time. */
-    private val waiting = HashSet<String>()
+    /** The titles whose file is being looked for, or waited to be. */
+    private val looks = HashMap<String, Job>()
+    /** Films deleted since Shelf started, as they were called: one that is there after all is told of. */
+    private val named = HashMap<String, PlexItem>()
+    /** Counts the times a server came back: whoever waits for one asks again then. */
+    private val servedAgain = MutableStateFlow(0)
 
     private fun keyOf(s: PlexServer, item: PlexItem) = s.id + " " + item.ratingKey
 
-    private fun graceLeft(film: DeletedFilm): Long = (clock() - film.at).let { if (it in 0 until graceMs) graceMs - it else 0 }
+    private fun left(since: Long, ms: Long): Long = (clock() - since).let { if (it in 0 until ms) ms - it else 0 }
 
-    /**
-     * The library of [s] lists [item], which was deleted: not noticed yet, or there again. Its file is looked for, once a minute at most and
-     * not before Radarr has had its time. That is waited for here: after a restart nothing else would, and a library that does not change is not read again.
-     */
+    /** The library of [s] lists [item], which was deleted: not noticed yet, or there again. Its file is looked for. */
     fun seen(s: PlexServer, item: PlexItem) {
         if (item.deletedAt != null) return
-        scope.launch {
-            val key = keyOf(s, item)
-            var film = films.of(s, item) ?: return@launch
-            if (graceLeft(film) > 0) {
-                if (!waiting.add(key)) return@launch
-                try {
-                    while (graceLeft(film) > 0) {
-                        delay(graceLeft(film))
-                        film = films.of(s, item) ?: return@launch
-                    }
-                } finally {
-                    waiting.remove(key)
-                }
+        scope.launch { look(s, item) }
+    }
+
+    /** [s] answers (Shelf started, or the server is back): what was deleted there and is still listed is looked for, whether a list on screen names it or not. */
+    fun lookAt(s: PlexServer) {
+        servedAgain.value++
+        for (film in films.films) if (film.server == s.id && !film.noticed) look(s, PlexItem(ratingKey = film.key, type = "movie"))
+    }
+
+    /**
+     * Looks for the file of [item], a deleted film, until the server has said whether it is there: a film that exists must
+     * never stay hidden. Not before Radarr has had its time, and once a minute at most; what comes too early waits.
+     */
+    private fun look(s: PlexServer, item: PlexItem) {
+        val key = keyOf(s, item)
+        if (looks[key]?.isActive == true) return
+        looks[key] = scope.launch {
+            while (true) {
+                val film = films.of(s, item) ?: return@launch
+                val wait = maxOf(left(film.at, graceMs), checkedAt[key]?.let { left(it, gapMs) } ?: 0)
+                if (wait <= 0) break
+                delay(wait)
             }
-            val now = clock()
-            if (checkedAt[key]?.let { now - it in 0 until CHECK_GAP_MS } == true) return@launch
-            checkedAt[key] = now
-            check(s, item, film, told = false)
+            val files = untilAnswered({ films.of(s, item) != null }) { client(s).filmFiles(s, item.ratingKey) } ?: return@launch
+            checkedAt[key] = clock()
+            val film = films.of(s, item) ?: return@launch
+            val itself = film.server == s.id && film.key == item.ratingKey
+            if (files.there) {
+                Log.i(TAG, "film delete: a deleted film is there" + (if (itself) "" else " as another copy") + ", shown again")
+                if (itself) films.drop(film) else films.keepsCopy(s, item)
+                onBack(s, named[key] ?: item, key in named)
+            } else if (!files.listed && itself) films.noticed(film)
+            named.remove(key)
         }
     }
 
-    private suspend fun check(s: PlexServer, item: PlexItem, film: DeletedFilm, told: Boolean) {
-        val there = answer { client(s).filmFiles(s, item.ratingKey).there }
-        if (there != true || film !in films.films) return
-        Log.i(TAG, "film delete: a deleted film is there, shown again")
-        films.drop(film)
-        onBack(s, item, told)
+    private suspend fun <T : Any> untilAnswered(ask: suspend () -> T): T = checkNotNull(untilAnswered({ true }, ask))
+
+    /** [ask], again and again with growing waits, until it answers; null once it is not [wanted] any more. */
+    private suspend fun <T : Any> untilAnswered(wanted: () -> Boolean, ask: suspend () -> T): T? {
+        var wait = retryMs
+        while (wanted()) {
+            val served = servedAgain.value
+            answer { ask() }?.let { return it }
+            val back = withTimeoutOrNull(wait) { servedAgain.first { it != served } } != null
+            wait = if (back) retryMs else (wait * 2).coerceAtMost(RETRY_MOST_MS)
+        }
+        return null
     }
 
     private companion object {
@@ -294,5 +402,6 @@ class FilmDeletion(
         const val CONFIRMS = 4
         const val SEARCHED = 4
         const val CHECK_GAP_MS = 60_000L
+        const val RETRY_MOST_MS = 300_000L
     }
 }
