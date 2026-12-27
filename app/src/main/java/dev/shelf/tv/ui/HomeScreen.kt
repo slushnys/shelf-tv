@@ -48,9 +48,12 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.SideEffect
@@ -383,7 +386,7 @@ private fun LazyGridItemScope.motion(added: AddedKeys, key: Any): Modifier =
 /**
  * Warms Coil's memory cache for tiles about to scroll in. The request size has to be the one the
  * tile's AsyncImage will resolve (its laid-out px), or it would only warm the disk cache. Each
- * URL once, one request at a time: bounded, never a flood.
+ * URL once. How many at a time is the caller's: always bounded, never a flood.
  */
 private class ImagePrefetcher(private val context: android.content.Context) {
     private val done = HashSet<String>()
@@ -584,7 +587,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop, onMoveEnded: () -> Unit) {
                             modifier = Modifier.remembersFocus(
                                 "cw" + item.ratingKey, mem,
                                 isDefault = landing == "cw" + item.ratingKey,
-                            ),
+                            ).onPlayKey(vm) { vm.open(item) },
                             onFocus = { vm.spotlight = item },
                             onClick = { vm.open(item) },
                             onLongClick = { vm.openMenu(item, okPlays = !item.isShow && !item.isSeason) },
@@ -632,7 +635,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop, onMoveEnded: () -> Unit) {
                         PosterCard(
                             item = item,
                             imageUrl = vm.image(item.poster, 300, 450),
-                            modifier = Modifier.remembersFocus("r" + shelf.section.key + item.ratingKey, mem),
+                            modifier = Modifier.remembersFocus("r" + shelf.section.key + item.ratingKey, mem).onPlayKey(vm) { vm.open(item) },
                             onFocus = { vm.spotlight = item },
                             onClick = { vm.details(item) },
                             onLongClick = { vm.openMenu(item, okPlays = false) },
@@ -829,18 +832,24 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
         if (items.none { it.ratingKey == vm.spotlight?.ratingKey }) vm.spotlight = first
     }
 
-    // Posters of the next two rows load before they scroll in (sizes taken from the laid-out cells).
+    // Posters of the next two rows load before they scroll in (sizes taken from the laid-out cells), a row's worth at once: one by
+    // one, a walk down the grid overtook them. A step on stops only what has come in, which its own tile loads now.
     LaunchedEffect(grid, items) {
         val all = items ?: return@LaunchedEffect
+        val loads = HashMap<Int, Job>()
+        val atOnce = Semaphore(COLUMNS)
         snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull { it.key is String && (it.key as String).startsWith("g") }?.index ?: -1 }
-            .collectLatest { last ->
-                if (last < 0) return@collectLatest
+            .collect { last ->
+                if (last < 0) return@collect
+                // Grid item g shows items[g - 1], in column (g - 1) % COLUMNS.
+                val ahead = last until minOf(last + 2 * COLUMNS, all.size)
+                loads.entries.removeAll { (i, load) -> (i !in ahead).also { past -> if (past) load.cancel() } }
                 val cells = grid.layoutInfo.visibleItemsInfo.filter { it.key is String && (it.key as String).startsWith("g") }
                     .associateBy { it.column }
-                // Grid item g shows items[g - 1], in column (g - 1) % COLUMNS.
-                for (i in last until minOf(last + 2 * COLUMNS, all.size)) {
+                for (i in ahead) {
+                    if (i in loads) continue
                     val cell = cells[i % COLUMNS] ?: continue
-                    prefetch.warm(vm.image(all[i].poster, 300, 450), cell.size.width, cell.size.height)
+                    loads[i] = launch { atOnce.withPermit { prefetch.warm(vm.image(all[i].poster, 300, 450), cell.size.width, cell.size.height) } }
                 }
             }
     }
@@ -855,7 +864,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
     LazyVerticalGrid(
         state = grid,
         columns = GridCells.Fixed(COLUMNS),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().keepsColumn(grid, COLUMNS, tiles, mem),
         contentPadding = PaddingValues(start = Tok.Edge, end = Tok.Edge, top = 6.dp, bottom = 400.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -889,7 +898,8 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
                     item = item,
                     imageUrl = vm.image(item.poster, 300, 450),
                     width = null,
-                    modifier = motion(gridAdded, "g" + item.ratingKey).remembersFocus("g" + item.ratingKey, mem, isDefault = item == items.first()),
+                    modifier = motion(gridAdded, "g" + item.ratingKey).remembersFocus("g" + item.ratingKey, mem, isDefault = item == items.first())
+                        .onPlayKey(vm) { vm.open(item) },
                     onFocus = { vm.spotlight = item },
                     onClick = { vm.details(item) },
                     onLongClick = { vm.openMenu(item, okPlays = false) },

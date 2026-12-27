@@ -327,7 +327,7 @@ fun SearchScreen(vm: ShelfViewModel) {
                         item = item,
                         imageUrl = vm.image(item.poster, 300, 450),
                         width = null,
-                        modifier = Modifier.remembersFocus("q" + item.ratingKey, mem)
+                        modifier = Modifier.remembersFocus("q" + item.ratingKey, mem).onPlayKey(vm) { vm.open(item) }
                             .then(if (item.ratingKey == firstKey) Modifier.focusRequester(firstTile) else Modifier),
                         onFocus = { vm.spotlight = item },
                         onClick = { if (item.isEpisode) vm.play(item) else vm.details(item) },

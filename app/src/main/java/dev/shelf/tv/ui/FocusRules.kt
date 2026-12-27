@@ -50,6 +50,15 @@ fun focusAfterChange(before: List<FocusRow>, place: String, now: List<FocusRow>,
 fun rowGoesToStart(was: String?, first: String?, atStart: Boolean, place: String?): Boolean =
     was != first && first != null && (atStart || place == first)
 
+// ---------------------------------------------------------------- a grid
+
+/**
+ * The tile a held Up ([step]: minus the columns) or Down goes to from the one at [at], when it has to wait for it: its row is
+ * not [laidOut] yet. Null: the key goes on as ever (the row is there, or there is none: out of the grid's [count] tiles).
+ */
+fun gridWaitsFor(at: Int, step: Int, count: Int, laidOut: (Int) -> Boolean): Int? =
+    (at + step).takeIf { at >= 0 && it in 0 until count && !laidOut(it) }
+
 // ---------------------------------------------------------------- the tab bar
 
 /** A pill holding the focus this long opens its tab; one the focus only passes over on the way to Settings opens nothing. */

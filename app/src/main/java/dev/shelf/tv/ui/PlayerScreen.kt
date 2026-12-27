@@ -438,6 +438,7 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 .focusRequester(retryFocus)
                 .onPreviewKeyEvent { e ->
                     if (e.key in BACK_KEYS || e.key in VOLUME_KEYS) return@onPreviewKeyEvent false // Back pops the screen, as ever
+                    if (e.key in PLAY_KEYS && vm.justAfterPlayKey()) return@onPreviewKeyEvent true
                     if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) {
                         if (error != null && (e.key in OK_KEYS || e.key == Key.MediaPlay || e.key == Key.MediaPlayPause)) {
                             startPaused[0] = false; triedItself[0] = false; error = null; loadTry++
@@ -2300,6 +2301,9 @@ fun PlayerScreen(vm: ShelfViewModel, ratingKey: String, fromStart: Boolean) {
                 if (e.type == KeyEventType.KeyUp && e.key in SEEK_KEYS) seekKeyDown[0] = false
                 // On its way out: every key is the player's, and none does anything (HOME never comes as a key).
                 if (exiting) return@onPreviewKeyEvent e.key !in VOLUME_KEYS
+                // A held Back is one Back: its repeats went on, through the controls and out of the film.
+                if (e.key in BACK_KEYS && e.type == KeyEventType.KeyDown && !press) return@onPreviewKeyEvent true
+                if (e.key in PLAY_KEYS && vm.justAfterPlayKey()) return@onPreviewKeyEvent true
                 if (e.key !in BACK_KEYS) {
                     if (switching) {
                         // The next episode is loading: a media key only decides whether it will play or wait paused.

@@ -435,9 +435,10 @@ fun SettingsScreen(vm: ShelfViewModel) {
             item { SectionLabel("Playback") }
             item {
                 var plexApp by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(vm.prefs.playWithPlexApp) }
+                val noPlexApp = vm.installed.isNotEmpty() && vm.installed.none { it.packageName == dev.shelf.tv.apps.AppsRepo.PLEX_PKG }
                 SettingRow(
                     "Player",
-                    if (plexApp) "Plex app" else "Shelf (built-in, with Skip Intro)",
+                    if (!plexApp) "Shelf (built-in, with Skip Intro)" else if (noPlexApp) "Plex app - not installed on this TV, so Shelf plays" else "Plex app",
                     Modifier.remembersFocus("player", mem),
                 ) { plexApp = !plexApp; vm.prefs.playWithPlexApp = plexApp }
             }

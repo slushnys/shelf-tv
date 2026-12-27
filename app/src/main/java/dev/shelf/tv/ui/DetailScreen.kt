@@ -209,9 +209,15 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     )
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val leaving = LocalHeroHandoff.current?.leaving
+    // The Play button's OK, and the remote's Play wherever the focus is on the page (on an episode's card: that episode).
+    val playNext = {
+        if (vm.justAfterTrailer(ratingKey)) Unit
+        else if (next != null) vm.play(next)
+        else if (settled) vm.say(noEpisodeLine(it.title, missed = showMissed || seasonMissed != null, serverName(vm)))
+    }
 
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides CalmScroll) {
-    LazyColumn(Modifier.fillMaxSize(), state = page, contentPadding = PaddingValues(bottom = 60.dp)) {
+    LazyColumn(Modifier.fillMaxSize().onPlayKey(vm, playNext), state = page, contentPadding = PaddingValues(bottom = 60.dp)) {
         item("info") {
             val badges = (if (it.isShow) next?.qualityBadges() else it.qualityBadges()).orEmpty()
             // The buttons alone are in view while the title above them is cut off: with the focus on them the whole header is.
@@ -231,10 +237,8 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                         Modifier.remembersFocus("play", mem, isDefault = true),
                         primary = true,
                         icon = Icons.Filled.PlayArrow,
-                    ) {
-                        if (vm.justAfterTrailer(ratingKey)) return@ActionButton
-                        if (next != null) vm.play(next) else if (settled) vm.say(noEpisodeLine(it.title, missed = showMissed || seasonMissed != null, serverName(vm)))
-                    }
+                        onClick = playNext,
+                    )
                     if (next != null && resume) {
                         ActionButton("Start Over", Modifier.remembersFocus("restart", mem)) { vm.play(next, fromStart = true) }
                     }
@@ -335,7 +339,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                                 EpisodeCard(
                                     e,
                                     vm.image(e.thumb, 560, 316),
-                                    Modifier.remembersFocus("e" + e.ratingKey, mem),
+                                    Modifier.remembersFocus("e" + e.ratingKey, mem).onPlayKey(vm) { vm.play(e) },
                                     onFocus = { focusedEp = e; scope.launch { blockView.bringIntoView() } },
                                     onClick = { vm.play(e) },
                                     onLongClick = { vm.openMenu(e, okPlays = true) },

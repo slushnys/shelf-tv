@@ -41,8 +41,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/DirectStream.kt` | pure helpers of the direct stream (embedded subtitle choice, which subtitle stream a player track is, stream offsets, decision key, multichannel-PCM test); unit tested |
 | `ui/PlayEngine.kt` | builds every player and preloads the stream a title page's Play would start (one `DefaultPreloadManager` shared with the player); direct-play MediaItem and track-choice helpers; the data source factories |
 | `ui/Components.kt` | Backdrop, TrailerVideo, cards, AppTile, TopBar, Clock |
-| `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile). Which tile the user is on: `place()`, not `lastKey()` (focus passes through the tab bar while a menu closes). `KeepFocus`: a list that can change under the focus hands it on |
-| `ui/FocusRules.kt` | the focus and key decisions as pure functions (who takes over from a tile that left, when a row goes to its start, when a pill opens its tab, what Back does first, which OK counts for nothing); unit tested |
+| `ui/FocusMemory.kt` | per-screen focus memory (`remembersFocus`, used by every tile). Which tile the user is on: `place()`, not `lastKey()` (focus passes through the tab bar while a menu closes). `KeepFocus`: a list that can change under the focus hands it on. `keepsColumn` (a held Up or Down in a grid) and `onPlayKey` (the remote's Play on a tile or a page) |
+| `ui/FocusRules.kt` | the focus and key decisions as pure functions (who takes over from a tile that left, when a row goes to its start, when a pill opens its tab, what Back does first, which OK counts for nothing, when a held key waits in a grid); unit tested |
 | `ui/Scrolling.kt` | BringIntoView springs, `Glide` easing |
 | `ui/Motion.kt` | sheen effect, `fadeWithoutBuffer`, `FadeVisibility`, list-item fade-in (`rememberAddedKeys`, `fadeInIfAdded`) |
 | `seerr/` | SeerrClient (Seerr's API, sign-in with the Plex account) and its models |
@@ -88,6 +88,9 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - Asking for the default tile (`pending = DEFAULT`) also brings Home or a grid to its top (`DefaultTileInView`).
 - A title page opened anew starts on Play at its top; one come back to is as it was left (`HeroHandoff.anew`, from `Arrival`).
 - Home lands on `homeLanding`: Up Next, else the button of the line in its place, else the first app. While that line is there Home stays at its very top for Apps (`homeScroll`), so it can be read. A focus nobody moved follows when the landing changes (`followsLanding`).
+- A held Up or Down in a grid waits while the row it goes to is not laid out (`keepsColumn`): the lazy grid builds such a row one tile at a time, the last one first, and the focus took that one. Only a held key's repeats wait, never a single press.
+- The remote's Play or Play/Pause plays what has the focus (`onPlayKey`: a film or an episode starts, a show or a title that is not in the library opens its page). While another app plays sound (`musicElsewhere`) the key is left to that app. A new tile that stands for a title gets `onPlayKey` too.
+- A held Back is one Back in the player.
 - Marking a show or a season as a whole asks first (`markAllQuestion`), and so does Sign Out (`askSignOut`). A question asked from an open menu changes the card's entries in place, so the focus never leaves the card.
 
 ## Releasing (version every delivered change)

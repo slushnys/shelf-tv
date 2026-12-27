@@ -19,6 +19,8 @@ Verification levels used below:
   - Sign In to Plex Again (Settings, Watchlist; there only while plex.tv refuses the sign-in): read, never walked, it needs a real account.
   - fluency of the Watchlist row with 20-30 titles.
 - **Watchlist, known limits:** a Plex library matched by legacy agents (no `plex://` guids) is not recognised as holding a title, so Download is offered (Seerr then answers that it is there); a requested show asks for no further season until Seerr has finished the first; a Jellyfin library's titles cannot be added from their menu (no Plex id), only through Search or the phone.
+- **1.9.1, still to check on the TV with the remote:** Play on a tile, a title page and an episode card; Play/Pause while Spotify plays (it must stay Spotify's); hold Up in Movies; hold Back in a film.
+- **A start that stays on its spinner, seen only on the emulator** (1.9.0 too, a few of about 20 starts from a saved position): the seek to the keyframe (`onTracksChanged` in `ui/PlayerScreen.kt`) flushes the decoder before it has taken in its setup data (`flushed work; ignored` in the codec's log), and no picture follows. None in 7 starts on the TV. Its sign there: `keyframe start` with no `start kind=` after it.
 - **1.9.0, still to check on the TV** (`adb logcat -s ShelfPlayer`, `-s Shelf`):
   - with the remote: hold Right and Left through a film and an episode (speed, stopping near a target; revert `scrubSpeed` if it feels wrong); the tab bar's 0.9 s rest before a tab opens; two Backs to leave two screens (0.3 s apart or more).
   - with sound: a start, a seek, pause and resume, an episode switch (nothing of the tunneled start changed on purpose, but none of it ran with sound).
@@ -121,6 +123,25 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.9.1] - 2026-12-27
+
+Five faults a scan of the whole code found; nothing new is asked of the servers, no setting was added.
+
+### Fixed
+- **A held Up in Movies and TV Shows jumped to the last column** (seen on the TV: from column 3 to column 7). The key outran the scroll: of a row that is not laid out yet the grid builds one tile at a time, the last one first, and the focus took it. A held key's repeats now wait for the row (`keepsColumn`, `gridWaitsFor`); single presses are not held back.
+- **The remote's Play did nothing outside the player.** On a tile it now plays the film or episode, or opens a show's page (and that of a title not in the library); on a title page it does what Play does, on an episode card it plays that episode. A second press within 0.7 s counts for nothing. While another app plays sound (Spotify), Play/Pause stays that app's key, with a muted trailer behind the screen too.
+- **A held Back left the film from any layer**: its repeats went through the controls and out. It is one Back now.
+- **Player set to "Plex app" with that app not installed: Play did nothing.** Shelf plays the title itself, and Settings says "Plex app - not installed on this TV, so Shelf plays".
+- **Posters in the grids came late on a slower connection**: those of the next two rows were loaded one after the other, and OkHttp allowed 5 requests to a server at once. Now 7 at a time (a row), 16 to a server, and a row that is passed is no longer loaded.
+
+### Verification
+- Built (R8), lint without errors, 309 unit tests (new: `gridWaitsFor`). An independent review of the diff found two gaps in the Play key while music plays (over a muted trailer; on a page that failed to load), both fixed.
+- On the Android TV emulator against a pretended Plex server: Play once, held, and twice (210 to 620 ms apart) on a film, on a show, a title page, an episode card, a Watchlist title, an app tile, the tab bar and an open menu; with another program's sound, with and without a trailer behind; Back held in five states of the player; "Plex app" chosen without that app. A walk down a grid, how long a poster on screen stays blank: with a 90 ms round trip median 126 -> 1 ms, 90th percentile 219 -> 12 ms; with 10 ms about as before.
+- **On the TV (installed, release build 1.9.1, 2026-12-27, silent: `debug.shelf.noaudio=1`), crash log empty:** start `Displayed +788ms`; Up held 0.6 and 0.78 s from columns 3 and 5 of Movies stays in its column; Play on Up Next: the film's first picture after 0.6 s, 7 starts of 7; Back held with the controls up hides them and the film goes on. Frames as with 1.9.0, measured the same way (`dumpsys gfxinfo`, median / 95th percentile): Home down and up 20/21 ms, sideways 21/36, the TV Shows grid 17/19. Right after an install they are higher for a minute (32-34 ms).
+- User data after the tests: the saved position of the film used is 2 s earlier than before.
+- **Not on the TV:** the real remote's Play and a held Back with it; anything with sound; Play/Pause while Spotify plays; Play on a page or an episode card.
+- One commit, on top of 1.9.0 (59d0299).
 
 ## [1.9.0] - 2026-12-25
 

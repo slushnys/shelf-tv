@@ -106,6 +106,19 @@ class FocusRulesTest {
         assertTrue(rowGoesToStart("a", "f", atStart = false, place = "f"))
     }
 
+    // ---------------------------------------------------------------- a grid
+
+    @Test fun `a held key in a grid waits for a row that is not laid out yet, and for nothing else`() {
+        val second = 7..13 // of three rows of seven (the last one short) only the second is there
+        fun waits(at: Int, step: Int) = gridWaitsFor(at, step, count = 20) { it in second }
+        assertEquals(0, waits(7, -7))
+        assertEquals(14, waits(7, 7))
+        assertNull(waits(14, -7)) // its row is there
+        assertNull(waits(13, 7)) // no tile under it: the search by position finds the last row's
+        assertNull(waits(3, -7)) // out of the grid, to the sorts
+        assertNull(waits(-1, 7)) // the focus is not on a poster
+    }
+
     // ---------------------------------------------------------------- the tab bar
 
     @Test fun `a pill only passed over opens nothing`() {

@@ -64,6 +64,7 @@ import dev.shelf.tv.ui.TrailerScreen
 import dev.shelf.tv.ui.Arrival
 import dev.shelf.tv.ui.BackToTop
 import dev.shelf.tv.ui.HeroHandoff
+import dev.shelf.tv.ui.PLAY_KEYS
 import dev.shelf.tv.ui.TABS
 import dev.shelf.tv.ui.strayBack
 import dev.shelf.tv.ui.strayOk
@@ -209,7 +210,7 @@ private fun SpotlightBackdrop(vm: ShelfViewModel, screen: Screen, underPlayer: B
         if (spot == null || !trailerAllowed || vm.menuFor != null || !vm.prefs.backgroundTrailers) return@LaunchedEffect
         delay(if (screen is Screen.Detail) 3500 else 6000)
         val url = vm.trailerUrl(spot)
-        if (vm.foreground) vm.ambientTrailer = url // looked up into standby: nothing plays in the dark
+        if (vm.foreground) vm.startAmbientTrailer(url) // looked up into standby: nothing plays in the dark
     }
     // Home and its backdrop stay composed and recorded under the player at alpha 0 (the GPU
     // skips alpha-0 layers), so Back from a movie has nothing to build or record.
@@ -340,7 +341,7 @@ private fun Root(vm: ShelfViewModel) {
                         vm.push(Screen.Search); true
                     }
                     // Nor the page behind a menu that is about to take the focus.
-                    e.key in DPad && (hidden || (homeFocused[0] && vm.menuFor != null)) -> true
+                    (e.key in DPad || (e.key in PLAY_KEYS && !vm.musicElsewhere())) && (hidden || (homeFocused[0] && vm.menuFor != null)) -> true
                     e.key in DPad -> {
                         val now = SystemClock.uptimeMillis()
                         val pill = tabOfTile(vm.focus.place())

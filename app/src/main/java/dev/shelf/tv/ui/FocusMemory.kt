@@ -16,7 +16,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.delay
@@ -174,6 +178,27 @@ fun Modifier.remembersFocus(key: String, memory: FocusMemory, isDefault: Boolean
             false
         }
 }
+
+/**
+ * A held Up or Down keeps its column in [grid]. It outruns the scroll, and of a row that is not laid out yet the grid builds one
+ * tile at a time, going up the last one first: the focus jumped to that column. The repeats wait until the row is there.
+ * [tiles]: the focus keys of the grid's tiles; [first]: the grid's item the first of them is.
+ */
+fun Modifier.keepsColumn(grid: LazyGridState, columns: Int, tiles: List<String>, memory: FocusMemory, first: Int = 1): Modifier =
+    onPreviewKeyEvent { e ->
+        val step = when (e.key) { Key.DirectionUp -> -columns; Key.DirectionDown -> columns; else -> 0 }
+        if (step == 0 || e.type != KeyEventType.KeyDown || e.nativeKeyEvent.repeatCount == 0) return@onPreviewKeyEvent false
+        gridWaitsFor(tiles.indexOf(memory.place()), step, tiles.size) { to -> grid.layoutInfo.visibleItemsInfo.any { it.index == to + first } } != null
+    }
+
+/** The remote's Play (Play/Pause) on a tile, or anywhere on a page. Held it counts once; over another app's music it stays that app's. */
+fun Modifier.onPlayKey(vm: ShelfViewModel, play: () -> Unit): Modifier = onKeyEvent { e ->
+    if (e.key !in PLAY_KEYS || vm.musicElsewhere()) return@onKeyEvent false
+    if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) vm.playKey(play)
+    true
+}
+
+val PLAY_KEYS = setOf(Key.MediaPlay, Key.MediaPlayPause)
 
 /** Screen-level safety net: if the remembered tile is gone, fall back to default. */
 @Composable

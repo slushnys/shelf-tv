@@ -63,7 +63,11 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
     }
 
     TitleHeader(vm, item, rise, width = 900.dp) {
-        Row(modifier = rise(3), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            // The remote's Play: the title itself once the library has it, else its trailer.
+            modifier = rise(3).onPlayKey(vm) { if (state == DownloadState.InLibrary && held != null) vm.open(held) else vm.playTrailer(item, fromPage = true) },
+            horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
             // Always here and always the one focus starts on: a second quick OK on a poster never reaches Download.
             ActionButton(
                 vm.trailerWay(item).label,

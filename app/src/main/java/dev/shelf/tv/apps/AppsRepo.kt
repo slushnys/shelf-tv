@@ -156,8 +156,8 @@ class AppsRepo(private val context: Context) {
 
     fun isInstalled(pkg: String) = runCatching { pm.getPackageInfo(pkg, 0) }.isSuccess
 
-    /** Opens the item in the official Plex app and starts playback. */
-    fun playInPlex(server: PlexServer, item: PlexItem) {
+    /** Opens the item in the official Plex app and starts playback; false: there is no such app here. */
+    fun playInPlex(server: PlexServer, item: PlexItem): Boolean {
         val uri = Uri.parse(
             "plex://server://${server.id}/com.plexapp.plugins.library/library/metadata/${item.ratingKey}"
         )
@@ -165,7 +165,7 @@ class AppsRepo(private val context: Context) {
             .setPackage(PLEX_PKG)
             .putExtra("android.intent.extra.START_PLAYBACK", true)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (!start(play)) openPlex()
+        return start(play) || openPlex()
     }
 
     fun openPlex(): Boolean {

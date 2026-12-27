@@ -1357,6 +1357,30 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** elapsedRealtime of the Play press; the player's start timing counts from it (0 = none). */
     var playPressedAt = 0L
 
+    private var playKeyAt = 0L
+
+    /** The remote's Play pressed on a tile or a page. The second half of a double press counts for nothing, here and in the player it opened. */
+    fun playKey(run: () -> Unit) {
+        if (justAfterPlayKey()) return
+        playKeyAt = android.os.SystemClock.uptimeMillis()
+        run()
+    }
+
+    fun justAfterPlayKey(): Boolean = android.os.SystemClock.uptimeMillis() - playKeyAt < DOUBLE_PRESS_MS
+
+    private var musicUnderTrailer = false
+
+    /** Starts [url] muted behind the screen. The system counts its silent track as music too: whether another app was playing is asked before. */
+    fun startAmbientTrailer(url: String?) {
+        musicUnderTrailer = soundPlays()
+        ambientTrailer = url
+    }
+
+    private fun soundPlays(): Boolean = getApplication<Application>().getSystemService(android.media.AudioManager::class.java)?.isMusicActive == true
+
+    /** Another app plays in the background (music): Play/Pause is that app's key, whatever has the focus here. */
+    fun musicElsewhere(): Boolean = if (ambientTrailer != null) musicUnderTrailer else soundPlays()
+
     fun play(item: PlexItem, fromStart: Boolean = false) {
         if (item.isCatalog) return details(item)
         val s = server ?: return
@@ -1364,11 +1388,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         playerFolded = false
         playPreview = item
         playPressedAt = android.os.SystemClock.elapsedRealtime()
-        if (prefs.playWithPlexApp && !s.isJellyfin) apps.playInPlex(s, item) else {
-            prefetchPlayable(item) // no-op when Home's dwell already did it
-            prefetchPlexTwin(item)
-            push(Screen.Player(item.ratingKey, fromStart))
-        }
+        // The Plex app may be gone since it was chosen: the title plays here then, OK never does nothing.
+        if (prefs.playWithPlexApp && !s.isJellyfin && apps.playInPlex(s, item)) return
+        prefetchPlayable(item) // no-op when Home's dwell already did it
+        prefetchPlexTwin(item)
+        push(Screen.Player(item.ratingKey, fromStart))
     }
 
     /** What the server was told of playback, and what it is still owed (see [PlaybackReports]). */
