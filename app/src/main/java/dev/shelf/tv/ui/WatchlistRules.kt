@@ -276,25 +276,37 @@ fun releaseLine(date: String?, today: LocalDate): String? {
     return if (day.isAfter(today)) "Out " + day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.US)) else null
 }
 
-/** The first YouTube trailer among Seerr's related videos; only a YouTube address is ever opened. */
-fun youtubeTrailerOf(videos: List<SeerrVideo>): String? = videos.firstOrNull {
-    it.site.equals("YouTube", ignoreCase = true) && it.type.equals("Trailer", ignoreCase = true) &&
-        it.url?.matches(Regex("https://((www|m)\\.)?(youtube\\.com|youtu\\.be)/.+")) == true
-}?.url
+/** The video id of the first YouTube trailer among Seerr's related videos. */
+fun youtubeTrailerOf(videos: List<SeerrVideo>): String? = videos.firstNotNullOfOrNull { v ->
+    if (v.site.equals("YouTube", ignoreCase = true) && v.type.equals("Trailer", ignoreCase = true)) youtubeId(v.url) else null
+}
 
-/** Where a title's trailer is to be had; [url]: on YouTube, null = Plex's own, played here. */
-data class TrailerWay(val label: String, val url: String?)
+/** Where a title's trailer is to be had. */
+sealed interface TrailerFrom {
+    /** Plex's own, played by the backdrop's player. */
+    data object Plex : TrailerFrom
+    /** The video [id], played in Shelf by YouTube's player. */
+    data class Youtube(val id: String) : TrailerFrom
+    /** Seerr was not heard yet: a press waits for it. */
+    data object Unheard : TrailerFrom
+    /** Nobody names one: YouTube's search at [url]. */
+    data class Search(val url: String) : TrailerFrom
+}
+
+data class TrailerWay(val label: String, val from: TrailerFrom)
 
 /**
  * Every title not in the library offers one, so its page and its menu always lead with the trailer and never with Download:
- * Plex's own ([plex]: its URL, "" for none, null for not looked up yet), else the one Seerr names, else YouTube's search.
+ * Plex's own ([plex]: its URL, "" for none, null for not looked up yet), else the one Seerr names ([youtube]: its video id,
+ * "" for none, null for not heard yet), else YouTube's search.
  */
 fun trailerWay(plex: String?, youtube: String?, title: String, year: Int?): TrailerWay = when {
-    plex != "" -> TrailerWay("Trailer", null)
-    youtube != null -> TrailerWay("Trailer on YouTube", youtube)
+    plex != "" -> TrailerWay("Trailer", TrailerFrom.Plex)
+    youtube == null -> TrailerWay("Trailer", TrailerFrom.Unheard)
+    youtube != "" -> TrailerWay("Trailer", TrailerFrom.Youtube(youtube))
     else -> TrailerWay(
         "Find Trailer on YouTube",
-        "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(listOfNotNull(title, year, "trailer").joinToString(" "), "UTF-8"),
+        TrailerFrom.Search("https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(listOfNotNull(title, year, "trailer").joinToString(" "), "UTF-8")),
     )
 }
 

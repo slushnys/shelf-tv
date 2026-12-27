@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import dev.shelf.tv.plex.PlexItem
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 /**
  * Detail rises out of Home's header (and sinks back into it): both layers draw the same title at
@@ -70,10 +72,12 @@ fun NoticeHost(vm: ShelfViewModel) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(notice?.id) {
         if (notice == null) return@LaunchedEffect
+        snapshotFlow { vm.youtubeOnScreen }.first { !it } // not over YouTube's player: said when it has gone
         shown = true
         delay(NOTICE_MS)
         shown = false
     }
+    LaunchedEffect(vm.youtubeOnScreen) { if (vm.youtubeOnScreen) shown = false }
     Box(Modifier.fillMaxSize().padding(bottom = 36.dp), contentAlignment = Alignment.BottomCenter) {
         FadeVisibility(shown) {
             Text(
