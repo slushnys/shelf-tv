@@ -23,6 +23,8 @@ Installing is done over `adb` (Android Debug Bridge) across the home network. `s
 3. Sets Shelf's screensaver (`dev.shelf.tv/.ShelfDream`) as the TV's screensaver and turns screensavers on. It saves the previous screensaver setting to `scripts/.screensaver-<ip>.bak` so that undo can restore it.
 4. Presses HOME.
 
+While it works it also opens the TV's Settings screen, only so that the TV does not switch to an HDMI input meanwhile.
+
 It does not root the TV, change system files, or touch the person's Plex data. **Everything is reversible** (see section 10).
 
 ## 3. Safety rules. They override everything else.
