@@ -137,6 +137,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The films Shelf had deleted, until the library has noticed. */
     val deletedFilms = DeletedFilms(prefs)
+    /** The deletes nobody knows the end of yet. */
+    private val openDeletes = OpenDeletes(prefs)
     /** What the server was told of playback, and what it is still owed (see [PlaybackReports]). */
     private val reports = PlaybackReports(
         viewModelScope, dev.shelf.tv.data.ListFile(app.filesDir, "reports.json", PlaybackReport.serializer()),
@@ -178,11 +180,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         onScreen = { key -> screen == Screen.Detail(key) },
         say = ::say,
         now = { android.os.SystemClock.elapsedRealtime() },
-        deleted = deletedFilms::has,
+        deleted = deletedFilms::has, deleteOpen = openDeletes::has,
     )
     /** Deletes a film: the record first, then Seerr's delete, then what is true. */
     private val deletion = FilmDeletion(
-        viewModelScope, prefs, plex, seerr, watchlist, deletedFilms,
+        viewModelScope, prefs, plex, seerr, watchlist, deletedFilms, openDeletes,
         client = { if (it.isJellyfin) jellyfin else plex },
         owed = { s, key -> reports.ready(); reports.owedFor(s, key) != null },
         onBack = ::filmIsBack,
@@ -1235,7 +1237,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     private fun signedOut() {
         cache.clear()
         val jf = prefs.activeBackend == ServerKind.JELLYFIN
-        deletedFilms.forget(jf); reports.forget(jf)
+        deletedFilms.forget(jf); deletion.forget(jf); reports.forget(jf)
         forgetServer()
         forgetSignIn()
         servers = emptyList()
@@ -2138,6 +2140,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     is DownloadState.Counting -> "downloads in ${state.secondsLeft} seconds"
                     is DownloadState.Downloading -> "is already downloading"
                     DownloadState.Downloaded -> "is already downloaded"
+                    DownloadState.DeleteOpen -> "may have been deleted a moment ago. Shelf is finding out"
                     DownloadState.Checking -> "cannot be checked against your library right now"
                     else -> "cannot be downloaded from here"
                 }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -94,6 +95,12 @@ class FilmDeletionTest {
         }
     }
 
+    /** Shelf ended and started again: what is on the disk is all that is left. */
+    private suspend fun restarted(graceMs: Long = 600, block: suspend World.() -> Unit) {
+        val scope = CoroutineScope(kotlinx.coroutines.currentCoroutineContext() + Job())
+        try { World(scope, graceMs, 50).block() } finally { scope.cancel() }
+    }
+
     @Before fun start() {
         assumeTrue(BuildConfig.DEBUG)
         fake = FakeHttp(::answer)
@@ -111,13 +118,14 @@ class FilmDeletionTest {
         val server = PlexServer("srv", "Home", fake.base, "server-token", owned = true)
         val plex = PlexClient("test")
         val films = DeletedFilms(prefs)
+        val opens = OpenDeletes(prefs)
         val hiding = HidingClient(plex) { s, i -> (films.of(s, i) != null).also { if (it) deletion.seen(s, i) } }
         val store = WatchlistStore(
             scope, prefs, plex, SeerrClient(), WatchlistCache(folder.root), server = { server }, client = { hiding },
-            onScreen = { false }, say = {}, now = { System.nanoTime() / 1_000_000 }, deleted = films::has,
+            onScreen = { false }, say = {}, now = { System.nanoTime() / 1_000_000 }, deleted = films::has, deleteOpen = opens::has,
         )
         val deletion: FilmDeletion = FilmDeletion(
-            scope, prefs, plex, SeerrClient(), store, films, client = { plex }, owed = { _, _ -> false },
+            scope, prefs, plex, SeerrClient(), store, films, opens, client = { plex }, owed = { _, _ -> false },
             onBack = { _, i, told -> back += i.ratingKey to told }, onSettled = { _, d -> settled += d },
             stepMs = 10, graceMs = graceMs, retryMs = 20, gapMs = gapMs,
         )
@@ -310,11 +318,13 @@ class FilmDeletionTest {
     @Test fun aSlowRadarrIsWaitedFor() = test(graceMs = 600) {
         viewCount = 1
         deletes = false; deleteAnswer = 500 // Seerr gave up on Radarr, which goes on
-        val done = deletion.delete(plan()) as DeleteDone.Open
+        val plan = plan()
+        val done = deletion.delete(plan) as DeleteDone.Open
         assertEquals("Seerr at 127.0.0.1 had trouble with Radarr. Whether Heat (1995) was deleted is not known yet. Shelf looks again in 3 minutes.", done.why)
         assertEquals("still on screen", 1, grid().items.size)
-        assertEquals(openLine(plan().film), deletion.busyLine(server, plan().film))
-        assertTrue("not a second time", deletion.delete(plan()) is DeleteDone.No)
+        assertEquals(openLine(plan.film), deletion.busyLine(server, plan.film))
+        assertEquals(openLine(film), no())
+        assertTrue("not a second time", deletion.delete(plan) is DeleteDone.No)
         assertEquals(1, deletesAsked().size)
         assertTrue(fake.asked.any { "/refresh?path=" in it.path })
         delay(200)
@@ -344,6 +354,131 @@ class FilmDeletionTest {
     @Test fun aSlowDeleteThatIsConfirmedIsOne() = test {
         deleteTakesMs = 400
         assertTrue(deletion.delete(plan()) is DeleteDone.Done)
+    }
+
+    // ---------------- a restart before it is known ----------------
+
+    private val online = PlexItem(ratingKey = "pd:h", type = "movie", title = "Heat", guids = listOf(dev.shelf.tv.plex.PlexGuid("tmdb://949")))
+
+    @Test fun theDeleteIsOnTheDiskBeforeSeerrIsAskedAndLeavesItWhenItIsKnown() = test {
+        var then: String? = null
+        onDelete = { then = prefs.openDeletes }
+        deletion.delete(plan())
+        assertTrue(then.toString(), then!!.contains("Heat") && !then!!.contains("TOKEN"))
+        assertNull(prefs.openDeletes)
+        for ((code, happens) in listOf(403 to false, 404 to false, 409 to false)) {
+            fileThere = true; row = row.replace("\"status\":7", "\"status\":5,\"serviceId\":0,\"externalServiceId\":12"); films.forget(jellyfin = false)
+            deletes = happens; deleteAnswer = code
+            assertTrue(deletion.delete(plan()) is DeleteDone.No)
+            assertNull("$code", prefs.openDeletes)
+        }
+    }
+
+    @Test fun anOpenDeleteIsGoneOnWithAfterARestart() = runBlocking {
+        viewCount = 1
+        deletes = false; deleteAnswer = 500
+        test(graceMs = 600) { assertTrue(deletion.delete(plan()) is DeleteDone.Open) }
+        assertTrue(settled.isEmpty())
+        restarted {
+            // Before the server is even there.
+            assertEquals(openLine(PlexItem(ratingKey = "7", type = "movie", title = "Heat", year = 1995)), deletion.busyLine(server, film.copy(year = 1995)))
+            store.seed(online)
+            assertEquals("neither downloaded nor to be had", DownloadState.DeleteOpen, store.downloadState("pd:h"))
+            assertNull(downloadLabel(store.downloadState("pd:h"), show = false))
+            deletion.lookAt(server); deletion.lookAt(server)
+            assertTrue(no(), no().contains("is not known yet"))
+            fileThere = false
+            assertTrue(no(), no().contains("is not known yet"))
+            until("told") { settled.isNotEmpty() }
+            assertTrue((settled.single() as DeleteDone.Done).watched)
+            assertEquals(listOf(12), films.films.map { it.radarr })
+            assertEquals(0, grid().items.size)
+            assertTrue(store.watchedOnline(online))
+            assertTrue(fake.asked.any { "/refresh?path=" in it.path })
+            assertEquals(DownloadState.CanAsk, store.downloadState("pd:h"))
+            assertNull(prefs.openDeletes)
+        }
+        restarted { deletion.lookAt(server); delay(100) }
+        assertEquals("told once", 1, settled.size)
+        assertEquals("and never asked for again", 1, deletesAsked().size)
+    }
+
+    @Test fun shelfEndedInTheMiddleOfADelete() = runBlocking {
+        deletes = false; deleteTakesMs = 300; deleteAnswer = 500
+        val scope = CoroutineScope(coroutineContext + Job())
+        with(World(scope, 600, 50)) {
+            val plan = plan()
+            scope.launch { deletion.delete(plan) }
+            until("asked") { deletesAsked().isNotEmpty() }
+        }
+        scope.cancel()
+        restarted {
+            assertTrue(no().contains("is not known yet"))
+            deletion.lookAt(server)
+            until("told") { settled.isNotEmpty() }
+            assertEquals("Heat (1995) was not deleted: its file is still in your library.", failedWith(settled.single()))
+            assertNull(prefs.openDeletes)
+            assertTrue("a new question, and a new yes", deletion.ask(server, film) is DeleteAsked.Question)
+        }
+        assertEquals(1, deletesAsked().size)
+    }
+
+    @Test fun anOpenDeleteWaitsForItsServerAndForAnAnswer() = runBlocking {
+        deletes = false; deleteAnswer = 500
+        test(graceMs = 100) { deletion.delete(plan()) }
+        libraryFails = true; row = "null"
+        restarted(graceMs = 100) {
+            deletion.lookAt(PlexServer("two", "Other", fake.base, "t", owned = true))
+            delay(150)
+            assertTrue(deletion.busyLine(server, film)!!.endsWith("Shelf asks again until it knows."))
+            deletion.lookAt(server)
+            delay(300)
+            assertTrue("nothing is claimed", settled.isEmpty() && prefs.openDeletes != null)
+            libraryFails = false; fileThere = false
+            until("told") { settled.isNotEmpty() }
+            assertTrue(settled.single() is DeleteDone.Done)
+        }
+    }
+
+    @Test fun aSignOutForgetsAnOpenDelete() = runBlocking {
+        deletes = false; deleteAnswer = 500
+        test(graceMs = 300) {
+            deletion.delete(plan())
+            deletion.forget(jellyfin = true)
+            assertTrue(prefs.openDeletes != null)
+            deletion.forget(jellyfin = false)
+            assertNull(prefs.openDeletes)
+            assertNull(deletion.busyLine(server, film))
+            fileThere = false
+            delay(500)
+            assertTrue(settled.isEmpty() && films.films.isEmpty())
+        }
+        // Signed out while Seerr is asked: what comes of it is nobody's.
+        fileThere = true
+        test(graceMs = 300) {
+            onDelete = { runBlocking { deletion.forget(jellyfin = false) } }
+            assertTrue(failedWith(deletion.delete(plan())).endsWith("is not known. Look in Radarr."))
+            delay(400)
+            assertTrue(settled.isEmpty() && prefs.openDeletes == null)
+        }
+    }
+
+    @Test fun anotherAccountGetsNoMarkOfAnOpenDelete() = runBlocking {
+        viewCount = 1; deletes = false; deleteAnswer = 500
+        test(graceMs = 200) { deletion.delete(plan()) }
+        prefs.plexToken = "SOMEBODY-ELSE"; fileThere = false
+        restarted(graceMs = 200) {
+            deletion.lookAt(server)
+            until("told") { settled.isNotEmpty() }
+            assertFalse(store.watchedOnline(online))
+        }
+    }
+
+    @Test fun openDeletesOfAnotherVersionAreNone() {
+        for (broken in listOf("", "{", "[{\"server\":\"srv\"}]", "null")) { prefs.openDeletes = broken; assertTrue(OpenDeletes(prefs).all.isEmpty()) }
+        assertEquals(700, graceLeft(at = 1_000, now = 1_300, graceMs = 1_000))
+        assertEquals(0, graceLeft(at = 1_000, now = 900_000, graceMs = 1_000))
+        assertEquals("a clock set back says nothing", 1_000, graceLeft(at = 900_000, now = 1_300, graceMs = 1_000))
     }
 
     // ---------------- 4, 5: a film that exists never stays hidden ----------------

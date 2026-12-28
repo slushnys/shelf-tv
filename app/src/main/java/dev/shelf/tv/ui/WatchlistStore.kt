@@ -75,6 +75,8 @@ class WatchlistStore(
     private val countdownMs: Long = COUNTDOWN_MS,
     /** Shelf had this film (a tmdb id) deleted, see FilmDeletion. */
     private val deleted: (Int) -> Boolean = { false },
+    /** Whether Shelf's delete of this film happened is not known yet. */
+    private val deleteOpen: (Int) -> Boolean = { false },
 ) {
     private var job = SupervisorJob(parent.coroutineContext[Job])
     private var scope = CoroutineScope(parent.coroutineContext + job)
@@ -796,6 +798,7 @@ class WatchlistStore(
             link = link,
             media = answer,
             moreSeasons = more,
+            deleteOpen = t?.takeIf { it.isMovie }?.externalNumber("tmdb")?.let(deleteOpen) == true,
         )
     }
 
@@ -870,6 +873,10 @@ class WatchlistStore(
                 val step = if (left % 1000 == 0L) 1000L else left % 1000
                 delay(step)
                 left -= step
+            }
+            if (title(key)?.takeIf { it.isMovie }?.externalNumber("tmdb")?.let(deleteOpen) == true) {
+                counting.remove(key)
+                return@launch // its page says so
             }
             if (held[key]?.item != null) {
                 counting.remove(key)

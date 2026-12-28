@@ -32,7 +32,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/WatchlistRow.kt` | Home's Watchlist row |
 | `ui/WatchlistStore.kt` | the Plex Watchlist's state, held by the ViewModel as `watchlist`: list and details, changes made on the TV, which titles the library has, the Seerr sign-in and requests |
 | `ui/WatchlistRules.kt` | the Watchlist's decisions as pure functions (what Download says and does, pending changes, seasons); unit tested |
-| `ui/FilmDeletion.kt` | deleting a film: what is asked before the question (`ask`), what is asked again and done after it (`delete`), and `DeletedFilms`, the films that stay hidden until the library has noticed; tested against a pretend server |
+| `ui/FilmDeletion.kt` | deleting a film: what is asked before the question (`ask`), what is asked again and done after it (`delete`), `DeletedFilms`, the films that stay hidden until the library has noticed, and `OpenDeletes`, the deletes whose end is not known yet (both in Prefs); tested against a pretend server |
 | `ui/DeleteRules.kt` | its decisions and every text of it as pure functions (which film may go, which Seerr row is that film, what an answer means, when a film is shown again); unit tested |
 | `ui/SearchScreen.kt` | Search: the field, Speak, the results |
 | `ui/SearchRules.kt` | what Speak and the field decide, as pure functions (how Speak listens here, what each event of the recogniser does to the words and the line, when the words are selected, what Left and Right do); unit tested |
@@ -100,6 +100,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - First the record, then the delete: a watched film goes only after the Plex account confirmed "watched" (`markSeenOnline`). A film that is not watched is never marked.
 - "Deleted" is said only after Seerr's 204, or when Seerr's row or the library says the file is gone. A row that said "deleted" before proves nothing (Seerr keeps that status while Radarr fetches the film again).
 - After no answer or a 5xx (`mayBeTaken`) a file that is still there proves nothing either: Radarr may be at it. The film stays on screen, Shelf says that it does not know yet, and `settle` finds out after `DELETE_GRACE_MS`.
+- A delete is on disk (`OpenDeletes`) before Seerr is asked and leaves it when its end is known. After a restart `lookAt` goes on with it. It is only looked at again, never sent again: a second DELETE needs a new yes on the TV. While it is open nothing says "deleted", "not deleted" or "Downloaded" of that film (`busyLine`, `DownloadState.DeleteOpen`).
 - Everything the app reads from a library goes through `clientFor`, so a deleted film is hidden in one place (`HidingClient`). Do not use the raw clients for lists. Paging counts what the server sent (`LibraryPage.rows`), not what is left of it.
 - A film that exists must never stay hidden: after `DELETE_GRACE_MS` its file is asked for until the server answers (`look`), for every record at the start and when a server is back (`lookAt`), and a film that has one is shown again. What comes too early is postponed, never skipped. A copy with another key does not bring the deleted title back (`DeletedFilm.only`).
 - Texts on screen are true for every set-up: Radarr deletes the film's file. Nothing about torrents or free space.

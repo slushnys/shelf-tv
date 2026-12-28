@@ -107,7 +107,12 @@ fun marksChangedLine(film: PlexItem, server: String): String = "What $server say
 /** The end of a delete that was not known at first ([openLine]). */
 fun notDeletedLine(film: PlexItem): String = "${filmName(film)} was not deleted: its file is still in your library."
 
-fun openLine(film: PlexItem): String = "Whether ${filmName(film)} was deleted is not known yet. Shelf looks again in 3 minutes."
+/** [waited]: the 3 minutes are over, and the library has not answered since. */
+fun openLine(film: PlexItem, waited: Boolean = false): String =
+    "Whether ${filmName(film)} was deleted is not known yet. " + if (waited) "Shelf asks again until it knows." else "Shelf looks again in 3 minutes."
+
+/** The account was signed out while nobody knew: Shelf looks no more. */
+fun neverKnownLine(film: PlexItem): String = "Whether ${filmName(film)} was deleted is not known. Look in Radarr."
 
 fun stillThereLine(film: PlexItem): String = "${filmName(film)} is still in your library: there is another copy, or its file was not deleted."
 
@@ -140,13 +145,29 @@ fun unconfirmedLine(film: PlexItem, host: String, e: Throwable, gone: Boolean?):
 /**
  * A film Shelf had deleted: title [key] of server [server], the film [tmdb] (and [guid], Plex's own). [at]: wall clock.
  * No name is kept. [only]: another copy of the film is there, so nothing but that very title is meant. [noticed]: the library
- * does not list it any more.
+ * does not list it any more. [radarr]: the number it had in Seerr's Radarr server [service].
  */
 @Serializable
 data class DeletedFilm(
     val server: String, val key: String, val tmdb: Int, val guid: String? = null, val at: Long = 0,
-    val only: Boolean = false, val noticed: Boolean = false,
+    val only: Boolean = false, val noticed: Boolean = false, val service: Int? = null, val radarr: Int? = null,
 )
+
+/**
+ * A delete whose end is not known yet, kept from just before Seerr is asked for it until it is ([FilmDeletion]), so that a
+ * restart does not forget it: the film as [DeletedFilm] knows it, its name for the message, what Seerr called it ([mediaId] at
+ * [base] for user [userId]) and what else its end needs. [account]: the Plex account it was made with ([accountMark]). [at]: wall
+ * clock, when Seerr was asked. It is only ever looked at again, never sent again.
+ */
+@Serializable
+data class OpenDelete(
+    val server: String, val key: String, val tmdb: Int, val title: String, val year: Int? = null, val mediaId: Int, val base: String,
+    val userId: Int, val wasDeleted: Boolean = false, val service: Int? = null, val radarr: Int? = null, val guid: String? = null,
+    val watched: Boolean = false, val account: String = "", val paths: List<String> = emptyList(), val section: String? = null, val at: Long = 0,
+)
+
+/** What is left of the time Radarr gets for a delete asked for at [at]. A clock that was set back since says nothing: all of it. */
+fun graceLeft(at: Long, now: Long, graceMs: Long): Long = (graceMs - (now - at).coerceAtLeast(0)).coerceAtLeast(0)
 
 private fun DeletedFilm.isItself(s: PlexServer, item: PlexItem) = server == s.id && key == item.ratingKey
 

@@ -67,13 +67,15 @@ sealed interface DownloadState {
     /** Seerr has it, this server does not list it yet. */
     data object Downloaded : DownloadState
     data object Blocked : DownloadState
+    /** Shelf asked for this film to be deleted, and nobody knows yet whether it was. */
+    data object DeleteOpen : DownloadState
     data object NotFindable : DownloadState
     data class Failed(val message: String) : DownloadState
 }
 
 /**
  * The one place that decides it. [held]: the library of the server in use has it (null: it could not say, which is never
- * "no"). [detailed]: the title's full details were read (without them a missing tmdb id means nothing yet). A title in the
+ * "no"). [deleteOpen]: it may just have been deleted. [detailed]: the title's full details were read (without them a missing tmdb id means nothing yet). A title in the
  * library wins over everything; a countdown or a request on its way over what Seerr last said.
  */
 fun downloadState(
@@ -86,8 +88,10 @@ fun downloadState(
     link: SeerrLink,
     media: MediaAnswer?,
     moreSeasons: Boolean,
+    deleteOpen: Boolean = false,
 ): DownloadState {
     if (held == true) return DownloadState.InLibrary
+    if (deleteOpen) return DownloadState.DeleteOpen
     if (countdown != null) return DownloadState.Counting(countdown)
     if (sending) return DownloadState.Sending
     val told = media?.let { seerrState(it.info, moreSeasons) }
@@ -203,7 +207,7 @@ fun downloadProgress(downloads: List<SeerrDownload>): DownloadState.Downloading 
 /** The Download button's words; null: no button (the status line says why). */
 fun downloadLabel(state: DownloadState, show: Boolean): String? = when (state) {
     DownloadState.InLibrary -> if (show) "Open Show" else "Play"
-    DownloadState.NoSeerr, DownloadState.NotFindable, DownloadState.Blocked -> null
+    DownloadState.NoSeerr, DownloadState.NotFindable, DownloadState.Blocked, DownloadState.DeleteOpen -> null
     DownloadState.Checking -> "Checking"
     DownloadState.CanAsk, is DownloadState.Failed -> "Download"
     is DownloadState.Counting -> "Undo"
@@ -280,6 +284,7 @@ fun statusLine(
     DownloadState.Downloaded -> "Downloaded. $server has not added it yet."
     DownloadState.NoSeerr -> "To download from here, connect Seerr in Settings."
     DownloadState.NotFindable -> "Seerr has no id for this title, so it cannot be requested from here."
+    DownloadState.DeleteOpen -> "Whether this film was deleted is not known yet. Shelf is finding out."
     DownloadState.Blocked -> "Seerr has this title on its blocklist."
     is DownloadState.Failed -> state.message
     // The page asks again by itself while it says so.

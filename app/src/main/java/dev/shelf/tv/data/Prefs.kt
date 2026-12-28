@@ -167,6 +167,12 @@ class Prefs(private val sp: SharedPreferences) {
         @android.annotation.SuppressLint("ApplySharedPref")
         set(v) { sp.edit().putString("deleted_films", v).commit() }
 
+    /** The deletes whose end is not known yet (ui/FilmDeletion.kt), as JSON. On the disk before Seerr is asked for the delete. */
+    var openDeletes: String?
+        get() = sp.getString("open_deletes", null)
+        @android.annotation.SuppressLint("ApplySharedPref")
+        set(v) { sp.edit().putString("open_deletes", v).commit() }
+
     /** Small network/buffer readout in the player. */
     var playbackStats: Boolean
         get() = sp.getBoolean("playback_stats", true)
