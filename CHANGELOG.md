@@ -10,6 +10,12 @@ Verification levels used below:
 
 ## [Unreleased]
 
+### Changed
+- The line on a title's page that said "159 GB free" says what is meant: "The server's drive it goes to has 159 GB free."
+
+### Fixed
+- A film that Plex had dropped by itself before Seerr's answer came made Shelf ask the server for it again and read Home anew twice for nothing. "No such title" is an answer now, on every title's page.
+
 ### Open items
 - **1.11.0, to check on the TV** (`adb logcat -s Shelf`, `-s ShelfPlayer`; walked on the emulator against pretend servers only):
   - the first real Delete, with a film that can go: `film delete: confirmed, watched=...`, the film gone from Plex and Jellyfin some minutes later, and still "Watched" on its page. The shapes of Plex's `checkFiles=1` and of the account's `userState` are taken from other clients, not seen from a real server.

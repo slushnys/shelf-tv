@@ -104,7 +104,8 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         val version = vm.dataVersion
         if (readAt[0] == version) return@LaunchedEffect
         var whole = true
-        val loaded = loadOrNull { vm.loadItem(ratingKey) }
+        var gone = false
+        val loaded = loadOrNull(failed = { gone = notThere(it) }) { vm.loadItem(ratingKey) }
         if (loaded != null) {
             item = loaded
             vm.spotlight = loaded
@@ -113,7 +114,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
             if (item == null) {
                 failed = true
                 loadDone = true
-                vm.loadFailed()
+                if (!gone) vm.loadFailed()
                 return@LaunchedEffect
             }
         }
@@ -132,7 +133,8 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
         }
         loadDone = true
         showMissed = !whole
-        if (whole) readAt[0] = version else vm.loadFailed()
+        // A server that has no such title (any more) did answer: there is nothing to ask again for.
+        if (whole) readAt[0] = version else if (!gone) vm.loadFailed()
     }
     LaunchedEffect(season?.ratingKey, vm.dataVersion, vm.serverBack) {
         val s = season ?: return@LaunchedEffect

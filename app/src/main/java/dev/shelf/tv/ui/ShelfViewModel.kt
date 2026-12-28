@@ -334,7 +334,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Starts fetching [item]'s playback metadata (movies/episodes only); [playable] picks it up while fresh. */
     fun prefetchPlayable(item: PlexItem) {
-        if (item.isCatalog || (!item.isMovie && !item.isEpisode)) return
+        if (item.isCatalog || (!item.isMovie && !item.isEpisode) || isDeleted(item)) return
         val s = server ?: return
         playableCache.entries.removeAll { !it.value.fresh() }
         if (playableCache.containsKey(item.ratingKey)) return
