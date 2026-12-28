@@ -294,6 +294,23 @@ fun statusLine(
     DownloadState.InLibrary -> ""
 }
 
+/** A free space read longer ago than this is asked for again when a page shows it. */
+const val SPACE_OLD_MS = 30_000L
+/** Seerr answers with the number it had and fetches a new one behind that: the second ask, this much later, gets it. */
+const val SPACE_AGAIN_MS = 3_000L
+/** What a deleted film took can come back this long after Seerr said that it is deleted. */
+const val SPACE_FREED_MS = 60_000L
+
+/**
+ * When a page that shows the free space asks for it, in ms from [now]: at once when the number is old, and once more when a film
+ * deleted at [freedAt] has made room. [readAt]: the last whole answer (null: none).
+ */
+fun spaceAsks(now: Long, readAt: Long?, freedAt: Long?): List<Long> {
+    val freed = freedAt?.let { it + SPACE_FREED_MS }
+    val old = readAt == null || now - readAt >= SPACE_OLD_MS || (freed != null && freed in (readAt + 1)..now)
+    return listOfNotNull(0L.takeIf { old }, freed?.let { it - now }?.takeIf { it > 0 })
+}
+
 /** What Seerr's old request for a deleted title stands in the way of: a new one is refused while it is there. */
 const val OLD_REQUEST = "Seerr still has the old request for this. Delete that request in Seerr, then press Download again."
 

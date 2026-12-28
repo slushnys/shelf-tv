@@ -73,6 +73,7 @@ class WatchlistStore(
     private val say: (String) -> Unit,
     private val now: () -> Long,
     private val countdownMs: Long = COUNTDOWN_MS,
+    private val spaceAgainMs: Long = SPACE_AGAIN_MS,
     /** What Shelf knows of a film (a tmdb id) it had deleted and the library does not have; empty for any other. See FilmDeletion. */
     private val deleted: (Int) -> List<DeletedFilm> = { emptyList() },
     /** Whether Shelf's delete of this film happened is not known yet. */
@@ -319,6 +320,7 @@ class WatchlistStore(
      * again, and it says "Watched" if that was made sure of. Told here, as no server has noticed yet.
      */
     fun libraryLost(film: PlexItem, tmdb: Int, guid: String?, watched: Boolean) {
+        freedAt = now()
         val keys = held.filterValues { it.item?.ratingKey == film.ratingKey }.keys + listOfNotNull(guid?.let { catalogKey(it.substringAfterLast('/')) })
         for (key in keys) {
             held[key] = Held(null)
@@ -522,6 +524,9 @@ class WatchlistStore(
     /** The default quality for movies (false) and shows (true). */
     private val qualities = mutableStateMapOf<Boolean, SeerrQuality>()
     private var infoAt: Long? = null
+    /** When the free space for movies (false) and shows (true) was last read as it is ([freshSpace]), and when a film was last deleted. */
+    private val spaceAt = HashMap<Boolean, Long>()
+    private var freedAt: Long? = null
     private var autoAt: Long? = null
     private var autoNoticed = false
     private var probeJob: Job? = null
@@ -623,7 +628,7 @@ class WatchlistStore(
         countJobs.clear(); counting.clear()
         prefs.seerrSession = null
         session = null; found = null; seerrError = null
-        autoRequest = null; qualities.clear(); infoAt = null; autoAt = null
+        autoRequest = null; qualities.clear(); spaceAt.clear(); infoAt = null; autoAt = null
         media.clear(); seerrTitles.clear(); failed.clear(); readFailed.clear()
         probe()
     }
@@ -672,18 +677,35 @@ class WatchlistStore(
         readAutoRequest(if (force) 0 else AUTO_TTL_MS)
         if (infoAt?.let { now() - it < INFO_TTL_MS } == true) return
         infoAt = now()
-        for ((show, kind) in listOf(false to "radarr", true to "sonarr")) {
-            try {
-                val service = withSession { seerr.services(it, kind) }.let(::requestService) ?: continue
-                val detail = withSession { seerr.service(it, kind, service.id) }
-                val profile = detail.profiles.firstOrNull { it.id == service.activeProfileId }?.name ?: continue
-                qualities[show] = SeerrQuality(profile, detail.rootFolders.firstOrNull { it.path == service.activeDirectory }?.freeSpace)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                infoAt = null // asked again the next time
-                Log.w(TAG, "seerr $kind: ${safeError(e)}")
-            }
+        for (show in listOf(false, true)) if (!readQuality(show)) infoAt = null // asked again the next time
+    }
+
+    /** The default quality of movies or shows with its free space; false when Seerr did not answer: what is known stays. */
+    private suspend fun readQuality(show: Boolean): Boolean {
+        val kind = if (show) "sonarr" else "radarr"
+        return try {
+            val service = withSession { seerr.services(it, kind) }.let(::requestService) ?: return true
+            val detail = withSession { seerr.service(it, kind, service.id) }
+            val profile = detail.profiles.firstOrNull { it.id == service.activeProfileId }?.name ?: return true
+            qualities[show] = SeerrQuality(profile, detail.rootFolders.firstOrNull { it.path == service.activeDirectory }?.freeSpace)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "seerr $kind: ${safeError(e)}")
+            false
+        }
+    }
+
+    /** A page that shows the free space is in front: asks for it when [spaceAsks] says so. Cancelled when the page is not in front any more. */
+    suspend fun freshSpace(show: Boolean) {
+        if (session == null) return
+        val start = now()
+        for (wait in spaceAsks(start, spaceAt[show], freedAt)) {
+            delay(start + wait - now())
+            readQuality(show)
+            delay(spaceAgainMs)
+            if (readQuality(show)) spaceAt[show] = now()
         }
     }
 
@@ -1058,7 +1080,7 @@ class WatchlistStore(
         etag = null; lastRead = null; errors = 0; readAgain = false; matchAgain = false
         writing.clear(); looking.clear(); held.clear(); matchFailed = false; serverIdentity = null; serverGen++
         session = null; found = null; connecting = false; seerrError = null; autoRequest = null
-        qualities.clear(); infoAt = null; autoAt = null; flightAt = null; autoNoticed = false; matchedAt = null
+        qualities.clear(); spaceAt.clear(); freedAt = null; infoAt = null; autoAt = null; flightAt = null; autoNoticed = false; matchedAt = null
         media.clear(); seerrTitles.clear(); failed.clear(); readFailed.clear()
         countJobs.clear(); counting.clear(); pressedAt.clear(); sending.clear()
     }

@@ -15,6 +15,18 @@ import org.junit.Test
 import java.time.LocalDate
 
 class WatchlistRulesTest {
+    @Test fun whenThePageAsksForTheFreeSpace() {
+        val at = 1_000_000L
+        assertEquals("never read", listOf(0L), spaceAsks(at, null, null))
+        assertEquals("just read", emptyList<Long>(), spaceAsks(at, at - 29_999, null))
+        assertEquals("old", listOf(0L), spaceAsks(at, at - 30_000, null))
+        assertEquals("a film was deleted just now", listOf(0L, 60_000L), spaceAsks(at, at - 40_000, at))
+        assertEquals("read since, before the room was there", listOf(50_000L), spaceAsks(at, at - 5_000, at - 10_000))
+        assertEquals("the page comes back when the minute is over", listOf(0L), spaceAsks(at, at - 10_000, at - 65_000))
+        assertEquals("read after that minute", emptyList<Long>(), spaceAsks(at, at - 10_000, at - 71_000))
+        assertEquals("a long time ago", listOf(0L), spaceAsks(at, at - 600_000, at - 900_000))
+    }
+
     private fun item(key: String, title: String = key, type: String = "movie", year: Int? = null, guid: String? = null) =
         PlexItem(ratingKey = key, type = type, title = title, year = year, guid = guid)
 

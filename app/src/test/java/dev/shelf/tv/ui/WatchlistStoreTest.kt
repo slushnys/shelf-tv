@@ -6,6 +6,7 @@ import dev.shelf.tv.data.Prefs
 import dev.shelf.tv.data.WatchlistCache
 import dev.shelf.tv.plex.PlexClient
 import dev.shelf.tv.plex.PlexCloud
+import dev.shelf.tv.plex.PlexItem
 import dev.shelf.tv.plex.PlexServer
 import dev.shelf.tv.seerr.SeerrClient
 import dev.shelf.tv.seerr.SeerrSession
@@ -13,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -68,6 +70,7 @@ class WatchlistStoreTest {
     @Volatile private var autoMovies = false
     @Volatile private var movieReply = Reply(body = "{}")
     @Volatile private var services = Reply(body = "[]")
+    @Volatile private var spaceReply: () -> Reply = { Reply(404) }
     /** What Shelf deleted (film "a" is tmdb 97), and Seerr's answer to setting its row to "unknown". */
     @Volatile private var gone = listOf<DeletedFilm>()
     @Volatile private var unknownReply = Reply(body = """{"id":3,"tmdbId":97,"mediaType":"movie","status":1}""")
@@ -117,6 +120,7 @@ class WatchlistStoreTest {
             path.startsWith("/api/v1/media") -> Reply(body = """{"results":[]}""")
             path.startsWith("/api/v1/movie/") -> movieReply
             path.startsWith("/api/v1/user/") -> Reply(body = """{"watchlistSyncMovies":$autoMovies,"watchlistSyncTv":false}""")
+            path == "/api/v1/service/radarr/0" -> spaceReply()
             path.startsWith("/api/v1/service/") -> services
             else -> Reply(404)
         }
@@ -146,7 +150,7 @@ class WatchlistStoreTest {
             onScreen = { false },
             say = { said += it },
             now = { System.nanoTime() / 1_000_000 },
-            countdownMs = countdownMs,
+            countdownMs = countdownMs, spaceAgainMs = 50,
             deleted = { tmdb -> gone.filter { it.tmdb == tmdb } },
         )
         return World(store, scope)
@@ -443,6 +447,31 @@ class WatchlistStoreTest {
         assertTrue("taking off needs no warning", said.isEmpty())
         w.store.setListed(a, true)
         until("said") { said.any { it.startsWith("Seerr downloads every movie") } }
+    }
+
+    @Test fun theFreeSpaceIsAskedForTwiceAndAFailureKeepsIt() = test { w ->
+        services = Reply(body = """[{"id":0,"is4k":false,"isDefault":true,"activeProfileId":1,"activeDirectory":"/m"}]""")
+        // As Seerr does: the number it had, and the new one the next time.
+        val numbers = ArrayDeque(listOf(159L, 233L))
+        spaceReply = { Reply(body = """{"profiles":[{"id":1,"name":"HD"}],"rootFolders":[{"path":"/m","freeSpace":${numbers.removeFirst()}}]}""") }
+        w.store.freshSpace(show = false)
+        assertEquals(233L, w.store.quality(show = false)?.freeBytes)
+        fun asked() = fake.asked.count { it.path == "/api/v1/service/radarr/0" }
+        assertEquals(2, asked())
+        w.store.freshSpace(show = false)
+        assertEquals("fresh: not asked", 2, asked())
+        spaceReply = { Reply(500) }
+        w.store.libraryLost(PlexItem(ratingKey = "7", type = "movie"), 97, null, watched = false)
+        val waits = launch { w.store.freshSpace(show = false) }
+        delay(150)
+        assertEquals("not before the minute is over", 2, asked())
+        waits.cancel()
+        val other = world()
+        other.store.freshSpace(show = false)
+        assertEquals("asked twice, and not on and on", 4, asked())
+        assertNull(other.store.quality(show = false))
+        other.scope.cancel()
+        assertEquals("kept", 233L, w.store.quality(show = false)?.freeBytes)
     }
 
     @Test fun aRefusedRequestIsSaidInWords() = test { w ->
