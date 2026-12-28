@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -769,6 +770,8 @@ fun ContinueCard(
     onFocus: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    /** A mark at the top corner. */
+    badge: String? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val tilt = rememberTilt(focused)
@@ -805,6 +808,7 @@ fun ContinueCard(
                         Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = 12.dp),
                     )
                 }
+                if (badge != null) Badge(badge, Modifier.align(Alignment.TopEnd).padding(8.dp))
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -887,6 +891,13 @@ fun PosterCard(
             }
         }
     }
+}
+
+/** What a tile of [item] says while the film is being deleted. Only that film's tile is drawn again for it. */
+@Composable
+fun deletingBadge(vm: ShelfViewModel, item: PlexItem): String? {
+    val deleting by remember(vm, item.ratingKey) { derivedStateOf { vm.isDeleting(item) } }
+    return if (deleting) "Deleting" else null
 }
 
 private val Scrim70 = Color.Black.copy(alpha = 0.7f)

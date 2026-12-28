@@ -149,6 +149,26 @@ class FilmDeletionTest {
         while (!done()) { assertTrue(what, System.nanoTime() < end); delay(5) }
     }
 
+    @Test fun itIsUnderWayFromTheYesToTheEnd() = test {
+        val plan = plan()
+        assertFalse("asked about, not answered", deletion.isDeleting(server, film))
+        var then = false
+        onDelete = { then = deletion.isDeleting(server, film) }
+        assertTrue(deletion.delete(plan) is DeleteDone.Done)
+        assertTrue("while Seerr is asked", then)
+        assertFalse(deletion.isDeleting(server, film))
+        assertEquals(1, deletesAsked().size)
+    }
+
+    @Test fun aRefusedOrOpenDeleteIsNotUnderWay() = test {
+        deletes = false; deleteAnswer = 403
+        assertTrue(deletion.delete(plan()) is DeleteDone.No)
+        assertFalse(deletion.isDeleting(server, film))
+        deleteAnswer = 500
+        assertTrue(deletion.delete(plan()) is DeleteDone.Open)
+        assertFalse("nobody knows", deletion.isDeleting(server, film))
+    }
+
     @Test fun askingChangesNothing() = test {
         viewCount = 1
         val asked = deletion.ask(server, film) as DeleteAsked.Question

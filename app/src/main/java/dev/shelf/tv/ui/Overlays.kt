@@ -91,7 +91,7 @@ fun NoticeHost(vm: ShelfViewModel) {
                 notice?.text.orEmpty(),
                 color = Tok.Text,
                 fontSize = 16.sp,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 820.dp).clip(RoundedCornerShape(50)).background(Color(0xF02C2C2E))
                     .padding(horizontal = 24.dp, vertical = 12.dp),

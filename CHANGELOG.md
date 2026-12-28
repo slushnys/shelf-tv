@@ -11,18 +11,21 @@ Verification levels used below:
 ## [Unreleased]
 
 ### Changed
+- **Delete asks one question and shows nothing else that has to be closed.** Its answers are Cancel, which has the focus, and Delete. Delete closes the card at once: a line on the film's page says that the film is being deleted, then the page becomes the one with Download. From the hold-OK menu the film's tile says "Deleting" until it goes. When the film could not be deleted, or that is not known yet, the reason is a line on its page until the page is left, and a notice anywhere else. All checks are as before.
 - The line on a title's page that said "159 GB free" says what is meant: "The server's drive it goes to has 159 GB free."
 
 ### Fixed
 - A film that Plex had dropped by itself before Seerr's answer came made Shelf ask the server for it again and read Home anew twice for nothing. "No such title" is an answer now, on every title's page.
+- The buttons stay where they are when a deleted film's page becomes the page with Download, unless that page has more to say (a film without a description in the library).
 
 ### Open items
 - **1.11.0, to check on the TV** (`adb logcat -s Shelf`, `-s ShelfPlayer`; walked on the emulator against pretend servers only):
-  - the first real Delete, with a film that can go: `film delete: confirmed, watched=...`, the film gone from Plex and Jellyfin some minutes later, and still "Watched" on its page. The shapes of Plex's `checkFiles=1` and of the account's `userState` are taken from other clients, not seen from a real server.
+  - after a real Delete (the first one, on 2026-12-28, went through): the film gone from Jellyfin some minutes later, and still "Watched" on its page. The shapes of Plex's `checkFiles=1` and of the account's `userState` are taken from other clients, not seen from a real server.
   - `watched online: ...`: counts only. It tells whether the marks came with the list (`includeUserState`) or had to be asked for one by one (at most once a day for each title).
   - Search left scrolled down, HOME, Find a Movie: something has the focus and every key works.
   - the server switched off during a film, Back, the TV restarted, the server on again: `reports owed from the last run: 1`, `report sent late key=...`, and the film's place is right.
 - **Delete, known limits:**
+  - One notice at a time: when two films end within seconds of each other, the later notice takes the place of the earlier one.
   - With Seerr's Auto-Request on, a deleted film that is still on the Watchlist is requested again by Seerr.
   - With Plex and Jellyfin on the same files, the other server's grids can show the film until that server notices.
   - Two editions of one film in Plex share an id: both are away for the 3 minutes, then the one that is left comes back.

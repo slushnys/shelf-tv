@@ -18,6 +18,7 @@ import dev.shelf.tv.server.FilmFiles
 import dev.shelf.tv.server.MediaClient
 import dev.shelf.tv.server.isJellyfin
 import dev.shelf.tv.server.safeError
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -140,7 +141,10 @@ class FilmDeletion(
         null -> filmTmdb(item)?.let { tmdb -> openLineOf(tmdb, item) }
     }
     /** By [keyOf]; true: Seerr gave no clear answer. */
-    private val deleting = HashMap<String, Boolean>()
+    private val deleting = mutableStateMapOf<String, Boolean>()
+
+    /** [item] is on its way out: its page and its tiles say so. */
+    fun isDeleting(s: PlexServer, item: PlexItem): Boolean = deleting[keyOf(s, item)] == false
 
     /** Another copy of [item], film [tmdb], may have been deleted. */
     private fun openLineOf(tmdb: Int, item: PlexItem): String? = opens.all.firstOrNull { it.tmdb == tmdb }?.let { openLine(item, waited = left(it) == 0L) }

@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import kotlinx.coroutines.delay
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -276,6 +277,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
                         }
                     }
                 }
+                if (deletable) DeleteLine(vm, it, rise(3))
             }
             }
         }
@@ -376,6 +378,15 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     }
 }
 
+/** What is said of a delete, in room of its own below the buttons: nothing moves when it comes and goes. */
+@Composable
+private fun DeleteLine(vm: ShelfViewModel, film: PlexItem, modifier: Modifier) {
+    Spacer(Modifier.height(14.dp))
+    Box(modifier.width(720.dp).height(66.dp)) {
+        Text(vm.deleteLine(film), color = Tok.Text2, fontSize = 15.sp, lineHeight = 21.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /** In place of a season's episodes. Only an answer says there are none: a server that did not give one is asked again. */
 internal fun emptySeasonLine(missed: Boolean, server: String): String =
     if (missed) "$server did not answer. Shelf keeps trying." else "This season has no episodes."
@@ -423,7 +434,7 @@ internal fun TitleHeader(
     actions: @Composable () -> Unit,
 ) {
     Column(Modifier.padding(start = Tok.Edge, top = TOP_BAR_HEIGHT + HERO_TOP, end = Tok.Edge).width(width)) {
-        Column(Modifier.width(640.dp)) {
+        Column(Modifier.width(640.dp).keepsRoom(vm, item.ratingKey)) {
             Box(Modifier.graphicsLayer { fadeWithoutBuffer(if (titleGone()) 0f else 1f) }) {
                 TitleArt(item.title, vm.logo(item), 44.sp, logoHeight = HERO_LOGO_HEIGHT)
             }
@@ -453,6 +464,14 @@ internal fun TitleHeader(
         }
         actions()
     }
+}
+
+/** The height of a library title's header is told, and the page that takes its place is given it at least ([ShelfViewModel.headerRoom]). */
+private fun Modifier.keepsRoom(vm: ShelfViewModel, key: String) = layout { content, limits ->
+    val least = if (isCatalogKey(key)) vm.headerRoom[key] ?: 0 else 0
+    val placed = content.measure(limits.copy(minHeight = least.coerceIn(limits.minHeight, limits.maxHeight)))
+    if (!isCatalogKey(key)) vm.headerRoom[key] = placed.height
+    layout(placed.width, placed.height) { placed.place(0, 0) }
 }
 
 /**

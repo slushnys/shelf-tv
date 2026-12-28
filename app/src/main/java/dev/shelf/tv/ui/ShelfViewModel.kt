@@ -200,6 +200,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens [s]; the one already on top is not opened again (a double OK before it took the focus: Back would need two presses). */
     fun push(s: Screen) {
         if (screen == s) return
+        headerRoom.clear()
         stack.add(s)
         enterNew(s)
     }
@@ -242,6 +243,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Remembers the last focused tile per screen so Back lands where you left. */
     val focus = FocusMemory()
+
+    /**
+     * The height of what stands over a title page's buttons, by its key, until another screen opens. The page that takes a
+     * deleted film's place often says less there, and its buttons stay where they were all the same ([filmGone]).
+     */
+    val headerRoom = HashMap<String, Int>()
 
     /** Bumped after a refresh that changed the content, so open screens can reload their data. */
     var dataVersion by mutableStateOf(0); private set
@@ -2176,16 +2183,36 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** True while the card opened by [openChoices] as number [seq] is still the one on screen. */
     private fun stillAsked(item: PlexItem, seq: Int) = menuFor === item && menuSeq == seq
 
-    /** A card that only says something. The press that closes it is the only one there is. */
-    private fun tell(item: PlexItem, text: String) = openChoices(item, listOf(MenuAction("OK") { menuFor = null }), text)
+    /** The film whose page is on screen, and what came of its delete: there until the next press on Delete, or until the page is left. */
+    private var deleteSaid by mutableStateOf<Pair<Screen, String>?>(null)
+
+    /** [text] about the delete of [item]: on its page while that is on screen, anywhere else in a notice. Never a card. */
+    private fun tellDelete(s: PlexServer, item: PlexItem, text: String) {
+        val page = Screen.Detail(item.ratingKey)
+        if (screen == page && server?.id == s.id) deleteSaid = page to text else say(text)
+    }
+
+    fun isDeleting(item: PlexItem): Boolean = server?.let { deletion.isDeleting(it, item) } == true
+
+    /** The line about its delete on the page of [item]. */
+    fun deleteLine(item: PlexItem): String =
+        if (isDeleting(item)) deletingLine(item) else deleteSaid?.takeIf { it.first == Screen.Detail(item.ratingKey) }?.second.orEmpty()
+
+    /** A card that closes by itself: an OK meant for it must not press what has the focus then. */
+    private fun closeMenuUnasked() {
+        menuFor = null
+        menuRunAt = android.os.SystemClock.uptimeMillis()
+    }
 
     /**
      * Delete was pressed on [item], in its menu or on its page. It never deletes: it opens a card, or turns the open menu into
      * one, that asks Seerr about the film and then puts the question. Every step's first answer changes nothing.
      */
     fun askDelete(item: PlexItem) {
+        val s = server ?: return
         if (!mayDelete(item)) return
-        server?.let { deletion.busyLine(it, item) }?.let { menuFor = null; say(it); return }
+        deleteSaid = null
+        deletion.busyLine(s, item)?.let { menuFor = null; tellDelete(s, item, it); return }
         val cancel = MenuAction("Cancel") { menuFor = null }
         when (watchlist.link) {
             SeerrLink.CONNECTED -> askSeerr(item)
@@ -2199,12 +2226,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun connectToDelete(item: PlexItem, base: String) {
+        val s = server ?: return
         openChoices(item, listOf(MenuAction("Cancel") { menuFor = null }), "Signing in to Seerr")
         val seq = menuSeq
         viewModelScope.launch {
             val ok = watchlist.connect(base)
             if (!stillAsked(item, seq)) return@launch
-            if (ok) askSeerr(item) else tell(item, watchlist.seerrError ?: "Seerr did not answer. Check that it is on.")
+            if (ok) return@launch askSeerr(item)
+            closeMenuUnasked()
+            tellDelete(s, item, watchlist.seerrError ?: "Seerr did not answer. Check that it is on.")
         }
     }
 
@@ -2216,43 +2246,31 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             val answer = deletion.ask(s, item)
             if (!stillAsked(item, seq)) return@launch // closed meanwhile: that was a no
             when (answer) {
-                is DeleteAsked.No -> tell(item, answer.why)
+                is DeleteAsked.No -> { closeMenuUnasked(); tellDelete(s, item, answer.why) }
                 is DeleteAsked.Question -> openChoices(
-                    item, listOf(MenuAction("Keep the Film") { menuFor = null }, MenuAction("Delete the Film") { delete(item, answer.plan) }), answer.text,
+                    item, listOf(MenuAction("Cancel") { menuFor = null }, MenuAction("Delete") { menuFor = null; delete(answer.plan) }), answer.text,
                 )
             }
         }
     }
 
     /** The question was answered. It goes on whatever the person does meanwhile, and says how it ended. */
-    private fun delete(item: PlexItem, plan: DeletePlan) {
-        openChoices(item, listOf(MenuAction("Close") { menuFor = null }), "Deleting ${filmName(plan.film)}")
-        val seq = menuSeq
+    private fun delete(plan: DeletePlan) {
         viewModelScope.launch {
             val done = deletion.delete(plan)
-            val watching = stillAsked(item, seq)
-            when (done) {
-                is DeleteDone.Done -> {
-                    if (watching) menuFor = null
-                    deleteSettled(plan, done)
-                }
-                is DeleteDone.Open -> if (watching) tell(item, done.why) else say(done.why)
-                is DeleteDone.No -> {
-                    if (watching) tell(item, done.why) else say(done.why)
-                    refresh(force = true)
-                }
-            }
+            if (done is DeleteDone.Open) tellDelete(plan.server, plan.film, done.why) else deleteSettled(plan, done)
+            if (done is DeleteDone.No) refresh(force = true)
         }
     }
 
-    /** How a delete ended, at once or minutes later: nobody may be at its card any more. */
+    /** How a delete ended, at once or minutes later: nobody may be at its page any more. */
     private fun deleteSettled(plan: DeletePlan, done: DeleteDone) {
         when (done) {
             is DeleteDone.Done -> {
                 if (server?.id == plan.server.id) filmGone(plan.film, done.guid)
                 say(deletedLine(plan.film))
             }
-            is DeleteDone.No -> say(done.why)
+            is DeleteDone.No -> tellDelete(plan.server, plan.film, done.why)
             is DeleteDone.Open -> {}
         }
     }
@@ -2264,6 +2282,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     private fun filmGone(film: PlexItem, guid: String?) {
         val s = server ?: return
         val key = film.ratingKey
+        if (menuFor?.ratingKey == key) closeMenuUnasked()
         val home = withoutDeleted(s, HomeContent(continueWatching, recent, sections))
         continueWatching = home.upNext
         recent = home.recent
@@ -2285,6 +2304,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             thumb = film.thumb, art = film.art, summary = film.summary, tagline = film.tagline, contentRating = film.contentRating, duration = film.duration,
             genres = film.genres, roles = film.roles, directors = film.directors, images = film.images, ratings = film.ratings,
         )?.also(watchlist::seed)
+        if (page != null) headerRoom[key]?.let { headerRoom[page.ratingKey] = it }
         closePage(Screen.Detail(key), page?.let { Screen.Detail(it.ratingKey) })
         dataVersion++
         refresh(force = true)
@@ -2518,6 +2538,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // What a film's page said of its delete goes when the page is left.
+        viewModelScope.launch { snapshotFlow { screen }.collect { if (deleteSaid?.first != it) deleteSaid = null } }
         // A deleted film whose file is there after all: looked for at the start, and whenever the server is back.
         viewModelScope.launch {
             snapshotFlow { (plexState as? PlexState.Ready)?.server to serverBack }.collect { (s, _) -> s?.let(deletion::lookAt) }

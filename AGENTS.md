@@ -96,7 +96,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - The film is its TMDB number from the library's own item, and Seerr's row must be a movie with that number and a Radarr entry (`deleteTarget`). Never the title, never a number from a search. When the row names its title in the library (`ratingKey`, `jellyfinMediaId`), that has to be the one on screen.
 - A row number means something at one Seerr and account only (`DeletePlan.at`): every call about it goes through `at`, which looks at the session it is given, a new sign-in's too, before anything is sent.
 - Only a library of the user's own (`PlexServer.owned`): the Plex account owns it, or the Jellyfin user is an administrator there. Not known is no.
-- Nothing is sent without the question that names the film. Its first and focused answer keeps the film. What was true before the question is read again after it, and what the question said of the marks (`watchedWords`) must still hold.
+- Nothing is sent without the question that names the film: one card, with Cancel first and focused, then Delete. What was true before the question is read again after it, and what the question said of the marks (`watchedWords`) must still hold.
+- After the yes there is no card any more, and nothing stops it: not leaving the page, HOME or standby. The film's page and tiles say that it is under way (`isDeleting`). Every end, and every "no" before the question, is told by `tellDelete`: in the line of the film's page, which has room of its own, until the next press on Delete or until the page is left; anywhere else in a notice.
 - First the record, then the delete: a watched film goes only after the Plex account confirmed "watched" (`markSeenOnline`). A film that is not watched is never marked.
 - "Deleted" is said only after Seerr's 204, or when Seerr's row or the library says the file is gone. A row that said "deleted" before proves nothing (Seerr keeps that status while Radarr fetches the film again).
 - After no answer or a 5xx (`mayBeTaken`) a file that is still there proves nothing either: Radarr may be at it. The film stays on screen, Shelf says that it does not know yet, and `settle` finds out after `DELETE_GRACE_MS`.
@@ -105,7 +106,8 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 - Everything the app reads from a library goes through `clientFor`, so a deleted film is hidden in one place (`HidingClient`). Do not use the raw clients for lists. Paging counts what the server sent (`LibraryPage.rows`), not what is left of it.
 - A film that exists must never stay hidden: after `DELETE_GRACE_MS` its file is asked for until the server answers (`look`), for every record at the start and when a server is back (`lookAt`), and a film that has one is shown again. What comes too early is postponed, never skipped. A copy with another key does not bring the deleted title back (`DeletedFilm.only`).
 - Texts on screen are true for every set-up: Radarr deletes the film's file. Nothing about torrents or free space.
-- A menu entry that changes the card in place is followed by the same card under a new `menuSeq`: a press that still reaches an old entry counts for nothing (`ContextMenu`). Without that a double OK on Delete closed the question or played the film.
+- A menu entry that changes the card in place is followed by the same card under a new `menuSeq`: a press that still reaches an old entry counts for nothing (`ContextMenu`). Without that a double OK on Delete closed the question or played the film. A card that closes by itself (a "no", or its film has gone) drops the OK meant for it (`closeMenuUnasked`).
+- A title's page that the server answers with "no such title" (404) is not asked for again: Radarr tells Plex of a deleted film before Seerr has answered Shelf.
 - The account's marks (`loadSeen`) are asked for once a day for each title, a few at a time, never for each tile.
 
 ## Rules of the YouTube trailer

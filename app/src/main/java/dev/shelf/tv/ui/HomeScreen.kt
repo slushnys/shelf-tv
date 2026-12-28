@@ -618,6 +618,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop, onMoveEnded: () -> Unit) {
                             onFocus = { vm.onHomeTile("cw" + item.ratingKey, item) },
                             onClick = { vm.open(item) },
                             onLongClick = { vm.openMenu(item, okPlays = !item.isShow && !item.isSeason) },
+                            badge = deletingBadge(vm, item),
                         )
                     }
                 }
@@ -666,6 +667,7 @@ fun HomeTab(vm: ShelfViewModel, back: BackToTop, onMoveEnded: () -> Unit) {
                             onFocus = { vm.onHomeTile("r" + shelf.section.key + item.ratingKey, item) },
                             onClick = { vm.details(item) },
                             onLongClick = { vm.openMenu(item, okPlays = false) },
+                            badge = deletingBadge(vm, item),
                         )
                     }
                 }
@@ -939,6 +941,7 @@ fun LibraryTab(vm: ShelfViewModel, type: String, back: BackToTop) {
                     onFocus = { lastTile[0] = "g" + item.ratingKey; vm.spotlight = item },
                     onClick = { vm.details(item) },
                     onLongClick = { vm.openMenu(item, okPlays = false) },
+                    badge = deletingBadge(vm, item),
                 )
             }
         }

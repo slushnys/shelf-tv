@@ -479,7 +479,7 @@ fun SearchScreen(vm: ShelfViewModel, onStoppedByBack: () -> Unit = {}) {
                         onFocus = { vm.spotlight = item },
                         onClick = { if (item.isEpisode) vm.play(item) else vm.details(item) },
                         onLongClick = { vm.openMenu(item, okPlays = item.isEpisode) },
-                        badge = if (item.isCatalog) resultBadge(vm.watchlist, item) else null,
+                        badge = if (item.isCatalog) resultBadge(vm.watchlist, item) else deletingBadge(vm, item),
                         watched = item.watched || vm.watchlist.watchedOnline(item),
                     )
                     Spacer(Modifier.height(10.dp))
