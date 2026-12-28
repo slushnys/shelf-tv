@@ -117,7 +117,7 @@ class FilmDeletionTest {
             onScreen = { false }, say = {}, now = { System.nanoTime() / 1_000_000 }, deleted = films::has,
         )
         val deletion: FilmDeletion = FilmDeletion(
-            scope, prefs, plex, SeerrClient(), store, films, client = { plex }, owed = { false },
+            scope, prefs, plex, SeerrClient(), store, films, client = { plex }, owed = { _, _ -> false },
             onBack = { _, i, told -> back += i.ratingKey to told }, onSettled = { _, d -> settled += d },
             stepMs = 10, graceMs = graceMs, retryMs = 20, gapMs = gapMs,
         )

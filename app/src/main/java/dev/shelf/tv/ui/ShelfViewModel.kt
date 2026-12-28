@@ -137,8 +137,13 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The films Shelf had deleted, until the library has noticed. */
     val deletedFilms = DeletedFilms(prefs)
-    private val shownPlex = HidingClient(plex, ::hides)
-    private val shownJellyfin = HidingClient(jellyfin, ::hides)
+    /** What the server was told of playback, and what it is still owed (see [PlaybackReports]). */
+    private val reports = PlaybackReports(
+        viewModelScope, dev.shelf.tv.data.ListFile(app.filesDir, "reports.json", PlaybackReport.serializer()),
+        account = { prefs.plexToken }, jellyfinUser = { prefs.jellyfin?.userId },
+    )
+    private val shownPlex = OwedClient(HidingClient(plex, ::hides), reports)
+    private val shownJellyfin = OwedClient(HidingClient(jellyfin, ::hides), reports)
 
     /** Called for every title a server lists (also off the main thread). */
     private fun hides(s: PlexServer, item: PlexItem): Boolean {
@@ -147,7 +152,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    /** The client of [s]'s kind: every library, art and playback call goes through it (see MediaClient). It leaves out deleted films. */
+    /**
+     * The client of [s]'s kind: every library, art and playback call goes through it (see MediaClient). It leaves out deleted
+     * films, and knows of every title where it was left.
+     */
     fun clientFor(s: PlexServer): MediaClient = if (s.isJellyfin) shownJellyfin else shownPlex
 
     val apps = AppsRepo(app)
@@ -176,7 +184,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     private val deletion = FilmDeletion(
         viewModelScope, prefs, plex, seerr, watchlist, deletedFilms,
         client = { if (it.isJellyfin) jellyfin else plex },
-        owed = { reports.owedFor(it) != null },
+        owed = { s, key -> reports.ready(); reports.owedFor(s, key) != null },
         onBack = ::filmIsBack,
         onSettled = ::deleteSettled,
     )
@@ -281,7 +289,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The server took the final report of [ratingKey]: what it says of Up Next from now on is right. */
     private fun told(ratingKey: String) {
-        if (untold?.item?.ratingKey == ratingKey && reports.owedFor(ratingKey) == null) untold = null
+        if (untold?.item?.ratingKey == ratingKey && server?.let { reports.owedFor(it, ratingKey) } == null) untold = null
     }
 
     /** The show the player played last. Its tile in Up Next is followed from episode to episode, until the person marks something themselves. */
@@ -357,7 +365,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = server ?: return null
         val hit = playableCache.remove(ratingKey)
         val item = (if (hit != null && hit.fresh()) hit.result.await() else null) ?: clientFor(s).playable(s, ratingKey)
-        return item?.let { i -> withOwed(i, reports.owedFor(ratingKey)) } // a position the server has yet to be told counts too
+        return item?.let { i -> withOwed(i, reports.owedFor(s, ratingKey)) } // a position the server has yet to be told counts too
     }
 
     // ---------------- playback engine and preload ----------------
@@ -618,6 +626,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                     if (listed) launch { watchlist.restore(withContext(Dispatchers.IO) { watchlistCache.load() }) }
                     if (home) {
                         val (snap, savedAt) = withContext(Dispatchers.IO) { val at = file.savedAt(); file.load() to at }
+                        reports.ready() // where a title was left without the server knowing is newer than the saved Home
                         if (snap != null) applySnapshot(snap, savedAt)
                     }
                 }
@@ -633,7 +642,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         if (plexState is PlexState.Ready || !signedIn() || s.kind != prefs.activeBackend) return
         if (isStandIn(s, prefs.serverId)) return // written by an older Shelf: not the user's server
         savedSnapshot = snap
-        val home = withoutDeleted(s, HomeContent(snap.continueWatching, snap.recent.map { LibraryShelf(it.section, it.items) }))
+        val home = asLeft(s, withoutDeleted(s, HomeContent(snap.continueWatching, snap.recent.map { LibraryShelf(it.section, it.items) })))
         continueWatching = home.upNext
         recent = home.recent
         sections = snap.sections
@@ -671,7 +680,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         prefs.backend = ServerKind.PLEX
         cancelRetry(); connectJob?.cancel()
         if (prefs.plexToken != token) { prefs.plexToken = token; watchlist.reset() } // another account: its list, not the last one's
-        forgetServer() // every debug server has the same id
+        reports.forget(jellyfin = false); forgetServer() // every debug server has the same id
         servers = listOf(PlexServer("debug", "Debug Server", url.trimEnd('/'), token, owned = true))
         if (screen == Screen.Login) back()
         selectServer(servers.first())
@@ -1167,6 +1176,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                         prefs.plexToken = token
                         prefs.plexSkipped = false
                         watchlist.reset()
+                        reports.forget(jellyfin = false) // it may be another account
                         relink = null
                         if (screen == Screen.Login) back()
                         connect()
@@ -1224,7 +1234,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     /** What every sign-out ends with, the user's own and one the server or plex.tv forced (its sign-in is already gone from Prefs). */
     private fun signedOut() {
         cache.clear()
-        deletedFilms.forget(jellyfin = prefs.activeBackend == ServerKind.JELLYFIN)
+        val jf = prefs.activeBackend == ServerKind.JELLYFIN
+        deletedFilms.forget(jf); reports.forget(jf)
         forgetServer()
         forgetSignIn()
         servers = emptyList()
@@ -1246,7 +1257,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         savedSnapshot = null
         continueWatching = emptyList(); recent = emptyList(); sections = emptyList()
         libraryCache.clear(); libraryLoads.clear()
-        playableCache.clear(); reports.clear()
+        playableCache.clear()
         logos.clear(); imdbScores.clear(); episodeScores.clear(); logoRequests.clear(); metaQueue.clear()
         forgetLibraryTrailers()
         lastSearch = null
@@ -1469,14 +1480,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         push(Screen.Player(item.ratingKey, fromStart))
     }
 
-    /** What the server was told of playback, and what it is still owed (see [PlaybackReports]). */
-    private val reports = PlaybackReports()
     private var owedJob: Job? = null
 
     /** Tells the server where [item] stands while the player shows it: [state] "playing" or "paused". */
     fun report(item: PlexItem, state: String, atMs: Long, durationMs: Long, stream: String?) {
         val s = server ?: return
-        val r = reports.next(item, state, atMs, durationMs, stream)
+        val r = reports.next(s, item, state, atMs, durationMs, stream)
         // Not said to be missing while it plays: the next report comes in seconds.
         viewModelScope.launch { if (!reports.send(clientFor(s), s, r) && sendsLate(r)) loadFailed() }
     }
@@ -1486,7 +1495,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val s = server ?: return
         watchedShow = showOf(item)
         playableCache.remove(item.ratingKey) // its viewOffset is about to change; the next episode's prefetch stays good
-        val r = reports.next(item, "stopped", atMs, durationMs)
+        val r = reports.next(s, item, "stopped", atMs, durationMs)
         viewModelScope.launch {
             if (!reports.send(clientFor(s), s, r)) loadFailed()
             playableCache.remove(item.ratingKey) // one fetched again meanwhile (the player's Previous) may still have the old one
@@ -1498,19 +1507,24 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The server answers: the reports it missed, then Home as they leave it. Not in the background: the wake asks again. */
     private fun sendOwedReports() {
-        if (owedJob?.isActive == true || reports.due().isEmpty()) return
+        val to = server ?: return
+        if (owedJob?.isActive == true || reports.due(to).isEmpty()) return
         if (!foreground) { loadMissed = true; return }
         owedJob = viewModelScope.launch {
-            val sent = ArrayList<String>()
-            for (r in reports.due()) {
-                val s = server ?: return@launch
-                if (reports.owedFor(r.item.ratingKey) != r) continue // a newer one came meanwhile
-                if (!reports.send(clientFor(s), s, r)) { loadFailed(); break }
-                Log.i("ShelfPlayer", "report sent late key=${r.item.ratingKey} state=${r.state} at=${r.atMs}ms")
+            val ended = ArrayList<String>()
+            for (r in reports.due(to)) {
+                if (server?.id != to.id) break
+                val end = reports.sendLate(clientFor(to), to, r)
+                if (end == Late.NOT_THIS) continue // a newer one came meanwhile
+                if (end == Late.REFUSED_NOW || end == Late.AWAY) loadFailed()
+                if (end == Late.AWAY) break
+                if (end == Late.REFUSED_NOW) continue // trouble with this title keeps no other from being told
+                val how = if (end == Late.SENT) "sent late" else "dropped, watched elsewhere since"
+                Log.i("ShelfPlayer", "report $how key=${r.item.ratingKey} state=${r.state} at=${r.atMs}ms")
                 playableCache.remove(r.item.ratingKey)
-                sent += r.item.ratingKey
+                ended += r.item.ratingKey
             }
-            if (sent.isNotEmpty()) { delay(600); sent.forEach(::told); refresh(force = true) }
+            if (ended.isNotEmpty()) { delay(600); ended.forEach(::told); refresh(force = true) }
         }
     }
 
@@ -2144,6 +2158,16 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         return home.copy(upNext = home.upNext.left(), recent = home.recent.mapNotNull { r -> r.items.left().takeIf { it.isNotEmpty() }?.let { LibraryShelf(r.section, it) } })
     }
 
+    /** [home] with every title where it was left, also where [s] does not know it yet. */
+    private fun asLeft(s: PlexServer, home: HomeContent): HomeContent {
+        val owed = reports.owedTo(s).takeIf { it.isNotEmpty() } ?: return home
+        val of = owed.associateBy { it.item.ratingKey }
+        return home.copy(
+            upNext = upNextOwed(home.upNext, owed, manyOfAShow = s.isJellyfin),
+            recent = home.recent.map { r -> LibraryShelf(r.section, r.items.map { withOwed(it, of[it.ratingKey]) }) },
+        )
+    }
+
     fun mayDelete(item: PlexItem): Boolean = mayDelete(item, server, prefs.serverId, watchlist.signedIn)
 
     /** True while the card opened by [openChoices] as number [seq] is still the one on screen. */
@@ -2317,6 +2341,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 runCatching { block() }
                     .onSuccess {
+                        reports.drop(s, item) // newer than where it was left
                         // Open pages and grids reload on dataVersion, but the refresh below only bumps it when Home's own rows changed:
                         // a title outside them (an old movie, an episode on its show's page) would keep its old mark.
                         playableCache.clear()

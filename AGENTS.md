@@ -44,7 +44,7 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/DetailScreen.kt` | title page |
 | `ui/PlayerScreen.kt` | player UI and logic |
 | `ui/PlayerRules.kt` | the player's decisions as pure functions (where a skip may land, what credits offer, the countdown, the end of the file, hold-to-seek, `finished`, error texts (what happened and what to do, never a code or an exception's name: `playbackFailureText`, `loadFailureText`, `connectFailureText`; Seerr's is `seerrFailure` in WatchlistRules), and `requestFailure`: the one place that tells a server that did not answer from one that refused); unit tested |
-| `ui/PlaybackReports.kt` | playback reports to the server: the newest of each title it did not answer to is kept and sent when it answers again; tested against a pretend server |
+| `ui/PlaybackReports.kt` | playback reports to the server: the newest of each title it did not answer to is kept (`reports.json`, also over a restart) and sent when it answers again, and `OwedClient` puts it on top of every answer until then; tested against a pretend server |
 | `ui/DirectStream.kt` | pure helpers of the direct stream (embedded subtitle choice, which subtitle stream a player track is, stream offsets, decision key, multichannel-PCM test); unit tested |
 | `ui/PlayEngine.kt` | builds every player and preloads the stream a title page's Play would start (one `DefaultPreloadManager` shared with the player); direct-play MediaItem and track-choice helpers; the data source factories |
 | `ui/Components.kt` | Backdrop, TrailerVideo, cards, AppTile, TopBar, Clock |
@@ -54,12 +54,12 @@ Shelf is an Android TV home-screen launcher written in Kotlin with Jetpack Compo
 | `ui/Motion.kt` | sheen effect, `fadeWithoutBuffer`, `FadeVisibility`, list-item fade-in (`rememberAddedKeys`, `fadeInIfAdded`) |
 | `seerr/` | SeerrClient (Seerr's API, sign-in with the Plex account) and its models |
 | `plex/` | PlexClient (API, URLs), models, `PlexCatalog` (titles known to Plex online, keys prefixed `pd:`; image resizer), `ParallelHttpDataSource` (multi-connection direct play), BIF scrub thumbnails |
-| `server/` | `MediaClient` (what the app asks of either server; PlexClient and JellyfinClient implement it), `HidingClient` (either client without the films just deleted: what `clientFor` returns), LAN discovery, `CrossServer` (a Jellyfin title's copy on Plex) |
+| `server/` | `MediaClient` (what the app asks of either server; PlexClient and JellyfinClient implement it), `HidingClient` (either client without the films just deleted; `clientFor` returns it inside `OwedClient`, see `ui/PlaybackReports.kt`), LAN discovery, `CrossServer` (a Jellyfin title's copy on Plex) |
 | `jellyfin/` | JellyfinClient (API, URLs, direct stream, trickplay) and the mapping of its items into the app's models (every id prefixed `jf:`) |
 | `net/Http.kt` | the single shared OkHttpClient. Derive variants with `newBuilder()`. |
 | `ShelfApp.kt` | Application: Coil ImageLoader and the package watcher |
 | `apps/` | `AppsRepo` (installed apps and HDMI inputs, the pinned ones first), `AppPins` (the pin order as pure functions: a pin that cannot be resolved now keeps its place) |
-| `data/` | Prefs, `HomeCache` (the `home.json` snapshot of Home; Jellyfin's is `home-jellyfin.json`), `WatchlistCache` (`watchlist.json`), and `DebugProps` (the adb test hooks) |
+| `data/` | Prefs, `HomeCache` (the `home.json` snapshot of Home; Jellyfin's is `home-jellyfin.json`), `WatchlistCache` (`watchlist.json`), `ListFile` (a short list in a file of its own), and `DebugProps` (the adb test hooks) |
 
 ## Target device (verified over adb)
 - Sony BRAVIA XR A80J (Google TV), Android 12. It reports the model "BRAVIA 4K VH2". It is the only TV Shelf is tested on.

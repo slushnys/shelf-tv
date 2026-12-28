@@ -94,7 +94,7 @@ class FilmDeletion(
     private val films: DeletedFilms,
     private val client: (PlexServer) -> MediaClient,
     /** Where playback of a title was left is still to be told to the server. */
-    private val owed: (String) -> Boolean,
+    private val owed: suspend (PlexServer, String) -> Boolean,
     /** A film taken for deleted is there: it is shown again. [told]: say so. */
     private val onBack: (PlexServer, PlexItem, told: Boolean) -> Unit,
     /** What became of a delete that was [DeleteDone.Open]: done, or not. */
@@ -133,7 +133,7 @@ class FilmDeletion(
         if (!files.listed) return DeleteAsked.No(notInLibraryLine(film))
         if (!files.there) return DeleteAsked.No(noFileLine(film, name(s)))
         if (!film.isMovie || film.ratingKey != item.ratingKey) return DeleteAsked.No(otherFilmLine(item))
-        if (owed(film.ratingKey)) return DeleteAsked.No(placeOwedLine(film, name(s)))
+        if (owed(s, film.ratingKey)) return DeleteAsked.No(placeOwedLine(film, name(s)))
         val tmdb = filmTmdb(film) ?: return DeleteAsked.No(noTmdbLine(film))
         val at: SeerrPlace
         val info: SeerrMediaInfo?
