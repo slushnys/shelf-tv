@@ -275,7 +275,7 @@ fun statusLine(
     DownloadState.CanAsk -> when {
         autoRequest != null && !onList -> autoRequest
         link == SeerrLink.FOUND -> "Downloads go through Seerr at $host. The first one signs in there with your Plex account."
-        quality != null -> "Quality: ${quality.profile}." + (quality.freeBytes?.let { " The server's drive it goes to has ${freeSpace(it)} free." } ?: "")
+        quality != null -> "Quality: ${quality.profile}." + (quality.freeBytes?.let { " ${freeSpace(it)} free on the server." } ?: "")
         else -> ""
     }
     is DownloadState.Counting -> "Downloading starts in ${counted(state.secondsLeft, "second")}."

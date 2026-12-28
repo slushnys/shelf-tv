@@ -79,7 +79,8 @@ fun NoticeHost(vm: ShelfViewModel) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(notice?.id) {
         if (notice == null) return@LaunchedEffect
-        snapshotFlow { vm.youtubeOnScreen }.first { !it } // not over YouTube's player: said when it has gone
+        // Not over YouTube's player, and not in standby or behind another app: said when somebody can read it.
+        snapshotFlow { vm.youtubeOnScreen || !vm.foreground }.first { !it }
         shown = true
         delay(noticeMs(notice.text))
         shown = false

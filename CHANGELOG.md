@@ -12,10 +12,11 @@ Verification levels used below:
 
 ### Changed
 - **Delete asks one question and shows nothing else that has to be closed.** Its answers are Cancel, which has the focus, and Delete. Delete closes the card at once: a line on the film's page says that the film is being deleted, then the page becomes the one with Download. From the hold-OK menu the film's tile says "Deleting" until it goes. When the film could not be deleted, or that is not known yet, the reason is a line on its page until the page is left, and a notice anywhere else. All checks are as before.
-- The line on a title's page that said "159 GB free" says what is meant: "The server's drive it goes to has 159 GB free."
+- The line on a title's page that said "159 GB free" says whose space that is: "159 GB free on the server."
 - That number is read again whenever such a page is opened or come back to, and once more a minute after a film was deleted. It could be old for ten minutes and longer.
 
 ### Fixed
+- A notice waits until Shelf is in front again: what ended in standby or behind another app was said to nobody.
 - A film that Plex had dropped by itself before Seerr's answer came made Shelf ask the server for it again and read Home anew twice for nothing. "No such title" is an answer now, on every title's page.
 - The buttons stay where they are when a deleted film's page becomes the page with Download, unless that page has more to say (a film without a description in the library).
 

@@ -524,9 +524,10 @@ class WatchlistStore(
     /** The default quality for movies (false) and shows (true). */
     private val qualities = mutableStateMapOf<Boolean, SeerrQuality>()
     private var infoAt: Long? = null
-    /** When the free space for movies (false) and shows (true) was last read as it is ([freshSpace]), and when a film was last deleted. */
+    /** When the free space for movies (false) and shows (true) was last read as it is ([freshSpace]). */
     private val spaceAt = HashMap<Boolean, Long>()
-    private var freedAt: Long? = null
+    /** When a film was last deleted: a page that shows the free space asks for it anew ([freshSpace]). */
+    var freedAt by mutableStateOf<Long?>(null); private set
     private var autoAt: Long? = null
     private var autoNoticed = false
     private var probeJob: Job? = null

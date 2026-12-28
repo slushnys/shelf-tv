@@ -133,13 +133,13 @@ class WatchlistRulesTest {
             s: DownloadState, link: SeerrLink = SeerrLink.CONNECTED, auto: String? = null, onList: Boolean = true,
             library: Boolean = false, details: Boolean = false,
         ) = statusLine(s, link, "192.168.1.50", SeerrQuality("HD-1080p", 253L shl 30), auto, onList, "Jellyfin", library, details)
-        assertEquals("Quality: HD-1080p. The server's drive it goes to has 253 GB free.", line(DownloadState.CanAsk))
+        assertEquals("Quality: HD-1080p. 253 GB free on the server.", line(DownloadState.CanAsk))
         assertEquals(
             "Downloads go through Seerr at 192.168.1.50. The first one signs in there with your Plex account.",
             line(DownloadState.CanAsk, SeerrLink.FOUND),
         )
         assertEquals("auto", line(DownloadState.CanAsk, auto = "auto", onList = false))
-        assertEquals("Quality: HD-1080p. The server's drive it goes to has 253 GB free.", line(DownloadState.CanAsk, auto = "auto", onList = true))
+        assertEquals("Quality: HD-1080p. 253 GB free on the server.", line(DownloadState.CanAsk, auto = "auto", onList = true))
         assertEquals("", line(DownloadState.Checking))
         assertEquals("Jellyfin did not answer. Shelf tries again.", line(DownloadState.Checking, library = true, details = true))
         assertEquals("plex.tv did not answer. Shelf tries again.", line(DownloadState.Checking, details = true))

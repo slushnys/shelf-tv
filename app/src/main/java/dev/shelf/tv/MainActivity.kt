@@ -343,6 +343,8 @@ private fun Root(vm: ShelfViewModel) {
                         held = e.nativeKeyEvent.repeatCount > 0, hidden = hidden, afterMenu = vm.justAfterMenu(),
                         sinceChangeMs = if (guarded) arrival.sinceChange(SystemClock.uptimeMillis()) else null,
                     )
+                    // A tile clicks on the release alone, whoever had the press.
+                    if (e.type == KeyEventType.KeyUp && vm.pressedBeforeClose(e.nativeKeyEvent.downTime)) stray[0] = true
                     val swallow = stray[0]
                     if (!swallow && e.type == KeyEventType.KeyUp) arrival.ok(SystemClock.uptimeMillis())
                     if (e.type == KeyEventType.KeyUp) stray[0] = false

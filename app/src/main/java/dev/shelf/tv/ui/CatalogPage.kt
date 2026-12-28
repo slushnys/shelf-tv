@@ -75,7 +75,7 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
     val label = downloadLabel(state, item.isShow)
     val onList = list.onList(key)
     val showsSpace = state == DownloadState.CanAsk && list.link == SeerrLink.CONNECTED && vm.foreground && vm.screen == Screen.Detail(key)
-    LaunchedEffect(key, showsSpace) { if (showsSpace) list.freshSpace(item.isShow) }
+    LaunchedEffect(key, showsSpace, list.freedAt) { if (showsSpace) list.freshSpace(item.isShow) }
 
     // Download went (no Seerr after all): its focus goes to the first button.
     LaunchedEffect(label == null) {

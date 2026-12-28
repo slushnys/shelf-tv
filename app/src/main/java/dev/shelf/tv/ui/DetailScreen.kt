@@ -112,6 +112,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
             vm.spotlight = loaded
         } else {
             whole = false
+            if (item?.let(vm::isDeleted) == true) gone = true // hidden by Shelf before the server has noticed
             if (item == null) {
                 failed = true
                 loadDone = true

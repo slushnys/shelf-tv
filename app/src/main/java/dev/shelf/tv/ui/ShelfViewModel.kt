@@ -2075,6 +2075,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         val show = trailer ?: return
         dropTrailer()
         if (screen != Screen.Trailer) return
+        // Deleted meanwhile: what lies under the trailer took the place of its page ([filmGone]), and that one must not come back.
+        if (isDeleted(show.item)) {
+            stack.removeAt(stack.lastIndex)
+            return enterNew(screen)
+        }
         val page = Screen.Detail(show.item.ratingKey)
         val under = stack.getOrNull(stack.lastIndex - 1)
         if (show.fromPage || ended) {
@@ -2198,11 +2203,17 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteLine(item: PlexItem): String =
         if (isDeleting(item)) deletingLine(item) else deleteSaid?.takeIf { it.first == Screen.Detail(item.ratingKey) }?.second.orEmpty()
 
-    /** A card that closes by itself: an OK meant for it must not press what has the focus then. */
+    /** A card that closes by itself: an OK meant for it must not press what has the focus then, nor one that is down already ([pressedBeforeClose]). */
     private fun closeMenuUnasked() {
         menuFor = null
         menuRunAt = android.os.SystemClock.uptimeMillis()
+        unaskedAt = menuRunAt
     }
+
+    private var unaskedAt = -1L
+
+    /** The key that went down at [downTime] was meant for a card that has closed by itself since. */
+    fun pressedBeforeClose(downTime: Long): Boolean = downTime <= unaskedAt
 
     /**
      * Delete was pressed on [item], in its menu or on its page. It never deletes: it opens a card, or turns the open menu into
