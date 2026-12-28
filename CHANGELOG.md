@@ -10,20 +10,9 @@ Verification levels used below:
 
 ## [Unreleased]
 
-### Changed
-- **Delete asks one question and shows nothing else that has to be closed.** Its answers are Cancel, which has the focus, and Delete. Delete closes the card at once: a line on the film's page says that the film is being deleted, then the page becomes the one with Download. From the hold-OK menu the film's tile says "Deleting" until it goes. When the film could not be deleted, or that is not known yet, the reason is a line on its page until the page is left, and a notice anywhere else. All checks are as before.
-- The line on a title's page that said "159 GB free" says whose space that is: "159 GB free on the server."
-- That number is read again whenever such a page is opened or come back to, and once more a minute after a film was deleted. It could be old for ten minutes and longer.
-
-### Fixed
-- A notice waits until Shelf is in front again: what ended in standby or behind another app was said to nobody.
-- A film that Plex had dropped by itself before Seerr's answer came made Shelf ask the server for it again and read Home anew twice for nothing. "No such title" is an answer now, on every title's page.
-- The buttons stay where they are when a deleted film's page becomes the page with Download, unless that page has more to say (a film without a description in the library).
-
 ### Open items
-- **1.11.0, to check on the TV** (`adb logcat -s Shelf`, `-s ShelfPlayer`; walked on the emulator against pretend servers only):
-  - after a real Delete (the first one, on 2026-12-28, went through): the film gone from Jellyfin some minutes later, and still "Watched" on its page. The shapes of Plex's `checkFiles=1` and of the account's `userState` are taken from other clients, not seen from a real server.
-  - `watched online: ...`: counts only. It tells whether the marks came with the list (`includeUserState`) or had to be asked for one by one (at most once a day for each title).
+- **1.11.0, to check on the TV** (`adb logcat -s Shelf`, `-s ShelfPlayer`; the rest of it was seen there, see its Verification):
+  - after a real Delete: the film gone from Jellyfin some minutes later, and still "Watched" on its page the next day.
   - Search left scrolled down, HOME, Find a Movie: something has the focus and every key works.
   - the server switched off during a film, Back, the TV restarted, the server on again: `reports owed from the last run: 1`, `report sent late key=...`, and the film's place is right.
 - **Delete, known limits:**
@@ -39,7 +28,7 @@ Verification levels used below:
 - **Places kept for the server, known limits:** 50 titles at most, the oldest goes. The server's and the TV's clocks may be 2 minutes apart: a title watched on another device within that time is overwritten. When Shelf is ended between the server's answer and the next write (milliseconds), the same place is sent once more. Signing in to Plex again, also with the same account, forgets the places kept for Plex. Whether a real Jellyfin sets `LastPlayedDate` at the end of a viewing or only at its start is not checked.
 - **Still in memory only:** the audio or subtitle choice set on Plex for a direct stream is put back when the film is left; when Shelf is ended before that, Plex keeps it for that title.
 - **1.8.0, still to check on the TV** (installed and walked there in silent mode, see its Verification; `adb logcat -s Shelf`):
-  - the first Download: `seerr: signed in, auto-request movies=off shows=off` (on: turn it off in Settings first, or every title added downloads). Undo within 5 s sends nothing; a real one: `seerr request movie tmdb=<id>: 201`, then the percent and Play by themselves. Seerr keeps the Plex token Shelf signs in with. A show with seasons already there or requested: the shape of `requests[].seasons[]` is assumed.
+  - Undo of a Download within 5 s; a show with seasons already there or requested: the shape of `requests[].seasons[]` is assumed. With Seerr's Auto-Request on (turn it off in Settings first), every title added downloads. Seerr keeps the Plex token Shelf signs in with.
   - a trailer's sound through the sound system, standby during one; its picture coming to the front from the muted one without a black frame; "Find Trailer on YouTube" opens the search in the YouTube app.
   - a film added in the Plex app on the phone is on Home within a minute; Add and Remove on the TV show in the Plex app; a title of the list that the library has (`watchlist match on plex: <held> of <asked>`, mark "Ready").
   - after Speak the first result has the focus.
@@ -159,6 +148,26 @@ Verification levels used below:
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
 
+## [1.11.1] - 2026-12-28
+
+Delete with one question and nothing else to close; the free space is the one of now. Asked for after the first real delete on the TV.
+
+### Changed
+- **Delete asks one question and shows nothing else that has to be closed.** Its answers are Cancel, which has the focus, and Delete. Delete closes the card at once: a line on the film's page says that the film is being deleted, then the page becomes the one with Download. From the hold-OK menu the film's tile says "Deleting" until it goes. When the film could not be deleted, or that is not known yet, the reason is a line on its page until the page is left, and a notice anywhere else. All checks are as before.
+- The line on a title's page that said "159 GB free" says whose space that is: "159 GB free on the server."
+- That number is read again whenever such a page is opened or come back to, and once more a minute after a film was deleted. It could be old for ten minutes and longer.
+
+### Fixed
+- A notice waits until Shelf is in front again: what ended in standby or behind another app was said to nobody.
+- A film that Plex had dropped by itself before Seerr's answer came made Shelf ask the server for it again and read Home anew twice for nothing. "No such title" is an answer now, on every title's page.
+- The buttons stay where they are when a deleted film's page becomes the page with Download, unless that page has more to say (a film without a description in the library).
+
+### Verification
+- Built (R8), lint without errors, 416 unit tests.
+- On the Android TV emulator (Android 14) against pretend servers: Cancel, Back and a double OK on Delete send nothing; each yes sends one DELETE for the named film, from its page, Up Next, the Watchlist row, the grid and Search, also when the page is left, with HOME, standby, a restart, or pressed again. Refused and not known, from the page and from a menu. The free space 159, then 233 GB about a minute after a delete.
+- Read before the release by somebody who had not written it: no way to delete without a yes, and none to send two for one. Five small findings, all fixed and walked again: a deleted film's page came back after its trailer; a notice ran out in standby; an OK held down while the menu closed by itself pressed the next tile; the free space of a page that was open already was not read again; Home read anew for nothing while Plex still lists the film.
+- Commits: 69a298c to 6a94eeb.
+
 ## [1.11.0] - 2026-12-28
 
 Delete a film from the TV and still know that it was watched; Search never opens dead; what a cold review of the whole found.
@@ -187,7 +196,8 @@ Delete a film from the TV and still know that it was watched; Search never opens
 - Delete there: confirmed; refused for each reason (not in Seerr, no TMDB number, no file, no default Radarr server, 403, 404, 409, Seerr or the library away); not known, with a restart then and in the middle of it; the film's page in each state; then Download, up to Radarr taking the film. One DELETE for each yes, for the named film.
 - Read before the merge by somebody who had not written it: no way to delete without a yes; ten findings, all fixed (the last of them, Shelf ended in the middle of a delete, after the cold review). Then a cold review of the whole by somebody who did not know what had changed: no crash, three faults, all where a server fails and Shelf is restarted or left with an old answer. They are fixed above.
 - How Seerr answers (a failed delete leaves its entry as it was, a request for an available title fetches nothing, "unknown" frees it) was read in the program files of Seerr 3.5.2.
-- **Not on the TV yet, and nothing of Delete has run against a real Plex, Jellyfin, Seerr or Radarr.** Unit tests only: a sign-out or another server while a delete is not known. Read only: the focus of the Media Server list.
+- On the TV (installed 2026-12-28, 13:16): Home comes up whole, crash log empty. **The first real delete, by the person who had asked for it:** `film delete: confirmed, watched=true`, against a real Plex, Seerr and Radarr; the file is gone. The marks of the Watchlist's titles do not come with the list there: all 5 were asked for one by one. **The first real Download:** requested on the TV, its percent on the tile, the file there after 36 minutes, then played. Not with a real Jellyfin yet.
+- Unit tests only: a sign-out or another server while a delete is not known. Read only: the focus of the Media Server list.
 - Commits: 69cbd87 (Search), aa04d95 to 00cdc2e (Delete), 1d7b550 to 9e92f08 (after the cold review).
 
 ## [1.10.1] - 2026-12-27
