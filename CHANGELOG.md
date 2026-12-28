@@ -13,7 +13,6 @@ Verification levels used below:
 ### Open items
 - **1.11.0, to check on the TV** (`adb logcat -s Shelf`, `-s ShelfPlayer`; the rest of it was seen there, see its Verification):
   - after a real Delete: the film gone from Jellyfin some minutes later, and still "Watched" on its page the next day.
-  - Search left scrolled down, HOME, Find a Movie: something has the focus and every key works.
   - the server switched off during a film, Back, the TV restarted, the server on again: `reports owed from the last run: 1`, `report sent late key=...`, and the film's place is right.
 - **Delete, known limits:**
   - One notice at a time: when two films end within seconds of each other, the later notice takes the place of the earlier one.
@@ -166,6 +165,7 @@ Delete with one question and nothing else to close; the free space is the one of
 - Built (R8), lint without errors, 416 unit tests.
 - On the Android TV emulator (Android 14) against pretend servers: Cancel, Back and a double OK on Delete send nothing; each yes sends one DELETE for the named film, from its page, Up Next, the Watchlist row, the grid and Search, also when the page is left, with HOME, standby, a restart, or pressed again. Refused and not known, from the page and from a menu. The free space 159, then 233 GB about a minute after a delete.
 - Read before the release by somebody who had not written it: no way to delete without a yes, and none to send two for one. Five small findings, all fixed and walked again: a deleted film's page came back after its trailer; a notice ran out in standby; an OK held down while the menu closed by itself pressed the next tile; the free space of a page that was open already was not read again; Home read anew for nothing while Plex still lists the film.
+- On the TV (installed 2026-12-28, 16:15): Home comes up whole with the film's place kept, crash log empty. The question about a film from Up Next, against the real Seerr and Radarr, left with Back: nothing sent. "210 GB free on the server", which is what the server had. Search left scrolled down, HOME, Find a Movie: Speak has the focus and the keys work (this was dead in 1.10.1). A real Delete with this version was not done there.
 - Commits: 69a298c to 6a94eeb.
 
 ## [1.11.0] - 2026-12-28
