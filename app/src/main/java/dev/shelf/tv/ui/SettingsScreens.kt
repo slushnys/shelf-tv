@@ -542,7 +542,7 @@ fun SettingsScreen(vm: ShelfViewModel) {
 
             item { SectionLabel("Home Screen") }
             item {
-                SettingRow("Choose Apps", "${vm.pinned.size} apps on the home screen", Modifier.remembersFocus("choose", mem)) {
+                SettingRow("Choose Apps", "${counted(vm.pinned.size, "app")} on the home screen", Modifier.remembersFocus("choose", mem)) {
                     vm.push(Screen.ManageApps)
                 }
             }

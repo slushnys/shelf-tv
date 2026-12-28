@@ -864,7 +864,7 @@ class WatchlistStore(
             else -> ", ${seasons.size} seasons,"
         }
         // The page shows the countdown and Undo; anywhere else this is all that tells of it.
-        if (!onScreen(key)) say("$name downloads in ${counting[key]} seconds. Hold OK on it to undo.")
+        if (!onScreen(key)) say("$name downloads in ${counted(counting[key] ?: 0, "second")}. Hold OK on it to undo.")
         match() // asked again meanwhile: what the library has got by the end is not requested
         countJobs[key] = scope.launch {
             var left = countdownMs

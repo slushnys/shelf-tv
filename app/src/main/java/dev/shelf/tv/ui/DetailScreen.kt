@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -84,6 +85,8 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     var failed by remember(ratingKey) { mutableStateOf(false) }
     // The title (and a show's seasons) have been asked of Plex at least once, whatever came back.
     var loadDone by remember(ratingKey) { mutableStateOf(false) }
+    /** Counts the presses on Try Again, on a page that has nothing to show. */
+    var tries by remember(ratingKey) { mutableIntStateOf(0) }
     // The server did not answer for the show (its data or its seasons), and for the season on screen.
     var showMissed by remember(ratingKey) { mutableStateOf(false) }
     var seasonMissed by remember(ratingKey) { mutableStateOf<String?>(null) }
@@ -97,7 +100,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     // The season row too: it is entered on the season shown (the one with the episode to watch next), not on the pill left last time.
     remember(ratingKey) { if (anew) { page.requestScrollToItem(0); episodeFocus.last.value = null; seasonFocus.last.value = null }; ratingKey }
 
-    LaunchedEffect(ratingKey, vm.dataVersion, vm.serverBack) {
+    LaunchedEffect(ratingKey, vm.dataVersion, vm.serverBack, tries) {
         val version = vm.dataVersion
         if (readAt[0] == version) return@LaunchedEffect
         var whole = true
@@ -156,12 +159,7 @@ fun DetailScreen(vm: ShelfViewModel, ratingKey: String) {
     LaunchedEffect(episodes) { episodes?.let { vm.loadEpisodeScores(it) } }
 
     val it = item
-    if (it == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(if (failed) "Couldn't load this title." else "", color = Tok.Text2, fontSize = 18.sp)
-        }
-        return
-    }
+    if (it == null) return NothingToShow(vm, failed) { failed = false; tries++ }
 
     val next: PlexItem? = when {
         // Until the show itself was asked, the season on screen does not say what comes next in the series.

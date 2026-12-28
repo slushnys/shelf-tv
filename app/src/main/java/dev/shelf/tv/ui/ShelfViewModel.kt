@@ -2137,7 +2137,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
                 val why = when (state) {
                     DownloadState.InLibrary -> "is already in your library"
                     DownloadState.Sending, DownloadState.WaitingForApproval, DownloadState.Requested -> "is already requested"
-                    is DownloadState.Counting -> "downloads in ${state.secondsLeft} seconds"
+                    is DownloadState.Counting -> "downloads in ${counted(state.secondsLeft, "second")}"
                     is DownloadState.Downloading -> "is already downloading"
                     DownloadState.Downloaded -> "is already downloaded"
                     DownloadState.DeleteOpen -> "may have been deleted a moment ago. Shelf is finding out"
@@ -2456,6 +2456,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
             item.isSeason -> seedFromSeason(item)
             else -> seed(item)
         }
+        if (key == item.ratingKey) seed(item, overwrite = false) // an episode or a season that names no show: its page is its own
         push(Screen.Detail(key))
     }
 

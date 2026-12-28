@@ -278,7 +278,7 @@ fun statusLine(
         quality != null -> "Quality: ${quality.profile}" + (quality.freeBytes?.let { " - ${freeSpace(it)} free" } ?: "")
         else -> ""
     }
-    is DownloadState.Counting -> "Downloading starts in ${state.secondsLeft} " + (if (state.secondsLeft == 1) "second." else "seconds.")
+    is DownloadState.Counting -> "Downloading starts in ${counted(state.secondsLeft, "second")}."
     DownloadState.Sending -> "Asking Seerr."
     DownloadState.WaitingForApproval -> "Waiting for someone to approve it in Seerr."
     DownloadState.Requested -> "Seerr is looking for a copy. It shows up here when it has downloaded."
@@ -306,6 +306,9 @@ fun rowStuckLine(host: String, e: Throwable): String = "Seerr at $host still lis
     e is SeerrException -> "and could not change that. Try again later."
     else -> "and did not answer when Shelf asked it to change that. Try again later."
 } + " Nothing was requested."
+
+/** "1 app", "2 apps". */
+fun counted(n: Int, what: String): String = "$n $what" + if (n == 1) "" else "s"
 
 /** A watched mark of an online title is asked for again after a day. */
 const val SEEN_TTL_MS = 24 * 3_600_000L

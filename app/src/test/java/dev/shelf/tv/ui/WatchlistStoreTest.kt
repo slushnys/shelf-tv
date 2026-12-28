@@ -238,7 +238,7 @@ class WatchlistStoreTest {
         delay(300)
         assertEquals(1, requests().size)
         assertTrue(requests().single().body.contains(""""mediaType":"movie""""))
-        assertEquals("said where no page shows the countdown", "Film a downloads in 1 seconds. Hold OK on it to undo.", said.first())
+        assertEquals("said where no page shows the countdown", "Film a downloads in 1 second. Hold OK on it to undo.", said.first())
         assertFalse("too late to undo", w.store.undo("pd:a"))
     }
 

@@ -2,6 +2,7 @@ package dev.shelf.tv.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +12,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -22,6 +27,26 @@ import kotlinx.coroutines.delay
 
 private const val RETRY_MS = 8_000L
 
+/**
+ * The page of a title nothing is known of: what could not be loaded, and a button, as something on screen always has the focus.
+ * [again] asks once more, null where that cannot help. Most pages are there before any of this shows.
+ */
+@Composable
+internal fun NothingToShow(vm: ShelfViewModel, failed: Boolean, again: (() -> Unit)?) {
+    var waited by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(WAIT_SHOWN_MS); waited = true }
+    if (!waited && !failed) return
+    Column(Modifier.fillMaxSize(), Arrangement.spacedBy(24.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Text(if (failed) "Couldn't load this title." else "Loading this title", color = Tok.Text2, fontSize = 18.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            ActionButton("Go Back", Modifier.remembersFocus("leave", vm.focus, isDefault = true), primary = true) { vm.back() }
+            if (again != null) ActionButton("Try Again", Modifier.remembersFocus("again", vm.focus), onClick = again)
+        }
+    }
+}
+
+private const val WAIT_SHOWN_MS = 1_000L
+
 /** The page of a title that is not (known to be) in the library: its trailer, Download, and the Watchlist. */
 @Composable
 fun CatalogPage(vm: ShelfViewModel, key: String) {
@@ -31,12 +56,8 @@ fun CatalogPage(vm: ShelfViewModel, key: String) {
     val rise = rememberRise(key)
     // Details, the library's answer and Seerr's: again after anything that changed the library.
     LaunchedEffect(key, vm.dataVersion) { list.lookUp(key) }
-    if (item == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(if (list.failedToLoad(key)) "Couldn't load this title." else "", color = Tok.Text2, fontSize = 18.sp)
-        }
-        return
-    }
+    // Without the Plex account (signed out under this page) nobody can be asked again.
+    if (item == null) return NothingToShow(vm, list.failedToLoad(key) || !list.signedIn, again = if (list.signedIn) ({ list.lookUp(key) }) else null)
     // Something did not answer (the library, plex.tv, Seerr), or the library does not list the download yet: asked again for
     // as long as the page waits for it.
     val waiting = list.downloadState(key).let { it == DownloadState.Checking || it == DownloadState.Downloaded }

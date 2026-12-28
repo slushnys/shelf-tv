@@ -63,7 +63,14 @@ class HeroHandoff(val fromHome: Boolean, val anew: Boolean, val leaving: () -> B
 
 val LocalHeroHandoff = staticCompositionLocalOf<HeroHandoff?> { null }
 
+/** How long a notice stays: what a few words need, and longer for a long one, as it is read from the sofa. */
+internal fun noticeMs(text: String): Long = (NOTICE_MS + (text.length - NOTICE_SHORT).coerceAtLeast(0) * NOTICE_CHAR_MS).coerceAtMost(NOTICE_MOST_MS)
+
 private const val NOTICE_MS = 4_000L
+/** Up to this many characters are read in [NOTICE_MS]; each one more takes [NOTICE_CHAR_MS]. */
+private const val NOTICE_SHORT = 50
+private const val NOTICE_CHAR_MS = 60L
+private const val NOTICE_MOST_MS = 10_000L
 
 /** A line at the bottom of the screen for what happens after its page was left: a refused request or change. */
 @Composable
@@ -74,7 +81,7 @@ fun NoticeHost(vm: ShelfViewModel) {
         if (notice == null) return@LaunchedEffect
         snapshotFlow { vm.youtubeOnScreen }.first { !it } // not over YouTube's player: said when it has gone
         shown = true
-        delay(NOTICE_MS)
+        delay(noticeMs(notice.text))
         shown = false
     }
     LaunchedEffect(vm.youtubeOnScreen) { if (vm.youtubeOnScreen) shown = false }
