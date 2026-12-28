@@ -13,8 +13,8 @@ android {
         applicationId = "dev.shelf.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "1.10.1"
+        versionCode = 36
+        versionName = "1.11.0"
     }
     buildTypes {
         release {

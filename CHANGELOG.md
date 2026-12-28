@@ -10,29 +10,12 @@ Verification levels used below:
 
 ## [Unreleased]
 
-### Added
-- **Delete a film from the TV.** The last entry of a film's hold-OK menu and the last button of its title page. Shelf asks Seerr about the film, then names it in the question and says whether it is watched; the first answer keeps it. Seerr tells Radarr to delete the file. The film is found by its TMDB number, never by its title. Films only, and only in a Plex server the account owns or a Jellyfin server the user administers. It needs Seerr with a default Radarr server and an account that may manage requests there; without them Shelf says what is missing and deletes nothing.
-- **Watched stays without the file.** Before a watched film is deleted, Shelf makes sure the Plex account online says "watched" and sets the mark there if it is missing; when that is not confirmed, nothing is deleted. A title that is not in the library shows "Watched" on its page, and the tick on its tile in the Watchlist row and in Search, where the account's mark is known.
-- A deleted film leaves every row, grid, search and saved Home at once and stays away while the library still lists it. After 3 minutes Shelf asks the library for its file, again and again until it answers, also after a restart: when there is one, the film is shown again. Another copy of the film is shown again by itself, the deleted one stays away.
-- When Seerr gives no clear answer (none at all, or trouble with Radarr, which it gives up on after 10 s), the film stays on screen and Shelf says that it does not know yet. It looks again after 3 minutes and then says whether the film was deleted.
-- Nothing is deleted when what was asked about is not what would go: another Seerr or account connected since the question, a Seerr entry that names another title of the library, a watched mark that changed since the question.
-
-### Fixed
-- **The place in a film is not lost when Shelf restarts before the server is back.** Where a title was left, or that it was watched to its end, was kept in memory only while the server did not answer: after a restart of Shelf or the TV the old place came back. It is on disk now (`reports.json`), Home and the title page show it from the first picture, and the server is told when it answers. A film that was playing when Shelf was ended counts as left there. A report goes only to the server and user it was made for, a sign-out forgets it, and when the title was watched on another device since, that place stays.
-- **A delete whose end is not known yet survives a restart.** It is on disk before Seerr is asked. After a restart, also one in the middle of the delete, Shelf waits for what is left of the 3 minutes, looks, and says once whether the film was deleted. Until then it says "not known yet", on the film's page too, and offers no Download. It never asks for the delete again by itself.
-- **A film Radarr deleted after Seerr had given up can be downloaded again.** Seerr keeps calling it available until its nightly job: its page said "Downloaded. Plex has not added it yet." with no Download, and a request would have been closed with nothing fetched. The page offers Download now. Pressing it sets Seerr's entry to "unknown" first (this needs the right to manage requests, as Delete does), then requests. When that fails, nothing is requested and the page says why. An entry with another Radarr number is a new download and is left alone.
-- A request that Seerr closes at once is not shown as "Requested" any more; the page says that nothing is downloaded.
-- A long message stays longer (4 s as before for a short one, up to 10 s), so it can be read to its end.
-- "1 app on the home screen" and "1 second", not "1 apps" and "1 seconds".
-- A title page that has nothing to show has Go Back and Try Again; it had nothing to select.
-- **A screen left scrolled down no longer opens dead.** In 1.10.1 Search (Find a Movie, the magnifier, the remote's Search key) that had been left below its first rows opened with its old results and no focus: every key but Back did nothing, each time, until Shelf restarted. A list or grid comes back at the scroll it was left at, so Speak was not there to take the focus. Search opened anew now starts at its top; one come back to is as it was left, as before. Settings, the Media Server list and Choose Apps go to their top the same way when the row or app left on is gone (an uninstalled app).
-- The root's safety net also steps in when a screen on top has not taken the focus from Home's tile, instead of only when nothing has it.
-- **Download when Seerr has no default server.** Seerr approves a request that names no server and then sends it nowhere when no Radarr (or Sonarr) is its "Default Server": the title stayed "Requested" for ever. Shelf now names the server when there is only one that fits, and says where to choose one when there are several (`requestServer`). Naming a server counts in Seerr only for an account that may manage requests or use advanced ones; for another account a default has to be set.
-
 ### Open items
-- **Delete and Watched, walked on the emulator against pretend servers only; to check on the TV** (`adb logcat -s Shelf`):
+- **1.11.0, to check on the TV** (`adb logcat -s Shelf`, `-s ShelfPlayer`; walked on the emulator against pretend servers only):
   - the first real Delete, with a film that can go: `film delete: confirmed, watched=...`, the film gone from Plex and Jellyfin some minutes later, and still "Watched" on its page. The shapes of Plex's `checkFiles=1` and of the account's `userState` are taken from other clients, not seen from a real server.
   - `watched online: ...`: counts only. It tells whether the marks came with the list (`includeUserState`) or had to be asked for one by one (at most once a day for each title).
+  - Search left scrolled down, HOME, Find a Movie: something has the focus and every key works.
+  - the server switched off during a film, Back, the TV restarted, the server on again: `reports owed from the last run: 1`, `report sent late key=...`, and the film's place is right.
 - **Delete, known limits:**
   - With Seerr's Auto-Request on, a deleted film that is still on the Watchlist is requested again by Seerr.
   - With Plex and Jellyfin on the same files, the other server's grids can show the film until that server notices.
@@ -43,6 +26,7 @@ Verification levels used below:
   - A film that was deleted and added again while Shelf was off, before Shelf had looked: Shelf says that it was not deleted.
   - Seerr's entry is known for an old one by the number the film had in Radarr when Shelf deleted it. A film deleted elsewhere (in Radarr, by hand) still reads "Downloaded" until Seerr's nightly job.
 - **Places kept for the server, known limits:** 50 titles at most, the oldest goes. The server's and the TV's clocks may be 2 minutes apart: a title watched on another device within that time is overwritten. When Shelf is ended between the server's answer and the next write (milliseconds), the same place is sent once more. Signing in to Plex again, also with the same account, forgets the places kept for Plex. Whether a real Jellyfin sets `LastPlayedDate` at the end of a viewing or only at its start is not checked.
+- **Still in memory only:** the audio or subtitle choice set on Plex for a direct stream is put back when the film is left; when Shelf is ended before that, Plex keeps it for that title.
 - **1.8.0, still to check on the TV** (installed and walked there in silent mode, see its Verification; `adb logcat -s Shelf`):
   - the first Download: `seerr: signed in, auto-request movies=off shows=off` (on: turn it off in Settings first, or every title added downloads). Undo within 5 s sends nothing; a real one: `seerr request movie tmdb=<id>: 201`, then the percent and Play by themselves. Seerr keeps the Plex token Shelf signs in with. A show with seasons already there or requested: the shape of `requests[].seasons[]` is assumed.
   - a trailer's sound through the sound system, standby during one; its picture coming to the front from the muted one without a black frame; "Find Trailer on YouTube" opens the search in the YouTube app.
@@ -163,6 +147,37 @@ Verification levels used below:
 ### Decided, not doing (2026-12-04)
 - Coil 3 (new package and API, little gain here) and OkHttp 5 (Coil 2 is built against OkHttp 4).
 - Migrating the deprecated APIs kept with suppressed warnings: `BringIntoViewSpec.scrollAnimationSpec` (ui/Scrolling.kt, still honoured by Compose 1.13), `LazyListPrefetchStrategy(nestedPrefetchItemCount)` (HomeScreen `rememberRow`), the `focusRestorer { … }` lambda (DetailScreen `focusRestorerLazy`), `BasicTextField(value, onValueChange)` (SearchScreen). Each replacement changes behaviour for no visible gain; revisit only if a Compose upgrade drops them.
+
+## [1.11.0] - 2026-12-28
+
+Delete a film from the TV and still know that it was watched; Search never opens dead; what a cold review of the whole found.
+
+### Added
+- **Delete a film from the TV.** The last entry of a film's hold-OK menu and the last button of its title page. Shelf asks Seerr about the film, then names it in the question and says whether it is watched; the first answer keeps it. Seerr tells Radarr to delete the file. The film is found by its TMDB number, never by its title. Films only, and only in a Plex server the account owns or a Jellyfin server the user administers. It needs Seerr with a default Radarr server and an account that may manage requests there; without them Shelf says what is missing and deletes nothing.
+- **Watched stays without the file.** Before a watched film is deleted, Shelf makes sure the Plex account online says "watched" and sets the mark there if it is missing; when that is not confirmed, nothing is deleted. A title that is not in the library shows "Watched" on its page, and the tick on its tile in the Watchlist row and in Search, where the account's mark is known.
+- A deleted film leaves every row, grid, search and saved Home at once and stays away while the library still lists it. After 3 minutes Shelf asks the library for its file, again and again until it answers, also after a restart: when there is one, the film is shown again. Another copy of the film is shown again by itself, the deleted one stays away.
+- When Seerr gives no clear answer (none at all, or trouble with Radarr, which it gives up on after 10 s), the film stays on screen and Shelf says that it does not know yet. It looks again after 3 minutes and then says once whether the film was deleted, also when Shelf or the TV was restarted in between, even in the middle of the delete (it is on disk before Seerr is asked). Until then the film's page says so too and offers no Download. Shelf never sends a delete a second time by itself.
+- A film that went that way can be downloaded again. Seerr keeps calling it available until its nightly job, and closes a request for it with nothing fetched: pressing Download sets Seerr's entry to "unknown" first (this needs the right to manage requests, as Delete does), then requests. When that fails, nothing is requested and the page says why. An entry with another Radarr number is a new download and is left alone.
+- Nothing is deleted when what was asked about is not what would go: another Seerr or account connected since the question, a Seerr entry that names another title of the library, a watched mark that changed since the question.
+
+### Fixed
+- **A screen left scrolled down no longer opens dead.** In 1.10.1 Search (Find a Movie, the magnifier, the remote's Search key) that had been left below its first rows opened with its old results and no focus: every key but Back did nothing, each time, until Shelf restarted. A list or grid comes back at the scroll it was left at, so Speak was not there to take the focus. Search opened anew now starts at its top; one come back to is as it was left, as before. Settings, the Media Server list and Choose Apps go to their top the same way when the row or app left on is gone (an uninstalled app).
+- The root's safety net also steps in when a screen on top has not taken the focus from Home's tile, instead of only when nothing has it.
+- **The place in a film is not lost when Shelf restarts before the server is back.** Where a title was left, or that it was watched to its end, was kept in memory only while the server did not answer: after a restart of Shelf or the TV the old place came back. It is on disk now (`reports.json`), Home and the title page show it from the first picture, and the server is told when it answers. A film that was playing when Shelf was ended counts as left there. A report goes only to the server and user it was made for, a sign-out forgets it, and when the title was watched on another device since, that place stays.
+- **Download when Seerr has no default server.** Seerr approves a request that names no server and then sends it nowhere when no Radarr (or Sonarr) is its "Default Server": the title stayed "Requested" for ever. Shelf now names the server when there is only one that fits, and says where to choose one when there are several (`requestServer`). Naming a server counts in Seerr only for an account that may manage requests or use advanced ones; for another account a default has to be set.
+- A request that Seerr closes at once is not shown as "Requested" any more; the page says that nothing is downloaded.
+- A title page that has nothing to show has Go Back and Try Again; it had nothing to select.
+- A long message stays longer (4 s as before for a short one, up to 10 s), so it can be read to its end.
+- "1 app on the home screen" and "1 second", not "1 apps" and "1 seconds".
+
+### Verification
+- Built (R8), lint without errors, 412 unit tests.
+- On the Android TV emulator (Android 14) against pretend servers, before and after. Search, Settings and Choose Apps left scrolled down: dead before, then with a focus each time. The place in a film and in an episode over a restart with the server away (stopped, watched to its end, Shelf ended while it played): lost before, then on Home at once and told to the server once; a film also on Jellyfin; a newer place from another device stays. Everyday use after that: a film for a while, Mark as Watched, an episode to its end and the next one by itself, a plain delete, a plain download.
+- Delete there: confirmed; refused for each reason (not in Seerr, no TMDB number, no file, no default Radarr server, 403, 404, 409, Seerr or the library away); not known, with a restart then and in the middle of it; the film's page in each state; then Download, up to Radarr taking the film. One DELETE for each yes, for the named film.
+- Read before the merge by somebody who had not written it: no way to delete without a yes; ten findings, all fixed (the last of them, Shelf ended in the middle of a delete, after the cold review). Then a cold review of the whole by somebody who did not know what had changed: no crash, three faults, all where a server fails and Shelf is restarted or left with an old answer. They are fixed above.
+- How Seerr answers (a failed delete leaves its entry as it was, a request for an available title fetches nothing, "unknown" frees it) was read in the program files of Seerr 3.5.2.
+- **Not on the TV yet, and nothing of Delete has run against a real Plex, Jellyfin, Seerr or Radarr.** Unit tests only: a sign-out or another server while a delete is not known. Read only: the focus of the Media Server list.
+- Commits: 69cbd87 (Search), aa04d95 to 00cdc2e (Delete), 1d7b550 to 9e92f08 (after the cold review).
 
 ## [1.10.1] - 2026-12-27
 
