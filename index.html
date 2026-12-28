@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Android TV Launcher for Plex and Jellyfin: Shelf</title>
+<meta name="description" content="Shelf is a free, open source Android TV and Google TV launcher. Your Plex or Jellyfin library becomes the home screen. No ads, own 4K player.">
+<!-- GOOGLE SEARCH CONSOLE: put the verification tag on the next line, e.g. <meta name="google-site-verification" content="..."> -->
+
+<link rel="canonical" href="https://slushnys.github.io/shelf-tv/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Shelf">
+<meta property="og:title" content="Shelf: an Android TV launcher for Plex and Jellyfin">
+<meta property="og:description" content="Your own library as the TV's home screen. Free, open source, no ads.">
+<meta property="og:url" content="https://slushnys.github.io/shelf-tv/">
+<meta property="og:image" content="https://slushnys.github.io/shelf-tv/img/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="675">
+<meta property="og:image:alt" content="Shelf's home screen on a TV, with the Up Next row">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Shelf: an Android TV launcher for Plex and Jellyfin">
+<meta name="twitter:description" content="Your own library as the TV's home screen. Free, open source, no ads.">
+<meta name="twitter:image" content="https://slushnys.github.io/shelf-tv/img/share.jpg">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Shelf",
+  "description": "Open source home screen launcher for Android TV and Google TV that shows a Plex or Jellyfin library and plays it with its own player.",
+  "url": "https://slushnys.github.io/shelf-tv/",
+  "image": "https://slushnys.github.io/shelf-tv/img/share.jpg",
+  "screenshot": "https://slushnys.github.io/shelf-tv/img/home.jpg",
+  "applicationCategory": "MultimediaApplication",
+  "operatingSystem": "Android TV, Google TV (Android 8.0 or later)",
+  "downloadUrl": "https://github.com/slushnys/shelf-tv/releases/latest/download/shelf.apk",
+  "sameAs": "https://github.com/slushnys/shelf-tv",
+  "license": "https://opensource.org/license/mit",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+<style>
+:root { --text: #fff; --soft: #b4b4ba; --card: #1c1c1e; --line: #2c2c2f; --edge: clamp(20px, 5vw, 80px); }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: #000; color: var(--text); font: 400 18px/1.6 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+img { display: block; width: 100%; height: auto; border-radius: 14px; background: var(--card); }
+a { color: inherit; text-underline-offset: .2em; text-decoration-color: #77777d; }
+a:hover { text-decoration-color: #fff; }
+:focus-visible { outline: 3px solid #fff; outline-offset: 4px; border-radius: 8px; }
+.wrap { max-width: 1360px; margin: 0 auto; padding: 0 var(--edge); }
+header.wrap { display: flex; align-items: center; justify-content: space-between; padding-top: 28px; padding-bottom: 28px; }
+.brand { display: flex; align-items: center; gap: 12px; font-weight: 600; font-size: 20px; }
+.brand img { width: 36px; height: 36px; border-radius: 0; background: none; }
+h1, h2, h3 { line-height: 1.12; letter-spacing: -.02em; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(38px, 6vw, 80px); font-weight: 700; max-width: 17ch; }
+h2 { font-size: clamp(30px, 3.8vw, 50px); font-weight: 700; }
+h3 { font-size: 21px; font-weight: 600; letter-spacing: -.01em; line-height: 1.35; }
+p { margin: 0; color: var(--soft); max-width: 62ch; text-wrap: pretty; }
+p + p { margin-top: 1em; }
+strong { color: var(--text); font-weight: 600; }
+.wrap.intro { padding-top: clamp(28px, 5vw, 72px); }
+.lead { font-size: clamp(19px, 1.7vw, 24px); line-height: 1.5; margin-top: 24px; max-width: 46ch; }
+.actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 34px; }
+.button { display: inline-block; padding: 13px 26px; border-radius: 999px; background: #29292c; font-weight: 600; text-decoration: none; }
+.button:hover { background: #3a3a3e; }
+.button.main { background: #fff; color: #000; }
+.button.main:hover { background: #dcdce0; }
+.button:focus-visible { border-radius: 999px; }
+.tested { margin-top: 26px; font-size: 16px; }
+.big { margin-top: clamp(40px, 5vw, 72px); }
+figure { margin: 0; }
+section.wrap { padding-top: clamp(84px, 11vw, 168px); }
+.row { display: grid; gap: 28px; align-items: center; margin-top: clamp(56px, 7vw, 104px); }
+.row h3 { font-size: clamp(24px, 2.2vw, 32px); line-height: 1.2; margin-bottom: 14px; }
+.plain { display: grid; gap: 36px clamp(40px, 6vw, 96px); margin-top: clamp(56px, 7vw, 104px); }
+.plain h3, .faq h3 { margin-bottom: 8px; }
+.split > *, .row > * { min-width: 0; }
+.split { display: grid; gap: 28px clamp(40px, 6vw, 96px); }
+ul, ol { margin: 0; padding: 0; list-style: none; }
+.list li { padding: 18px 0; border-top: 1px solid var(--line); color: var(--soft); }
+.list li:last-child { border-bottom: 1px solid var(--line); }
+ol.list { counter-reset: n; }
+ol.list li { counter-increment: n; display: grid; grid-template-columns: 2.2em 1fr; }
+ol.list li::before { content: counter(n); color: var(--text); font-weight: 600; }
+p + .list { margin-top: 1.6em; }
+.list + p { margin-top: 1.6em; }
+pre { margin: 24px 0 0; padding: 18px 20px; background: var(--card); border-radius: 12px; overflow-x: auto; font: clamp(13.5px, 3.6vw, 16px)/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.faq > div { padding: 26px 0; border-top: 1px solid var(--line); }
+footer.wrap { margin-top: clamp(96px, 12vw, 180px); padding-top: 36px; padding-bottom: 56px; }
+.links { display: flex; flex-wrap: wrap; gap: 10px 28px; margin-bottom: 20px; font-size: 16px; }
+footer p { font-size: 15px; max-width: 90ch; }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 20px; top: 16px; padding: 10px 18px; background: #fff; color: #000; border-radius: 8px; }
+@media (min-width: 800px) {
+  .row { grid-template-columns: 5fr 7fr; gap: clamp(36px, 5vw, 88px); }
+  .row.turn figure { order: -1; }
+  .row.turn { grid-template-columns: 7fr 5fr; }
+  .plain { grid-template-columns: 1fr 1fr; }
+}
+@media (min-width: 1000px) { .split { grid-template-columns: 5fr 7fr; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="wrap">
+  <span class="brand"><img src="icon.svg" width="36" height="36" alt="">Shelf</span>
+  <a href="https://github.com/slushnys/shelf-tv">GitHub</a>
+</header>
+
+<main id="main">
+<div class="wrap intro">
+  <h1>The Android&nbsp;TV launcher for Plex and Jellyfin</h1>
+  <p class="lead">Shelf is a free, open source home screen for Android TV and Google TV. Turn the TV on and you see your Plex or Jellyfin library, your apps and your HDMI inputs. No ads.</p>
+  <div class="actions">
+    <a class="button main" href="https://github.com/slushnys/shelf-tv">See it on GitHub</a>
+    <a class="button" href="https://github.com/slushnys/shelf-tv/releases/latest/download/shelf.apk">Download the APK</a>
+  </div>
+  <p class="tested"><strong>Tested on one TV: the Sony BRAVIA XR A80J.</strong> Others may work, but <a href="#tvs">nobody has tried them yet</a>.</p>
+  <figure class="big"><img src="img/home.jpg" width="1600" height="900" fetchpriority="high" alt="Shelf's home screen: The Odyssey fills the background, with its score and summary, above an Up Next row of four titles and the start of the Apps row"></figure>
+</div>
+
+<section class="wrap">
+  <h2>What does Shelf do?</h2>
+
+  <div class="row">
+    <div>
+      <h3>It puts what you were watching first</h3>
+      <p>Up Next is the first row. Press OK and it plays. Below it are your apps and HDMI inputs, your Watchlist, and what was just added to your library.</p>
+    </div>
+    <figure><img src="img/home-recently-added.jpg" width="1000" height="562" loading="lazy" alt="The Recently Added in TV row on the home screen, with The Sopranos selected"></figure>
+  </div>
+
+  <div class="row turn">
+    <div>
+      <h3>It shows a whole Plex or Jellyfin library</h3>
+      <p>Movies and TV shows have their own tabs, sorted by date added, name or release. Pick your server at the first start and switch later in Settings.</p>
+      <p>Jellyfin support is newer than Plex support and has had less testing.</p>
+    </div>
+    <figure><img src="img/movies-tab.jpg" width="1000" height="562" loading="lazy" alt="The Movies tab: a grid of film posters with the sort choices Recently Added, A-Z and Release Date"></figure>
+  </div>
+
+  <div class="row">
+    <div>
+      <h3>It plays your files itself</h3>
+      <p>The built-in player handles 4K, Dolby Vision, and DTS and Dolby passthrough, where the TV supports them. It has Skip Intro, audio and subtitle tracks, and the next episode ready.</p>
+      <p>On the test TV a 4K Dolby Vision film shows its first picture about 1.6 seconds after OK. Shelf loads the first seconds while you rest on a title.</p>
+    </div>
+    <figure><img src="img/show-page.jpg" width="1000" height="562" loading="lazy" alt="A TV show's page: a Resume button, season tabs and a row of episodes"></figure>
+  </div>
+
+  <div class="row turn">
+    <div>
+      <h3>It has a screensaver worth leaving on</h3>
+      <p>Artwork from your library, with the title and the clock. Every painting is a movie you swore you would finish.</p>
+    </div>
+    <figure><img src="img/screensaver.jpg" width="1000" height="562" loading="lazy" alt="The screensaver: artwork of the film Mad God with its title and the time"></figure>
+  </div>
+
+  <div class="plain">
+    <div>
+      <h3>Your Plex Watchlist, with trailers</h3>
+      <p>Save a film on your phone and it appears on the TV. Watch the trailer with sound, then keep it or remove it. This needs a Plex account, also when your library is on Jellyfin.</p>
+    </div>
+    <div>
+      <h3>Download and Delete, through Seerr</h3>
+      <p>If you run Seerr (formerly Overseerr and Jellyseerr), Shelf can ask it for a title you do not have. It can also have a film you are done with deleted. Nothing downloads until you press Download.</p>
+    </div>
+  </div>
+</section>
+
+<section class="wrap split" id="tvs">
+  <h2>Does it work on my TV?</h2>
+  <div>
+    <p><strong>If you have a Sony BRAVIA XR A80J, yes.</strong> It is the only TV Shelf has been tested on.</p>
+    <p>Other Sony models with Google TV are likely to work. Other Google TV and Android TV devices with Android 8.0 or later may work. If you try one, <a href="https://github.com/slushnys/shelf-tv/issues">say how it went</a>.</p>
+    <p>Fire TV, Roku, Apple TV, Samsung and LG TVs are not supported.</p>
+  </div>
+</section>
+
+<section class="wrap split">
+  <h2>What do I need?</h2>
+  <ul class="list">
+    <li><strong>A Plex Media Server or a Jellyfin server</strong> with movies or TV shows on it. Music, photos and live TV are not shown.</li>
+    <li><strong>A Plex account or a Jellyfin user</strong> to sign in with.</li>
+    <li><strong>A computer</strong> on the same network as the TV, for the installation only.</li>
+    <li><strong>Seerr</strong>, only if you want Download and Delete.</li>
+  </ul>
+</section>
+
+<section class="wrap split" id="install">
+  <h2>How do I install it?</h2>
+  <div>
+    <p>Shelf is not in the Play Store. You install it from a computer with <code>adb</code>, Google's tool for talking to Android devices.</p>
+    <ol class="list">
+      <li><span>Turn on USB debugging in the TV's developer options.</span></li>
+      <li><span>Get the project, the APK and <code>adb</code> on your computer.</span></li>
+      <li><span>Run the install script with your TV's IP address. It installs Shelf and turns the TV's own home screen off.</span></li>
+      <li><span>Sign in on the TV with a short code.</span></li>
+    </ol>
+    <p>The <a href="https://github.com/slushnys/shelf-tv#install">README has every step</a>. If you use an AI agent that can run commands, give it <a href="https://github.com/slushnys/shelf-tv/blob/main/INSTALL_WITH_AI.md">INSTALL_WITH_AI.md</a> and it will guide you.</p>
+  </div>
+</section>
+
+<section class="wrap split" id="undo">
+  <h2>How do I get the old home screen back?</h2>
+  <div>
+    <p>Run the same script with <code>--undo</code>. The old home screen is only switched off, never removed, so it comes back as it was. So does your old screensaver.</p>
+    <pre tabindex="0" aria-label="Command"><code>./scripts/install.sh &lt;tv-ip&gt; --undo</code></pre>
+  </div>
+</section>
+
+<section class="wrap split">
+  <h2>Other questions</h2>
+  <div class="faq">
+    <div>
+      <h3>Does it need the Plex app?</h3>
+      <p>No, and not the Jellyfin app either. Shelf talks to your server and plays the files itself.</p>
+    </div>
+    <div>
+      <h3>Does it work with Jellyfin?</h3>
+      <p>Yes, with Quick Connect or a user name and password. One limit: a video format your TV cannot play will not play from Jellyfin. With Plex, the server converts it.</p>
+    </div>
+    <div>
+      <h3>Does it show ads?</h3>
+      <p>No. The one place you can meet an ad is a trailer that comes from YouTube, because it plays in YouTube's own player.</p>
+    </div>
+    <div>
+      <h3>What does it cost?</h3>
+      <p>Nothing. The code is open source under the MIT license.</p>
+    </div>
+    <div>
+      <h3>Does it send my data anywhere?</h3>
+      <p>Shelf has no analytics and no server of its own. Crash reports stay on the TV. It connects to your media server, and to these when you use them:</p>
+      <ul class="list">
+        <li><strong>Plex's online services</strong>, if you sign in with a Plex account: for sign-in, the Watchlist, search, trailers and what you have watched.</li>
+        <li><strong>Your own Seerr</strong>, which gets your Plex sign-in when you connect it.</li>
+        <li><strong>YouTube</strong>, when you play a trailer from there.</li>
+        <li><strong>The TV's speech service</strong>, when you search by voice.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <nav class="links" aria-label="Project"><a href="https://github.com/slushnys/shelf-tv">Source code</a>
+    <a href="https://github.com/slushnys/shelf-tv/releases/latest">Latest release</a>
+    <a href="https://github.com/slushnys/shelf-tv/blob/main/CHANGELOG.md">Changelog</a>
+    <a href="https://github.com/slushnys/shelf-tv/blob/main/LICENSE">MIT license</a></nav>
+  <p>Shelf is an independent project. It is not affiliated with, endorsed by or sponsored by Plex, Jellyfin, Seerr, Sony or Google. Their names are trademarks of their owners. Film and show artwork in the screenshots belongs to its rights holders.</p>
+</footer>
+</body>
+</html>
