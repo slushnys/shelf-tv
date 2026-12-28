@@ -189,9 +189,21 @@ const val DELETE_GRACE_MS = 180_000L
 
 const val DELETED_KEPT = 200
 
-/** Seerr's view of a film Shelf deleted: its scan of a library that still lists the film calls it available again. No Radarr has it then. */
-fun afterDelete(info: SeerrMediaInfo?, deleted: Boolean): SeerrMediaInfo? =
-    if (deleted && info != null && info.status in 4..5 && info.externalServiceId == null) info.copy(status = 7) else info
+/**
+ * Seerr's row [info] is from before the film was deleted ([deleted]: Shelf's records of it): it names no film in Radarr (its scan
+ * of a library that still lists the film calls it available again), or the very one that went (a delete Radarr carried out after
+ * Seerr had given up leaves the row as it was). Radarr gives a film that is added again another number: that one is there.
+ */
+fun isOldRow(info: SeerrMediaInfo, deleted: List<DeletedFilm>): Boolean =
+    deleted.isNotEmpty() && (info.externalServiceId == null || deleted.any { it.radarr == info.externalServiceId && it.service == info.serviceId })
+
+/** Seerr holds such a row for a film that is there: it takes a request for it, closes it at once and fetches nothing. */
+fun blocksRequest(info: SeerrMediaInfo, deleted: List<DeletedFilm>): Boolean = info.status in 4..5 && isOldRow(info, deleted)
+
+/** Seerr's view of a film Shelf deleted, an old row ([isOldRow]) as "deleted". One under way (pending, processing) is a new request. */
+fun afterDelete(info: SeerrMediaInfo?, deleted: List<DeletedFilm>): SeerrMediaInfo? =
+    if (info != null && (info.status == 1 || info.status in 4..5) && isOldRow(info, deleted)) info.copy(status = 7, downloadStatus = emptyList(), serviceId = null, externalServiceId = null)
+    else info
 
 /** The library answered that it has no such title. */
 internal fun notThere(e: Throwable): Boolean = e is PlexHttpException && e.code == 404

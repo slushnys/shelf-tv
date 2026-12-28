@@ -122,7 +122,7 @@ class FilmDeletionTest {
         val hiding = HidingClient(plex) { s, i -> (films.of(s, i) != null).also { if (it) deletion.seen(s, i) } }
         val store = WatchlistStore(
             scope, prefs, plex, SeerrClient(), WatchlistCache(folder.root), server = { server }, client = { hiding },
-            onScreen = { false }, say = {}, now = { System.nanoTime() / 1_000_000 }, deleted = films::has, deleteOpen = opens::has,
+            onScreen = { false }, say = {}, now = { System.nanoTime() / 1_000_000 }, deleted = films::recordsOf, deleteOpen = opens::has,
         )
         val deletion: FilmDeletion = FilmDeletion(
             scope, prefs, plex, SeerrClient(), store, films, opens, client = { plex }, owed = { _, _ -> false },

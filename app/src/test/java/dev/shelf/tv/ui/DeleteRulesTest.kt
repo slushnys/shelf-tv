@@ -113,12 +113,32 @@ class DeleteRulesTest {
 
     @Test fun aDeletedFilmCanBeAskedForAgain() {
         fun info(status: Int, external: Int? = null, vararg asked: Int) = SeerrMediaInfo(status = status, externalServiceId = external, requests = asked.map { SeerrRequestInfo(it) })
-        fun state(i: SeerrMediaInfo, deleted: Boolean = false) = seerrState(afterDelete(i, deleted), moreSeasons = false)
+        fun state(i: SeerrMediaInfo, deleted: Boolean = false) = seerrState(afterDelete(i, if (deleted) listOf(DeletedFilm("own", "7", 949)) else emptyList()), moreSeasons = false)
         assertEquals(DownloadState.CanAsk, state(info(7)))
         assertEquals("the request that brought it once", DownloadState.CanAsk, state(info(7, null, 2)))
         assertEquals("Seerr's scan of a library that has not noticed", DownloadState.CanAsk, state(info(5), deleted = true))
         assertEquals("downloaded anew", DownloadState.Downloaded, state(info(5, 12), deleted = true))
         assertEquals(DownloadState.Requested, state(info(3, null, 2), deleted = true))
         assertEquals(DownloadState.Downloaded, state(info(5)))
+    }
+
+    /** Seerr gave up on Radarr, which deleted the film all the same: the row stays as it was until Seerr's next look. */
+    @Test fun aRowThatNamesTheDeletedFilmIsAnOldOne() {
+        val gone = listOf(DeletedFilm("own", "7", 949, service = 0, radarr = 12))
+        fun row(status: Int, radarr: Int?, service: Int? = 0) = SeerrMediaInfo(status = status, serviceId = service, externalServiceId = radarr)
+        fun state(i: SeerrMediaInfo) = seerrState(afterDelete(i, gone), moreSeasons = false)
+        for (status in 4..5) {
+            assertEquals(DownloadState.CanAsk, state(row(status, 12)))
+            assertTrue(blocksRequest(row(status, 12), gone) && blocksRequest(row(status, null), gone))
+            assertEquals("Radarr has it anew", false, blocksRequest(row(status, 13), gone))
+            assertEquals("another Radarr", false, blocksRequest(row(status, 12, service = 1), gone))
+            assertEquals(false, blocksRequest(row(status, 12), emptyList()))
+        }
+        assertEquals(DownloadState.Downloaded, state(row(5, 13)))
+        assertEquals("set to unknown, the number still in it", DownloadState.CanAsk, state(row(1, 12)))
+        for (status in 2..3) {
+            assertEquals("asked for again: Radarr's new number comes later", row(status, 12), afterDelete(row(status, 12), gone))
+            assertFalse(blocksRequest(row(status, 12), gone))
+        }
     }
 }

@@ -73,8 +73,8 @@ class WatchlistStore(
     private val say: (String) -> Unit,
     private val now: () -> Long,
     private val countdownMs: Long = COUNTDOWN_MS,
-    /** Shelf had this film (a tmdb id) deleted, see FilmDeletion. */
-    private val deleted: (Int) -> Boolean = { false },
+    /** What Shelf knows of a film (a tmdb id) it had deleted and the library does not have; empty for any other. See FilmDeletion. */
+    private val deleted: (Int) -> List<DeletedFilm> = { emptyList() },
     /** Whether Shelf's delete of this film happened is not known yet. */
     private val deleteOpen: (Int) -> Boolean = { false },
 ) {
@@ -459,7 +459,7 @@ class WatchlistStore(
     /** Seerr's last answer about a title, a film that was deleted here never "downloaded" by it. */
     private fun told(seerrKey: String): MediaAnswer? = media[seerrKey]?.let { answer ->
         val tmdb = seerrKey.takeIf { it.startsWith("movie:") }?.substringAfter(':')?.toIntOrNull()
-        MediaAnswer(afterDelete(answer.info, tmdb != null && deleted(tmdb)))
+        MediaAnswer(afterDelete(answer.info, tmdb?.let(deleted).orEmpty()))
     }
 
     /** Asks the library in use which of the titles it has. */
@@ -908,6 +908,42 @@ class WatchlistStore(
         if (!onScreen(key)) say("$title: $message")
     }
 
+    /**
+     * Film [tmdb] was deleted by Shelf: Seerr's row can still be the one from before that ([blocksRequest]), and a request then
+     * fetches nothing. So the row is read now, and an old one set to "unknown". Only in the path of a press on Download, right
+     * before its request. A row of a new download is believed and left alone. False: no request, and why is said.
+     */
+    private suspend fun freeRow(key: String, title: String, tmdb: Int): Boolean {
+        val gone = deleted(tmdb)
+        if (gone.isEmpty()) return true
+        var stuck = false
+        try {
+            // One sign-in for both: a row's number means something at one Seerr only.
+            val row = withSession { s ->
+                stuck = false
+                val info = seerr.movie(s, tmdb).mediaInfo
+                if (info == null || !blocksRequest(info, gone)) return@withSession info
+                stuck = true
+                val id = info.id?.takeIf { info.tmdbId == tmdb && info.mediaType == "movie" } ?: throw IOException("a row of another title")
+                Log.i(TAG, "seerr: row of a deleted film says ${info.status}, set to unknown")
+                if (seerr.forgetRow(s, id).status != 1) throw SeerrException(500, null)
+                info.copy(status = 1, serviceId = null, externalServiceId = null)
+            }
+            media["movie:$tmdb"] = MediaAnswer(row)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "seerr row tmdb=$tmdb: ${safeError(e)}")
+            fail(key, title, if (stuck) rowStuckLine(host, e) else seerrFailure(host, e))
+            return false
+        }
+        val state = seerrState(told("movie:$tmdb")?.info, moreSeasons = false)
+        if (state == DownloadState.CanAsk || state is DownloadState.Failed) return true
+        // Asked for by somebody else meanwhile: a title on its way is not asked for again.
+        if (!onScreen(key)) say(if (state == DownloadState.Blocked) "$title is on Seerr's blocklist" else "$title was requested already")
+        return false
+    }
+
     private suspend fun send(key: String, seasons: List<Int>?, base: String) {
         val t = title(key) ?: return
         val tmdb = t.externalNumber("tmdb") ?: return fail(key, t.title, "Seerr has no id for this title.")
@@ -923,26 +959,29 @@ class WatchlistStore(
             // Read for every request: without this answer it could be taken and never sent on.
             val to = requestServer(withSession { seerr.services(it, if (t.isShow) "sonarr" else "radarr") })
             if (to == RequestServer.Undecided) return fail(key, t.title, undecidedLine(t.isShow))
+            if (t.isMovie && !freeRow(key, t.title, tmdb)) return
             val answer = withSession { seerr.request(it, t.isShow, tmdb, seasons, t.externalNumber("tvdb"), (to as? RequestServer.Only)?.id) }
             Log.i(TAG, "seerr request $type tmdb=$tmdb: ${answer.code}")
             readFailed.remove(key)
             val mediaKey = "$type:$tmdb"
-            val before = media[mediaKey]?.info
+            val before = told(mediaKey)?.info
             val asked = SeerrRequestInfo(status = answer.status ?: 2, seasons = seasons.orEmpty().map { SeerrSeasonStatus(it) })
             val requested = SeerrMediaInfo(
                 tmdbId = tmdb, mediaType = type, status = if (answer.status == 1) 2 else 3,
                 requests = before?.requests.orEmpty() + asked, seasons = before?.seasons.orEmpty(),
             )
+            // Nothing left to request, or the request closed as it came: Seerr's own view says why.
+            suspend fun nothingFetched(otherwise: String) {
+                readSeerr(t.isShow, tmdb)
+                val state = seerrState(told(mediaKey)?.info, moreSeasons = false)
+                if (state == DownloadState.CanAsk) fail(key, t.title, otherwise)
+                else if (state == DownloadState.Downloaded && !onScreen(key)) say("Seerr has ${t.title} as downloaded already")
+            }
+            if (answer.status == REQUEST_COMPLETED && answer.code != 409) return nothingFetched(CLOSED_REQUEST)
             when (answer.code) {
-                // Nothing left to request: Seerr's own view says why.
-                202 -> {
-                    readSeerr(t.isShow, tmdb)
-                    if (seerrState(media[mediaKey]?.info, moreSeasons = false) == DownloadState.CanAsk) {
-                        fail(key, t.title, seerrWords(answer.message) ?: "Seerr had nothing left to request.")
-                    }
-                }
+                202 -> nothingFetched(seerrWords(answer.message) ?: "Seerr had nothing left to request.")
                 // A request from before the title was deleted keeps Seerr from a new one, and fetches nothing.
-                409 -> if (before?.status == 7 && readSeerr(t.isShow, tmdb).mediaInfo?.status == 7) fail(key, t.title, OLD_REQUEST)
+                409 -> if (before?.status == 7 && readSeerr(t.isShow, tmdb).let { told(mediaKey)?.info?.status == 7 }) fail(key, t.title, OLD_REQUEST)
                 else media[mediaKey] = MediaAnswer(requested)
                 // Made now: it is on its way (as one asked for before, above). Seerr's next answer refines it.
                 else -> media[mediaKey] = MediaAnswer(requested)

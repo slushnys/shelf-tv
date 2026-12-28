@@ -68,6 +68,9 @@ class WatchlistStoreTest {
     @Volatile private var autoMovies = false
     @Volatile private var movieReply = Reply(body = "{}")
     @Volatile private var services = Reply(body = "[]")
+    /** What Shelf deleted (film "a" is tmdb 97), and Seerr's answer to setting its row to "unknown". */
+    @Volatile private var gone = listOf<DeletedFilm>()
+    @Volatile private var unknownReply = Reply(body = """{"id":3,"tmdbId":97,"mediaType":"movie","status":1}""")
     /** What the account has watched, and how plex.tv takes the question: with the list, for one title only, or not at all. */
     @Volatile private var seen = setOf<String>()
     @Volatile private var statesInLists = false
@@ -110,6 +113,7 @@ class WatchlistStoreTest {
             path == "/api/v1/settings/public" -> Reply(body = """{"mediaServerType":1}""")
             path == "/api/v1/auth/plex" -> Reply(body = """{"id":1,"displayName":"me"}""", headers = listOf("Set-Cookie" to "connect.sid=fresh; Path=/"))
             path == "/api/v1/request" -> requestReply
+            path == "/api/v1/media/3/unknown" -> unknownReply
             path.startsWith("/api/v1/media") -> Reply(body = """{"results":[]}""")
             path.startsWith("/api/v1/movie/") -> movieReply
             path.startsWith("/api/v1/user/") -> Reply(body = """{"watchlistSyncMovies":$autoMovies,"watchlistSyncTv":false}""")
@@ -143,6 +147,7 @@ class WatchlistStoreTest {
             say = { said += it },
             now = { System.nanoTime() / 1_000_000 },
             countdownMs = countdownMs,
+            deleted = { tmdb -> gone.filter { it.tmdb == tmdb } },
         )
         return World(store, scope)
     }
@@ -327,6 +332,67 @@ class WatchlistStoreTest {
         assertEquals(DownloadState.CanAsk, w.store.downloadState("pd:a"))
         w.store.press("pd:a")
         until("said") { w.store.downloadState("pd:a") == DownloadState.Failed(OLD_REQUEST) }
+    }
+
+    private fun row(status: Int, radarr: Int?, asked: String = "") =
+        Reply(body = """{"mediaInfo":{"id":3,"tmdbId":97,"mediaType":"movie","status":$status,"serviceId":0,"externalServiceId":$radarr,"requests":[$asked]}}""")
+    private fun changes() = fake.asked.filter { it.method != "GET" && it.path.startsWith("/api/v1/") && "auth" !in it.path }.map { it.path.removePrefix("/api/v1/") to it.body }
+
+    @Test fun aDeletedFilmsOldRowIsPutRightByThePressOnDownloadOnly() = test { w ->
+        gone = listOf(DeletedFilm("srv", "7", 97, service = 0, radarr = 12))
+        movieReply = row(5, 12)
+        loaded(w.store)
+        assertEquals(DownloadState.CanAsk, w.store.downloadState("pd:a"))
+        assertTrue("not by itself", changes().isEmpty())
+        w.store.press("pd:a")
+        until("sent") { w.store.downloadState("pd:a") == DownloadState.Requested }
+        assertEquals(listOf("media/3/unknown", "request"), changes().map { it.first })
+        assertEquals("""{"is4k":false}""", changes().first().second)
+        w.store.press("pd:a"); delay(300)
+        assertEquals(2, changes().size)
+    }
+
+    @Test fun withoutThatStepNothingIsRequested() = test { w ->
+        gone = listOf(DeletedFilm("srv", "7", 97, service = 0, radarr = 12))
+        movieReply = row(5, 12)
+        loaded(w.store)
+        for ((reply, words) in listOf(
+            Reply(403) to "the right to manage requests", Reply(500) to "could not change that",
+            Reply(body = """{"id":3,"status":5}""") to "could not change that", Reply(body = "<html>") to "Nothing was requested",
+        )) {
+            unknownReply = reply
+            w.store.press("pd:a")
+            until("said: $words") { (w.store.downloadState("pd:a") as? DownloadState.Failed)?.message?.let { words in it && it.endsWith("Nothing was requested.") } == true }
+            delay(700)
+        }
+        assertTrue(requests().isEmpty())
+    }
+
+    @Test fun aNewDownloadsRowIsBelievedAndNeverTouched() = test { w ->
+        gone = listOf(DeletedFilm("srv", "7", 97, service = 0, radarr = 12))
+        movieReply = row(5, 12)
+        loaded(w.store)
+        // Between the page and the press somebody asked for it: Radarr has it anew, or is about to.
+        for ((now, state) in listOf(row(5, 13) to DownloadState.Downloaded, row(3, 12, """{"status":2}""") to DownloadState.Requested)) {
+            movieReply = row(5, 12); w.store.readStatus("pd:a")
+            assertEquals(DownloadState.CanAsk, w.store.downloadState("pd:a"))
+            movieReply = now
+            w.store.press("pd:a")
+            until("$state") { w.store.downloadState("pd:a") == state }
+            delay(700)
+        }
+        assertTrue(changes().isEmpty())
+    }
+
+    @Test fun aRequestSeerrClosedAtOnceIsNotCalledRequested() = test { w ->
+        requestReply = Reply(201, """{"id":1,"status":5}""")
+        loaded(w.store)
+        w.store.press("pd:a")
+        until("said") { w.store.downloadState("pd:a") == DownloadState.Failed(CLOSED_REQUEST) }
+        movieReply = row(5, 13) // downloaded since the page was read: Seerr's own view says so
+        delay(700)
+        w.store.press("pd:a")
+        until("seen") { w.store.downloadState("pd:a") == DownloadState.Downloaded }
     }
 
     @Test fun undoSendsNothing() = test(countdownMs = 1500) { w ->

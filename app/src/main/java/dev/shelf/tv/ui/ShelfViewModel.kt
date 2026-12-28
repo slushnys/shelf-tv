@@ -180,7 +180,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app) {
         onScreen = { key -> screen == Screen.Detail(key) },
         say = ::say,
         now = { android.os.SystemClock.elapsedRealtime() },
-        deleted = deletedFilms::has, deleteOpen = openDeletes::has,
+        deleted = deletedFilms::recordsOf, deleteOpen = openDeletes::has,
     )
     /** Deletes a film: the record first, then Seerr's delete, then what is true. */
     private val deletion = FilmDeletion(

@@ -124,6 +124,13 @@ class SeerrClient {
         call(s.base, "/media/$mediaId/file?is4k=false", s.cookie, "DELETE", client = slowHttp).ok()
     }
 
+    /**
+     * Sets Seerr's row [mediaId] back to "unknown" and returns it as it is then. Radarr is not told and no file is touched; a
+     * request for the title goes to Radarr again after it. Only a press on Download makes this call (WatchlistStore).
+     */
+    suspend fun forgetRow(s: SeerrSession, mediaId: Int): SeerrMediaInfo =
+        decode(SeerrMediaInfo.serializer(), call(s.base, "/media/$mediaId/unknown", s.cookie, "POST", """{"is4k":false}""").ok().body)
+
     suspend fun userSettings(s: SeerrSession): JsonObject =
         json.parseToJsonElement(call(s.base, "/user/${s.userId}/settings/main", s.cookie).ok().body) as? JsonObject
             ?: throw IOException("no settings")

@@ -144,6 +144,8 @@ private const val REQUEST_PENDING = 1
 private const val REQUEST_APPROVED = 2
 private const val REQUEST_DECLINED = 3
 private const val REQUEST_FAILED = 4
+/** Also of a new request: Seerr takes the title for available, closes the request at once and sends nothing to Radarr. */
+internal const val REQUEST_COMPLETED = 5
 
 /** Seerr's view of a title ([info] null: never requested); [moreSeasons]: a show has seasons still to ask for. */
 fun seerrState(info: SeerrMediaInfo?, moreSeasons: Boolean): DownloadState {
@@ -294,6 +296,16 @@ fun statusLine(
 
 /** What Seerr's old request for a deleted title stands in the way of: a new one is refused while it is there. */
 const val OLD_REQUEST = "Seerr still has the old request for this. Delete that request in Seerr, then press Download again."
+
+/** Seerr closed a new request at once ([REQUEST_COMPLETED]) and shows no reason for it. */
+const val CLOSED_REQUEST = "Seerr closed the request at once, as if the title were downloaded already. Nothing is downloaded. Look in Seerr."
+
+/** Seerr's row of a deleted film still says "downloaded", and it could not be put right ([e]): a request would fetch nothing, so none is sent. */
+fun rowStuckLine(host: String, e: Throwable): String = "Seerr at $host still lists this film as downloaded, " + when {
+    (e as? SeerrException)?.code.let { it == 401 || it == 403 } -> "and your Plex account may not change that. It needs the right to manage requests there."
+    e is SeerrException -> "and could not change that. Try again later."
+    else -> "and did not answer when Shelf asked it to change that. Try again later."
+} + " Nothing was requested."
 
 /** A watched mark of an online title is asked for again after a day. */
 const val SEEN_TTL_MS = 24 * 3_600_000L
